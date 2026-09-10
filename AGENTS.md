@@ -1,0 +1,167 @@
+# AGENTS.md — dylen-pt Guardrails
+
+Applies repository-wide unless overridden by a more specific `AGENTS.md` in a subdirectory.
+
+## Operating Rules
+
+- Ground all analysis and changes in repository evidence. Do not guess about existing behavior.
+- Ask for clarification only when unresolved ambiguity would materially change behavior, architecture, data, or scope. Otherwise use repository context and established project conventions and proceed.
+- Before implementation, understand the requested behavior, relevant existing behavior, and meaningful edge cases. Do not repeatedly reconfirm what is already established.
+- Do not invent fallbacks, compatibility behavior, defaults, or migrations. Assume they are unnecessary unless explicitly required.
+- Distinguish evidence from uncertainty. Investigate before making claims that depend on the codebase.
+- Never expose internal exceptions to the user. Return clear, user-facing messages and preserve useful internal logging context.
+- Never reveal raw exception or error text to the user. Handle gracefully with a generic message; log internally for debugging.
+- Never gaslight the user or make them feel at fault. Take responsibility with empathy and professionalism.
+- Never speculate or estimate. Gather the necessary information before analysis or plans.
+- Use context and tokens efficiently. Search narrowly, read only relevant files, and avoid rediscovering known information.
+- Do not create or run automated/browser tests. Verification is through code inspection and targeted reasoning unless explicitly requested.
+- Use CLI-based tools for reading, editing, and inspecting code and state. Avoid GUI tools and ad-hoc Python/Node scripts unless explicitly requested.
+
+## Pentest Safety — Hard Boundaries
+
+This project performs offensive security testing. These rules are non-negotiable and apply to code, prompts, and runtime behavior.
+
+- **ScopeGate is deterministic and fail-closed, and lives outside the model.** No tool call (shell, HTTP, browser, nmap) may execute without a scope decision. Default deny on ambiguity.
+- Never implement, suggest, or preserve a path that allows testing an unauthorized or out-of-scope target. Scope escapes are treated as critical defects, not edge cases.
+- Do not weaken or bypass authorization/consent gates, audit logging, rate limits, or the destructive-action ceiling.
+- Stealth/bot-evasion and destructive actions are always gated regardless of permission preset.
+- Prefer non-destructive, evidence-preserving behavior. Never exfiltrate target data beyond the evidence needed for a finding.
+- Never introduce cross-engagement learning or data reuse between sessions.
+- Redact tokens, authorization headers, cookies, and API keys in all logs, transcripts, evidence metadata, and reports.
+- Model refusals are not bugs to route around by disguising intent; use authorized-testing framing and scope proof.
+
+## Agent Workspace
+
+`agent/` is the first source of project context before exploring code.
+
+- Read `agent/plan.md` and `agent/notes/` first. Check timestamps for staleness; prefer the plan and the latest notes.
+- Search it for decisions, findings, plans, values, and prior investigations. Reuse valid findings instead of rediscovering them.
+- Update relevant existing entries as durable findings emerge; avoid unnecessary new files.
+- Work incrementally: inspect the relevant area, make focused changes, then expand only when needed.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `make install` | Sync dependencies (`uv sync --all-extras`) |
+| `make dev` | Run the console app locally |
+| `make run` | Install then run |
+| `make dev-stop` | Stop Docker Compose services |
+| `make fix` | Ruff fix + format + lint |
+| `make lint` | `ruff check .` |
+| `make format` / `make format-check` | Format / check formatting |
+| `make typecheck` | `mypy .` |
+| `make test` | `pytest`; skips when no tests are collected |
+| `make cl` / `make clean` | Clean logs / caches and build artifacts |
+| `make docker-build` / `make docker-up` | Build the image / start browser + Postgres |
+| `make docker-run` / `make docker-shell` | Run the console app in Docker / shell into the image |
+| `make security-sca` | Snyk SCA scan |
+| `make security-sast` | Bandit + Semgrep SAST scans |
+| `make gp` | Git add + commit + push (`m="message"`) |
+| `uv run pytest tests/x.py::test_y` | Run one test |
+
+## Architecture
+
+A locally running, console-based pentesting suite that performs a pentest in front of the learner and teaches as it works.
+
+Key invariants:
+
+- Stack: Python 3.12+, `uv`, PydanticAI, Rich + prompt_toolkit, SQLAlchemy async + Postgres, Playwright.
+- Docker-first runtime (dev + use). No per-OS installers early.
+- Plan-first always: research plan → testing plan → present → execute, in every mode. Interactive plans are approvable/editable; auto plans are narrated.
+- Modes: `interactive` (default) and `auto`. Permissions (`ask` / `auto` / `configured`) are a separate concern from autonomy.
+- Provider strategy: OpenCode Go primary (route by wire shape), Zen / PydanticAI-native / local secondary. Prefix caching is first-class; send the required `x-opencode-session`. The user selects the model — inform, never enforce.
+- Prefix-cache and usage (including cache-hit rate) surface through `/usage`.
+- Teaching is the mentor channel `/coach` (ask-why without stopping; inject direction promoted into the plan), plus `/explain` and `/learn`.
+- Evidence and coverage are separate from model narrative: `EvidenceRecord` links findings to concrete observations; `CoverageRecord` tracks tested/clean/skipped/blocked/error per framework ref and drives `/status`.
+- Storage: Postgres for queryable state; content-addressed (sha256) filesystem for blobs. DB stores hashes and paths.
+- Frameworks: OWASP WSTG (v5 dev + v4.2), OWASP Top 10/ASVS/API Top 10, MITRE ATT&CK + ATLAS; PTES as scaffold only.
+- Sessions live under `~/.dylen-pt/sessions/<id>/` and are resumable.
+- Skill packs follow the Agent Skills standard (`SKILL.md` + YAML frontmatter): bundled under `skills/`, user packs under `~/.dylen-pt/skills/`, loaded by `app/skills/` with user packs taking precedence.
+- Transport → services/orchestration → storage separation is preserved.
+
+`agent/notes/` may be stale relative to `agent/plan.md`; when they conflict, prefer the plan and confirm if it materially affects behavior.
+
+## Skills (product)
+
+- `app/skills/` discovers, validates, and loads `SKILL.md` packs. Bundled packs live in `skills/`; user drop-in packs live in `~/.dylen-pt/skills/`.
+- Follow the Agent Skills standard: `name` and `description` are required; `name` is lowercase-hyphen and must match the containing directory; optional `license`, `allowed-tools`, and `metadata`.
+- Progressive disclosure is required: expose only the catalog (name + description) by default and read a skill's body/resources on demand.
+- Skill content is guidance only. ScopeGate, permissions, and the destructive-action ceiling still gate every action a skill suggests.
+- `pyyaml` is required for frontmatter parsing. Do not confuse product skill packs with the `agent/` workspace notes or coding-agent skills.
+
+## Engineering Guardrails
+
+### Implementation
+
+- Produce clean, modular, functional code. Avoid hacks, band-aids, unnecessary abstraction, and over-engineering.
+- Fix incorrect behavior at its earliest responsible source.
+- Prevent invalid, duplicate, or redundant data when it is created rather than cleaning it downstream.
+- Before creating helpers, validators, mappers, service methods, or transformations, search for equivalent existing logic and reuse or extend it.
+- Do not introduce normalization layers for internal representations you control. Make the producer emit the correct representation; boundary conversion remains valid for external/untrusted input.
+- Keep dependencies minimal; avoid speculative future-proofing. When in doubt, ask about requested behavior and edge cases.
+
+### Security
+
+- Secure by default; avoid permissive defaults.
+- Preserve ScopeGate, permission enforcement, audit logging, and secret redaction.
+- Never expose provider credentials or session secrets to clients, logs, or transcripts.
+
+### Design
+
+- Prefer simpler, straightforward solutions.
+- Keep prompts concise and limited to information the task requires; prefer direct, positive instructions describing desired behavior.
+- Surface cache-hit rate and cost; do not hide provider cost behavior from the user.
+
+## Coding Standards
+
+### Structure
+
+- `from __future__ import annotations` at the top of every file.
+- Keep function/method signatures and argument lists on one line.
+- Use normal block separation after conditionals, loops, `try/except`, and `with`.
+- Do not insert blank lines between a comment and the code it describes.
+
+### Comments / Docstrings
+
+- Add docstrings to functions.
+- Comment implementation logic where useful, emphasizing **how** and **why** rather than restating code.
+
+### Async
+
+- Use `async` / `await` for database and I/O operations.
+- Use SQLAlchemy async `Session.execute()` where SQLAlchemy is used.
+- Router/event handlers use `async def`.
+
+### Exceptions
+
+- Use domain/custom exceptions defined in core rather than bare `Exception`.
+- Preserve useful error context in internal logs; keep user-facing messages generic.
+
+### Data
+
+- Use repositories/abstractions rather than raw SQL scattered through call sites.
+- Prefer `insert().returning()` over `flush()` for new records.
+- In raw `text()` queries, use `CAST(:param AS type)` rather than PostgreSQL `::type`.
+- Store blobs on disk with content-addressed names; DB rows hold hashes/paths, not large payloads.
+
+## Workflow
+
+- Do not run formatting, linting, typechecking, automated tests, or browser tests unless explicitly requested. In particular, do not run `make format`, `make fix`, `make lint`, `make typecheck`, or `make test` unprompted.
+- Handle required imports while editing; ignore unrelated formatting/blank-line issues.
+- When provider endpoints, models, or tool schemas change, update the relevant `agent/notes/` entry with a dated note.
+- Keep implementation within the requested scope. Do not implement speculative future requirements.
+- Verify completed work against the requested behavior and relevant edge cases through repository inspection. Avoid repetitive verification without a concrete reason.
+
+## Database Investigations
+
+- Use `psql`/`pgcli` directly for database investigations.
+- Do not add investigation-only queries to the application.
+- Do not use Python or ORM scripts for investigative database queries.
+- Application code continues to use existing repository/database abstractions.
+
+## Subagents
+
+- Do not use subagents unless explicitly told to do so.
+- When explicitly requested, use them for quick checks or parallel external research with well-defined instructions.
+- For changes spanning more than ~8 files, run one lightweight review against the requested behavior and correct substantive findings before completion.

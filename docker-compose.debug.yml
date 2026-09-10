@@ -1,0 +1,76 @@
+name: dylen-pt
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dylen-pt-postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      - TZ=UTC
+      - PGTZ=UTC
+      - POSTGRES_USER=${POSTGRES_USER:-dylen}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-dylen_password}
+      - POSTGRES_DB=${POSTGRES_DB:-dylen-pt}
+    volumes:
+      - pt-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dylen} -d ${POSTGRES_DB:-dylen-pt}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  browser:
+    build:
+      context: .
+      target: browser
+    image: dylen-pt-browser:latest
+    container_name: dylen-pt-browser
+    ports:
+      - "${VNC_PORT:-6080}:6080"
+      - "${CDP_PORT:-9222}:9222"
+    environment:
+      - HEADLESS=${HEADLESS:-false}
+    volumes:
+      - pt-chrome:/app/chrome_profile
+    entrypoint: ["/usr/local/bin/entrypoint-browser.sh"]
+    restart: unless-stopped
+    mem_limit: 3g
+
+  app:
+    build:
+      context: .
+      target: debug
+    image: dylen-pt:debug
+    container_name: dylen-pt-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      browser:
+        condition: service_started
+    stdin_open: true
+    tty: true
+    ports:
+      - "5678:5678"
+    env_file:
+      - .env
+    environment:
+      - OPENCODE_API_KEY=${OPENCODE_API_KEY:-}
+      - DYLEN_PT_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-dylen}:${POSTGRES_PASSWORD:-dylen_password}@postgres:5432/${POSTGRES_DB:-dylen-pt}
+      - CDP_HOST=browser
+      - CDP_PORT=9222
+    volumes:
+      - ./app:/app/app
+      - ./scripts:/app/scripts
+      - ./skills:/app/skills
+      - ./logs:/app/logs
+      - pt-sessions:/root/.dylen-pt
+    entrypoint: ["python", "-Xfrozen_modules=off", "-m", "debugpy", "--listen", "0.0.0.0:5678", "--log-to", "/tmp/debugpy", "-m", "app"]
+    mem_limit: 2g
+
+volumes:
+  pt-pg-data:
+  pt-chrome:
+  pt-sessions:

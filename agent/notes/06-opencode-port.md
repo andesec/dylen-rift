@@ -1,0 +1,111 @@
+# 06 — Porting reference: `dylen-engine/app/ai/providers/opencode.py`
+
+The proven implementation to adapt. 2,363 lines, but most is app-specific (audit, telemetry, file refs, token-limit continuation, JSON repair). For dylen-pt we port the **routing + thinking registry + headers**, and let PydanticAI handle tool calls/structured output/streaming.
+
+## What to port (small, high-value)
+
+### Base URLs (confirmed)
+```python
+GO_OPENAI_BASE_URL   = "https://opencode.ai/zen/go/v1"
+GO_ANTHROPIC_BASE_URL= "https://opencode.ai/zen/go"   # SDK appends /v1/messages
+ZEN_OPENAI_BASE_URL  = "https://opencode.ai/zen/v1"
+```
+
+### Supported model set (dylen-pt decision)
+
+**Excluded on purpose: Kimi K3, GPT 5.6 Luna, Grok 4.6, every Qwen below 3.8, and every DeepSeek except V4.1.**
+
+```python
+# /chat/completions (OpenAI-compatible)
+GO_OPENAI_MODELS = {
+    "glm-5.3", "glm-5.3-flash", "glm-5.2",
+    "kimi-k2.7-code", "kimi-k2.6",
+    "deepseek-v4.1-flash",
+    "mimo-v2.5", "mimo-v2.5-pro",
+    "longcat-2.0", "hy3", "hy4-preview",
+    "omen-alpha",
+}
+# /messages (Anthropic-compatible)
+GO_ANTHROPIC_MODELS = {"qwen3.8-max", "qwen3.8-flash", "minimax-m3"}
+# /responses (OpenAI Responses)
+GO_RESPONSES_MODELS = {"muse-spark-1.3-contributor", "muse-spark-1.2-contributor"}
+# Zen (secondary)
+ZEN_OPENAI_MODELS = {"big-pickle", "mimo-v2.5-free", "nemotron-3-ultra-free", "nemotron-3.5-lightning-free"}
+API_ALIASES = {"deepseek-v4.1-flash": "deepseek-flash"}
+```
+
+Notes:
+- Dropping Grok/Luna leaves only **Muse Spark** on `/responses`. Muse Spark Contributor **trains on your prompts** — never use it on sensitive client data.
+- `deepseek-v4.1-flash` maps to the API model name `deepseek-flash`.
+- Verify each supported model against the live `…/zen/go/v1/models` catalog before shipping; endpoint sets drift.
+
+### Structured-output capability sets (PydanticAI profiles won't know these custom IDs)
+```python
+STRUCTURED_OUTPUT_MODELS = {"kimi-k2.7-code","kimi-k2.6","mimo-v2.5","muse-spark-1.2-contributor",
+    "muse-spark-1.3-contributor","omen-alpha","qwen3.8-max"}
+JSON_MODE_MODELS = {"glm-5.2","glm-5.3","glm-5.3-flash","longcat-2.0","big-pickle"}
+```
+Use these to override/augment `model.profile` for Zen/Go model IDs.
+
+### Thinking-param registry (the crown jewel — per-family wire format)
+Repo levels are unified (`minimal|low|medium|high|xhigh`); each family maps differently:
+
+| Family | Wire format |
+|---|---|
+| DeepSeek | `extra_body["thinking"]={"type":enabled/disabled}` + top-level `reasoning_effort` (`low/high/max`; xhigh→max) |
+| Qwen | `extra_body["enable_thinking"]=bool` + `extra_body["thinking_budget"]` (1024/4096/8192). **Structured output disables thinking** |
+| GLM | `extra_body["thinking"]={"type":enabled/disabled}` |
+| Kimi | `extra_body["thinking"]={"type":enabled/disabled}`; **no temperature** |
+| MiMo V2.5 Pro | top-level `reasoning_effort` (low/medium/high) + `extra_body["budget_tokens"]` (8192/16384/32768) |
+| Legacy MiMo | `extra_body["thinking"]={"type":enabled/disabled}` |
+| Nemotron 3.5 Lightning | `extra_body["chat_template_kwargs"]={"enable_thinking":bool}` |
+| Hy3 / Hy4-preview | top-level `reasoning_effort` = `none/low/high` |
+| Anthropic family (MiniMax, Qwen Max/Plus) | top-level `thinking={"type":"enabled","budget_tokens":1024/4096/8192}` |
+| Responses (Muse Spark) | top-level `reasoning={"effort":..., "summary":"auto"}`; Muse Spark can't take `none` → use `low` |
+
+Budget maps: Anthropic/Qwen `{minimal:1024, low:1024, medium:4096, high:8192}`; MiMo `{low:8192, medium:16384, high:32768}`.
+
+**Temperature exclusions:** DeepSeek (when thinking on) and Kimi reject/discourage temperature.
+
+### Defaults
+- `max_output_tokens` default: **25,000**.
+- **Force streaming** (`_FORCE_STREAM_MODE=True`) to avoid Cloudflare 524 on long non-streaming requests. Port as a config flag.
+
+## How it maps onto PydanticAI (verified)
+
+PydanticAI's `ModelSettings` **supports `extra_body` and `extra_headers`** on OpenAI and Anthropic model classes, plus `openai_reasoning_effort` / unified `thinking` / `anthropic_thinking`. So the registry becomes a pure function:
+
+```python
+def opencode_request_settings(model_id: str, level: str, *, thinking: bool, schema: bool) -> ModelSettings:
+    # returns ModelSettings(extra_body={...}, extra_headers={...}, reasoning_effort=..., temperature=...)
+```
+
+Wire it with:
+```python
+model = OpenAIChatModel(
+    api_model_name,
+    provider=OpenAIProvider(
+        base_url=GO_OPENAI_BASE_URL,
+        api_key=os.environ["OPENCODE_API_KEY"],
+        openai_client=AsyncOpenAI(base_url=GO_OPENAI_BASE_URL, max_retries=0, default_headers=BASE_HEADERS),
+    ),
+)
+```
+and pass the computed `ModelSettings` per call. Anthropic-family models use `AnthropicModel` with `base_url="https://opencode.ai/zen/go"`. The previous "unknown ModelSettings merge" uncertainty is **resolved** — `extra_body` is the supported mechanism.
+
+## Headers — a deliberate decision
+
+The dylen-engine code **impersonates the native CLI**:
+```
+x-opencode-client: cli
+x-opencode-project: <sha1("git-remote:github.com/andesec/dylen-engine")>
+x-opencode-session: ses_<sha256-derived>
+x-opencode-request: msg_<26-char id>
+User-Agent: opencode/1.18.29
+```
+The **Go docs explicitly ask clients to identify with their own User-Agent** ("such as `my-coding-agent/1.0`") and send a stable `x-opencode-session`, and say traffic is monitored for abuse. Mimicking the native UA is therefore a ToS/abuse-monitoring risk.
+
+**Decision for dylen-pt: comply.** `User-Agent: dylen-pt/<version>`, keep a stable `x-opencode-session: <conversation-id>`, and do **not** forge `x-opencode-client/project/request`. Keep header construction behind one function. (dylen-engine made a different call; note the divergence.)
+
+## What NOT to port
+- The 2,000 lines of audit/telemetry/file/multimodal/token-continuation/JSON-repair machinery. PydanticAI owns tool calls, structured output, and streaming. Re-add only if a concrete need appears.
