@@ -40,6 +40,17 @@ services:
     restart: unless-stopped
     mem_limit: 3g
 
+  # OWASP Juice Shop — the bundled practice target. Enabled by default through
+  # the "juice-shop" profile; set COMPOSE_PROFILES in .env to change.
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    container_name: dylen-pt-juice-shop
+    profiles: ["juice-shop"]
+    # Host port only; the app reaches it as juice-shop:3000 on the Compose network.
+    ports:
+      - "${JUICE_SHOP_PORT:-3000}:3000"
+    restart: unless-stopped
+
   app:
     build:
       context: .
@@ -56,6 +67,8 @@ services:
     env_file:
       - .env
     environment:
+      # Fixed internal addresses on the Compose network; only the host ports in
+      # .env are configurable, so changing them never affects the app.
       - OPENCODE_API_KEY=${OPENCODE_API_KEY:-}
       - DYLEN_PT_DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-dylen}:${POSTGRES_PASSWORD:-dylen_password}@postgres:5432/${POSTGRES_DB:-dylen-pt}
       - CDP_HOST=browser

@@ -2,6 +2,8 @@
 
 A locally running, console-based pentesting suite that performs a full penetration test in front of the learner — and teaches the techniques as it works.
 
+It is a **terminal app**, in the same class as Claude Code or Gemini CLI: the console (Rich + Textual) is the interface, and there is nothing to open in a browser. A web dashboard is planned for a later milestone (M4).
+
 ---
 
 ## What it is
@@ -24,7 +26,7 @@ The full design lives in [`agent/plan.md`](agent/plan.md).
 ## Requirements
 
 - Python 3.12+ and [`uv`](https://docs.astral.sh/uv/)
-- [Docker](https://docs.docker.com/get-docker/) with Compose
+- [Docker](https://docs.docker.com/get-docker/) with Compose — on macOS, [OrbStack](https://orbstack.dev/) is the supported runtime
 - [Make](https://www.gnu.org/software/make/)
 
 ---
@@ -42,21 +44,31 @@ make install
 
 ## Running
 
+### Docker (Postgres + watchable browser + Juice Shop + app)
+
+One command builds and starts everything (including the OWASP Juice Shop practice
+target on <http://localhost:3000>) and attaches the app console:
+
+```bash
+make up
+```
+
+Juice Shop is on by default via the `juice-shop` Compose profile; disable it by
+setting `COMPOSE_PROFILES=` (empty) in `.env`. Directly:
+`docker compose up --build --attach app`.
+
+Stop with `Ctrl-C`, or `make dev-stop` from another shell.
+
+- **Watch the browser:** open <http://localhost:6080/vnc.html> (noVNC). Chromium exposes CDP on `9222` for the Playwright tool.
+- **OrbStack (macOS, supported):** dylen-pt is a console app, so there is no web UI for it — `make up` attaches the console to your terminal. OrbStack additionally exposes Juice Shop at <http://juice-shop.dylen-pt.orb.local> and noVNC at <http://browser.dylen-pt.orb.local>. Full guidance in [`HOWTO.md`](HOWTO.md).
+
 ### Local console
 
 ```bash
+make install
+docker compose up -d postgres   # database only
 make dev
 ```
-
-### Docker (app + watchable browser + Postgres)
-
-```bash
-make docker-up     # start browser + Postgres in the background
-make docker-run    # run the console app (starts its dependencies)
-```
-
-- **Watch the browser:** open <http://localhost:6080/vnc.html> (noVNC). Chromium exposes CDP on `9222` for the Playwright tool.
-- **Stop everything:** `make dev-stop`.
 
 ### Debug (VS Code)
 
@@ -105,7 +117,8 @@ Skill content is guidance only — ScopeGate, permissions, and the destructive-a
 | `make typecheck` | `mypy .` |
 | `make test` | `pytest` (skips when no tests are collected) |
 | `make cl` / `make clean` | Clean logs / caches and build artifacts |
-| `make docker-build` / `make docker-up` | Build the image / start browser + Postgres |
+| `make up` | Build and run everything in Docker (Postgres + browser + app console) |
+| `make docker-build` / `make docker-up` | Build the image / start browser + Postgres in the background |
 | `make docker-run` / `make docker-shell` | Run the console app in Docker / shell into the image |
 | `make security-sca` | Snyk SCA scan |
 | `make security-sast` | Bandit + Semgrep SAST scans |
@@ -123,6 +136,8 @@ Skill content is guidance only — ScopeGate, permissions, and the destructive-a
 | `CDP_PORT` | DevTools Protocol port (default `9222`) |
 | `CDP_HOST` | Browser host for the app (`browser` under Compose, `127.0.0.1` locally) |
 | `HEADLESS` | Run the browser headless (default `false`) |
+| `COMPOSE_PROFILES` | Compose profiles to start; defaults to `juice-shop`. Set empty to skip Juice Shop. |
+| `JUICE_SHOP_PORT` | Host port for Juice Shop (default `3000`) |
 
 Compose sets `DYLEN_PT_DATABASE_URL` on the app service to reach Postgres.
 

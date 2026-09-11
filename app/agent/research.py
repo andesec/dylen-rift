@@ -1,0 +1,35 @@
+"""Research planner: produces a concrete, non-destructive reconnaissance plan."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from pydantic_ai import Agent
+from pydantic_ai.settings import ModelSettings
+
+from app.agent.deps import AgentDeps, build_agent
+from app.agent.prompts import RESEARCH_PLAN_SYSTEM, render_scope
+from app.agent.schemas import ResearchPlan
+from app.security.scope import ScopeEntry
+
+
+def build_research_agent(model_id: str, api_key: str) -> Agent:
+    """Build the research-planner agent."""
+    return build_agent(model_id, api_key, RESEARCH_PLAN_SYSTEM, ResearchPlan)
+
+
+def research_prompt(entries: Sequence[ScopeEntry], default_criticality: str) -> str:
+    """Build the user prompt asking for a research plan."""
+    return (
+        f"{render_scope(entries, default_criticality)}\n\n"
+        "Produce a research plan of concrete shell steps. The first step must verify the primary target is "
+        "reachable. Keep steps short and non-destructive."
+    )
+
+
+async def generate_research_plan(
+    *, agent: Agent, deps: AgentDeps, settings: ModelSettings, entries: Sequence[ScopeEntry], default_criticality: str
+) -> tuple[ResearchPlan, object]:
+    """Run the research planner and return the plan plus usage."""
+    result = await agent.run(research_prompt(entries, default_criticality), deps=deps, model_settings=settings)
+    return result.output, result.usage

@@ -1,0 +1,99 @@
+"""Permission engine: ``ask`` / ``auto`` / ``configured`` presets.
+
+ScopeGate always runs first; this engine only decides whether an already
+in-scope, non-hard-denied action runs, prompts, or is blocked. Destructive
+actions are always gated regardless of preset, and "always allow" writes a
+per-engagement rule.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel
+
+from app.security.destructive import DestructiveLevel
+
+Preset = Literal["ask", "auto", "configured"]
+Effect = Literal["allow", "deny"]
+PermissionDecisionLiteral = Literal["allow", "deny", "ask"]
+
+
+class PermissionRuleSpec(BaseModel):
+    """An allow/deny rule scoped to one engagement."""
+
+    tool: str
+    pattern: str
+    effect: Effect
+    id: int | None = None
+    source: str = "user"
+
+
+@dataclass(frozen=True)
+class PermissionVerdict:
+    """The engine's verdict for one action."""
+
+    decision: PermissionDecisionLiteral
+    source: str
+    reason: str
+    matched_rule_id: int | None = None
+
+
+class PermissionEngine:
+    """Resolve a permission preset plus per-engagement rules into a verdict."""
+
+    def __init__(self, preset: Preset, rules: Sequence[PermissionRuleSpec] = ()) -> None:
+        if preset not in ("ask", "auto", "configured"):
+            raise ValueError(f"unknown permission preset: {preset}")
+        self._preset = preset
+        self._rules = list(rules)
+
+    @property
+    def preset(self) -> Preset:
+        """Return the active preset."""
+        return self._preset
+
+    def resolve(
+        self,
+        *,
+        tool: str | None,
+        command: str,
+        destructive_level: DestructiveLevel,
+        scope_allowed: bool,
+    ) -> PermissionVerdict:
+        """Return allow/deny/ask for one action."""
+        if destructive_level == "deny":
+            return PermissionVerdict("deny", "destructive", "action is on the non-overridable destructive deny list")
+
+        if destructive_level == "ask":
+            if self._preset == "auto":
+                return PermissionVerdict("deny", "destructive", "destructive actions are denied under the auto preset")
+            return PermissionVerdict("ask", "destructive", "destructive action requires explicit approval")
+
+        if not scope_allowed:
+            return PermissionVerdict("deny", "scope", "action target is outside the authorized scope")
+
+        if self._preset == "auto":
+            return PermissionVerdict("allow", "preset", "auto preset allows in-scope, non-destructive actions")
+
+        if self._preset == "ask":
+            return PermissionVerdict("ask", "preset", "ask preset requires approval for every action")
+
+        matched = self._match_rule(tool, command)
+        if matched is None:
+            return PermissionVerdict("ask", "preset", "no configured rule matched; approval required")
+        if matched.effect == "allow":
+            return PermissionVerdict("allow", "rule", f"allow rule matched: {matched.tool} {matched.pattern}", matched.id)
+        return PermissionVerdict("deny", "rule", f"deny rule matched: {matched.tool} {matched.pattern}", matched.id)
+
+    def _match_rule(self, tool: str | None, command: str) -> PermissionRuleSpec | None:
+        """Return the first rule matching the tool and command, if any."""
+        for rule in self._rules:
+            tool_ok = rule.tool in {"", "*"} or (tool is not None and fnmatch.fnmatch(tool, rule.tool))
+            pattern_ok = rule.pattern in {"", "*"} or fnmatch.fnmatch(command, rule.pattern)
+            if tool_ok and pattern_ok:
+                return rule
+        return None

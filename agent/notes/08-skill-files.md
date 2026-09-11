@@ -63,3 +63,33 @@ project skeleton lands (M0). The loader is the only consumer.
 Skill content is guidance only. ScopeGate, the permission engine, and the
 destructive-action ceiling still gate every action a skill suggests. Bundled
 packs must not describe out-of-scope or destructive behavior.
+
+## Update 2026-09-12 — planner methodology packs
+
+Added two bundled methodology packs used by the planner roles. They are written
+as method/craft, not vulnerability lists:
+
+- `skills/planning/research-planning/` — phased reconnaissance (P0–P6) that
+  produces an **application model**, with interpretation tables and a documented
+  deliverable. References: `recon-playbook.md` (techniques + commands),
+  `application-model-template.md` (the hand-off artifact), `wstg-info-checklist.md`,
+  `command-cookbook.md`. Mapped to WSTG-INFO.
+- `skills/planning/test-planning/` — threat modelling from the application model,
+  test-design discipline (baseline, single-variable, confirm/clear, evidence,
+  false-positive control), prioritisation, coverage honesty, and the escalation
+  boundary. References: `test-playbook.md` (per-class root cause, smells,
+  confirmation, false positives, stack tells), `pentester-craft.md` (mindset,
+  request craft, response reading, instinct, FP discipline, stopping rules),
+  `signal-to-test-matrix.md` (model→test reasoning), `findings-and-severity.md`.
+  Mapped to the WSTG testing sections.
+
+`app/agent/prompts.py` loads the selected skill's **body plus references**
+(`skill_material`) into the corresponding planner prompt (harness-side
+progressive disclosure; the model has no file-reading tool). The shared base
+prompt (`system.md`) stays the stable cache prefix. Missing/unreadable packs
+degrade to a warning, not a crash.
+
+Note: this is a partial pull-forward of the M2 "skills integration" item; the
+general catalog/progressive-disclosure runtime use is still M2.
+
+

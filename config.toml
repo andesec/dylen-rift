@@ -1,0 +1,18 @@
+# dylen-pt example config. Copy to ~/.dylen-pt/config.toml and edit.
+# Secrets are env-only and never belong here:
+#   OPENCODE_API_KEY        OpenCode Go provider key (required to chat)
+#   DYLEN_PT_DATABASE_URL   Postgres URL, e.g. postgresql+asyncpg://dylen:dylen_password@localhost:5432/dylen-pt
+# Environment variables override every value below on conflict.
+
+[model]
+# Suggested default; the user picks with /model (persisted back here).
+default = "omen-alpha"
+# One of: minimal | low | medium | high | xhigh
+thinking_level = "high"
+
+[cache]
+# Go prompt-cache retention, sent on every request alongside the session key.
+retention = "24h"
+
+[logging]
+level = "INFO"

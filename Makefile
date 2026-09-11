@@ -6,7 +6,7 @@ ENTRYPOINT ?= app
 .DEFAULT_GOAL := help
 
 .PHONY: help install dev run dev-stop lint format format-check fix typecheck test cl clean \
-        hooks-install docker-build docker-up docker-run docker-shell security-sca security-sast gp
+        hooks-install up docker-build docker-up docker-run docker-shell security-sca security-sast gp
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -68,6 +68,11 @@ hooks-install: ## Install git hooks
 	@git config core.hooksPath .githooks
 	@chmod +x .githooks/pre-commit 2>/dev/null || true
 	@echo "OK: core.hooksPath set to .githooks"
+
+up: ## Build and run everything (Postgres + browser + app console + Juice Shop)
+	@set -a; [ -f .env ] && . ./.env; set +a; \
+	COMPOSE_PROFILES="$${COMPOSE_PROFILES-juice-shop}" \
+	$(COMPOSE) up --build --attach app
 
 docker-build: ## Build the Docker image
 	docker build -t $(IMAGE) .

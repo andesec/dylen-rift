@@ -109,3 +109,10 @@ The **Go docs explicitly ask clients to identify with their own User-Agent** ("s
 
 ## What NOT to port
 - The 2,000 lines of audit/telemetry/file/multimodal/token-continuation/JSON-repair machinery. PydanticAI owns tool calls, structured output, and streaming. Re-add only if a concrete need appears.
+
+## M1 addendum (2026-09-11)
+
+- M1 drives the model with structured output only: `PromptedOutput` / `NativeOutput`, never `ToolOutput`. `app/agent/deps.py::output_spec` picks `NativeOutput` when the model profile reports `supports_json_schema_output` (true for `omen-alpha`), otherwise `PromptedOutput`.
+- Tool schemas are now a discriminated union on `kind` (`ShellAction`, `CoverageAction`, `FindingAction`, `AskUserAction`, `FinishAction`) returned inside `AgentDecision`; one action per turn.
+- Per-request settings still merge the thinking slice (`thinking.py`), the cache slice (`cache.py`), and headers (`headers.py`) in `providers/factory.py`. M1 does not add provider endpoints or model IDs.
+

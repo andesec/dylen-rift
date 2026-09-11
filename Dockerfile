@@ -14,6 +14,7 @@ RUN uv venv .venv && \
 
 # Application source and bundled skill packs.
 COPY app/ ./app/
+COPY migrations/ ./migrations/
 COPY scripts/ ./scripts/
 COPY skills/ ./skills/
 
@@ -59,6 +60,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/app /app/app
+COPY --from=builder /app/migrations /app/migrations
 COPY --from=builder /app/scripts /app/scripts
 COPY --from=builder /app/skills /app/skills
 RUN chmod +x /app/scripts/*.sh
@@ -89,6 +91,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/app /app/app
+COPY --from=builder /app/migrations /app/migrations
 COPY --from=builder /app/scripts /app/scripts
 COPY --from=builder /app/skills /app/skills
 

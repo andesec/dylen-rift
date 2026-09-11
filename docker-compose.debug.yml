@@ -39,6 +39,14 @@ services:
     restart: unless-stopped
     mem_limit: 3g
 
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    container_name: dylen-pt-juice-shop
+    profiles: ["juice-shop"]
+    ports:
+      - "${JUICE_SHOP_PORT:-3000}:3000"
+    restart: unless-stopped
+
   app:
     build:
       context: .

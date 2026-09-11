@@ -17,6 +17,29 @@ Applies repository-wide unless overridden by a more specific `AGENTS.md` in a su
 - Do not create or run automated/browser tests. Verification is through code inspection and targeted reasoning unless explicitly requested.
 - Use CLI-based tools for reading, editing, and inspecting code and state. Avoid GUI tools and ad-hoc Python/Node scripts unless explicitly requested.
 
+## Working Style — Human-Friendly Discussion & Q/A
+
+Planning and working sessions are conversations, not spec dumps. The goal is that the user
+always understands what is being decided and why, and that nothing important is assumed.
+
+- Default to a human, conversational register. Write like a knowledgeable colleague, not a machine.
+- **Explain before you ask.** Before requesting a decision, explain the situation, the options,
+  and the tradeoffs in plain language.
+- Spell out acronyms and jargon the first time they appear. Assume a smart reader who is not
+  steeped in the topic.
+- For every meaningful choice, give **pros and cons, a concrete example, and a recommendation**.
+  Never hand over a bare multiple-choice list.
+- Research credible, current sources before asking the user to decide something consequential,
+  and cite what you found so the user can verify it.
+- Surface assumptions explicitly: state what you are assuming and why, so the user can correct it.
+- Ask questions conversationally and allow free-form answers. Use structured option lists only
+  when the answer is genuinely a small closed set, and always alongside explanation.
+- Do not silently pick defaults for behavior, architecture, data, or scope. Confirm, then proceed.
+- When planning, lock agreed decisions in a short table and reflect them back before implementing.
+- Keep the discussion anchored to repository evidence and the user's actual goal; correct course
+  directly when new information arrives.
+- Prefer one focused question over a wall of questions; batch only when the choices are independent.
+
 ## Pentest Safety — Hard Boundaries
 
 This project performs offensive security testing. These rules are non-negotiable and apply to code, prompts, and runtime behavior.
@@ -39,6 +62,13 @@ This project performs offensive security testing. These rules are non-negotiable
 - Update relevant existing entries as durable findings emerge; avoid unnecessary new files.
 - Work incrementally: inspect the relevant area, make focused changes, then expand only when needed.
 
+## Agent Prompts
+
+- Agent prompts are Markdown files under `app/prompts/`, loaded by `app/agent/prompts.py`. **Never inline prompt prose in Python** — add or edit a `.md` file.
+- `system.md` is the shared, stable base prefix (cache-friendly); role prompts (`research_planner.md`, `test_planner.md`, `executor.md`, `onboarding.md`) are appended to it. Keep the base identical across roles.
+- Prompts must be thorough and specific: identity, authorization/scope discipline, safety, methodology, evidence/coverage, output discipline, and stop conditions. No placeholders or TODO text.
+- Prompt files live under `app/` and ship with the image; no separate copy step is needed.
+
 ## Commands
 
 | Command | Purpose |
@@ -46,6 +76,7 @@ This project performs offensive security testing. These rules are non-negotiable
 | `make install` | Sync dependencies (`uv sync --all-extras`) |
 | `make dev` | Run the console app locally |
 | `make run` | Install then run |
+| `make up` | Build and run everything in Docker (Postgres + browser + app console) |
 | `make dev-stop` | Stop Docker Compose services |
 | `make fix` | Ruff fix + format + lint |
 | `make lint` | `ruff check .` |
@@ -66,8 +97,8 @@ A locally running, console-based pentesting suite that performs a pentest in fro
 
 Key invariants:
 
-- Stack: Python 3.12+, `uv`, PydanticAI, Rich + prompt_toolkit, SQLAlchemy async + Postgres, Playwright.
-- Docker-first runtime (dev + use). No per-OS installers early.
+- Stack: Python 3.12+, `uv`, PydanticAI, Rich + Textual, SQLAlchemy async + Postgres, Playwright.
+- Docker-first runtime (dev + use). No per-OS installers early. On macOS, OrbStack is the supported runtime; keep the OrbStack guidance in `HOWTO.md` current.
 - Plan-first always: research plan → testing plan → present → execute, in every mode. Interactive plans are approvable/editable; auto plans are narrated.
 - Modes: `interactive` (default) and `auto`. Permissions (`ask` / `auto` / `configured`) are a separate concern from autonomy.
 - Provider strategy: OpenCode Go primary (route by wire shape), Zen / PydanticAI-native / local secondary. Prefix caching is first-class; send the required `x-opencode-session`. The user selects the model — inform, never enforce.

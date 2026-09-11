@@ -31,7 +31,7 @@ Everything below exists to serve that order.
 
 | Decision | Choice |
 |---|---|
-| Stack | Python 3.12+, `uv`, **PydanticAI**, Rich + prompt_toolkit, **SQLAlchemy async + Postgres**, **Playwright** |
+| Stack | Python 3.12+, `uv`, **PydanticAI**, Rich + Textual, **SQLAlchemy async + Postgres**, **Playwright** |
 | Runtime | **Docker-first** (dev + use); no per-OS installers early |
 | Autonomy | `interactive` (default) + `auto`; both **plan-first** |
 | Permissions | `ask` / `auto` / `configured` rules engine, separate from autonomy |
