@@ -46,13 +46,14 @@ from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
 from app.storage.models import Plan as PlanRow
 from app.storage.repositories import Repositories
+from app.telemetry.context import audit_session, llm_call_context
 from app.tools.dispatch import ActionDispatcher
 from app.ui import palette
 from app.ui.base import UI
 
 logger = logging.getLogger(__name__)
 
-COMMANDS = ("/model", "/thinking", "/usage", "/status", "/scope", "/permissions", "/help", "/exit")
+COMMANDS = ("/model", "/thinking", "/usage", "/calls", "/status", "/scope", "/permissions", "/help", "/exit")
 COMMAND_SUMMARY = {
     "/status": "coverage, scope, counts, phase",
     "/scope": "show authorized targets",
@@ -60,6 +61,7 @@ COMMAND_SUMMARY = {
     "/model": "pick a model or switch",
     "/thinking": "set the thinking level",
     "/usage": "tokens and cache-hit ratio",
+    "/calls": "recent LLM calls from the audit log",
     "/help": "show this help",
     "/exit": "exit dylen-pt",
 }
@@ -75,6 +77,22 @@ def _existing_scope_file(text: str) -> Path | None:
     candidate = Path(text.strip()).expanduser()
     if candidate.suffix.lower() in _SCOPE_SUFFIXES and candidate.is_file():
         return candidate
+    return None
+
+
+def _as_command(text: str) -> str | None:
+    """Return the text as a slash command, or None when it is a normal reply.
+
+    Only a bare ``/word`` token is a command. Absolute paths (``/home/x.json``)
+    contain further slashes or an extension and therefore stay normal replies.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("/") or "\n" in stripped:
+        return None
+    token = stripped.split(None, 1)[0]
+    name = token[1:]
+    if name and all(char.isalnum() or char == "-" for char in name):
+        return stripped
     return None
 
 
@@ -112,7 +130,11 @@ class UsageTracker:
 
 
 class QuitRun(Exception):
-    """Raised when the operator quits during plan review."""
+    """Raised when the operator quits a plan and drops to the command loop."""
+
+
+class QuitApp(Exception):
+    """Raised when the operator exits from any prompt."""
 
 
 class EngagementFlow:
@@ -138,12 +160,22 @@ class EngagementFlow:
     # -- lifecycle -----------------------------------------------------------
 
     async def run(self) -> None:
+        """Run one session; ``/exit`` ends it cleanly from any prompt."""
+        try:
+            with audit_session(self.repositories.llm_calls, self.session_id):
+                await self._run_session()
+        except QuitApp:
+            self.ui.write(Text("Goodbye.", style=palette.DIM))
+
+    async def _run_session(self) -> None:
         """Onboard, run research and testing, then the command loop.
 
         Nothing here is allowed to crash the app: unexpected failures are logged
         and reported, and the session always ends at the command loop so the
         operator can inspect state or exit.
         """
+        self._set_phase("onboarding")
+        self._refresh_status()
         try:
             await self.onboard()
             self.dispatcher = ActionDispatcher(
@@ -155,12 +187,15 @@ class EngagementFlow:
                 blobs=self.blobs,
                 audit=self.audit,
                 approver=self.ui,
+                ask_user=self._read_input,
             )
             self._set_phase("research")
             self._refresh_status()
             if self._agent_ready():
                 if await self.run_research():
                     await self.run_testing()
+        except QuitApp:
+            raise
         except QuitRun:
             self.ui.write(Text("Run ended at your request.", style=palette.DIM))
         except EngagementError as exc:
@@ -183,8 +218,8 @@ class EngagementFlow:
         """Gather scope (LLM chat when configured), authorize, then persist."""
         document = await self._gather_scope()
         self.ui.write(_scope_panel(document))
-        authorization = await confirm_authorization(self.ui.ask, document, write=self.ui.write)
-        saved = await offer_save(self.ui.ask, document)
+        authorization = await confirm_authorization(self._read_input, document, write=self.ui.write)
+        saved = await offer_save(self._read_input, document)
         scope_file_path = str(saved) if saved is not None else None
 
         engagement = await persist_engagement(
@@ -200,6 +235,10 @@ class EngagementFlow:
             model=self.config.default_model,
             thinking_level=self.config.thinking_level,
         )
+        # Onboarding LLM turns happen before the session row exists (and before
+        # authorization), so their usage is persisted only now that the FK target
+        # is present. The per-call audit table has no such dependency.
+        await self._persist_usage()
         self.engagement = engagement
         self.scope_document = document
         self.scope_gate = build_gate(document)
@@ -226,9 +265,9 @@ class EngagementFlow:
             default="i",
         )
         if mode == "f":
-            raw = (await self.ui.ask("Scope file path", placeholder="/path/to/scope.json")).strip()
+            raw = (await self._read_input("Scope file path", placeholder="/path/to/scope.json")).strip()
             return await self._load_scope_path(Path(raw).expanduser())
-        return await collect_scope(self.ui.ask, choose=self.ui.choose, notify=self.ui.write)
+        return await collect_scope(self._read_input, choose=self.ui.choose, notify=self.ui.write)
 
     async def _onboard_chat(self) -> ScopeDocument:
         """Conversational onboarding driven by the concierge agent."""
@@ -237,22 +276,22 @@ class EngagementFlow:
         self.ui.write(
             Text.assemble(
                 ("✦ ", palette.ACCENT),
-                ("Hi — I'll set up this engagement. What are you testing, and who authorized it?", ""),
+                ("Let's set up this engagement. What would you like to test?", ""),
             )
         )
-        user = await self.ui.ask("Your reply")
+        user = await self._read_input("Your reply")
         for _ in range(ONBOARDING_TURNS):
             path = _existing_scope_file(user)
             if path is not None:
                 return await self._load_scope_path(path)
             self.ui.activity("thinking…")
             try:
-                result = await agent.run(user, deps=None, model_settings=self._settings(), message_history=history)
+                with llm_call_context(agent="onboarding", purpose="scope collection"):
+                    result = await agent.run(user, deps=None, model_settings=self._settings(), message_history=history)
             finally:
                 self.ui.activity(None)
             history = result.all_messages()
             self.usage.record(result.usage)
-            await record_usage(self.repositories, self.session_id, result.usage)
             self._refresh_status()
             turn = result.output
             self.ui.write(Text.assemble(("✦ ", palette.ACCENT), (turn.say, "")))
@@ -270,7 +309,7 @@ class EngagementFlow:
                     )
                     if choice == "yes":
                         return document
-            user = await self.ui.ask("Your reply")
+            user = await self._read_input("Your reply")
         raise EngagementError("I couldn't finish onboarding. Try again or use a scope file.")
 
     async def _load_scope_path(self, path: Path) -> ScopeDocument:
@@ -283,8 +322,8 @@ class EngagementFlow:
         if loaded.document is not None:
             return loaded.document
         default_operator = system_user()
-        name = (await self.ui.ask("Engagement name", default=path.stem)).strip() or path.stem
-        operator = (await self.ui.ask("Operator", default=default_operator)).strip() or default_operator
+        name = (await self._read_input("Engagement name", default=path.stem)).strip() or path.stem
+        operator = (await self._read_input("Operator", default=default_operator)).strip() or default_operator
         return ScopeDocument(name=name, operator=operator, targets=loaded.targets, excluded=loaded.excluded)
 
     # -- research ------------------------------------------------------------
@@ -295,15 +334,16 @@ class EngagementFlow:
         self._set_phase("research")
         self.ui.activity("planning research…")
         try:
-            plan = await self._run_agent(
-                generate_research_plan(
-                    agent=build_research_agent(self.config.default_model, self.config.opencode_api_key),
-                    deps=self._deps(),
-                    settings=self._settings(),
-                    entries=self.scope_document.allowed_entries(),
-                    default_criticality=self.scope_document.default_criticality,
+            with llm_call_context(agent="research_planner", purpose="research plan"):
+                plan = await self._run_agent(
+                    generate_research_plan(
+                        agent=build_research_agent(self.config.default_model, self.config.opencode_api_key),
+                        deps=self._deps(),
+                        settings=self._settings(),
+                        entries=self.scope_document.allowed_entries(),
+                        default_criticality=self.scope_document.default_criticality,
+                    )
                 )
-            )
         except Exception:
             logger.exception("Research planning failed")
             self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
@@ -346,16 +386,17 @@ class EngagementFlow:
         self._set_phase("testing")
         self.ui.activity("planning tests…")
         try:
-            plan = await self._run_agent(
-                generate_testing_plan(
-                    agent=build_test_agent(self.config.default_model, self.config.opencode_api_key),
-                    deps=self._deps(),
-                    settings=self._settings(),
-                    entries=self.scope_document.allowed_entries(),
-                    default_criticality=self.scope_document.default_criticality,
-                    observations=self.research_observations,
+            with llm_call_context(agent="test_planner", purpose="testing plan"):
+                plan = await self._run_agent(
+                    generate_testing_plan(
+                        agent=build_test_agent(self.config.default_model, self.config.opencode_api_key),
+                        deps=self._deps(),
+                        settings=self._settings(),
+                        entries=self.scope_document.allowed_entries(),
+                        default_criticality=self.scope_document.default_criticality,
+                        observations=self.research_observations,
+                    )
                 )
-            )
         except Exception:
             logger.exception("Test planning failed")
             self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
@@ -393,20 +434,23 @@ class EngagementFlow:
 
         self.ui.activity("executor working…")
         try:
-            await run_executor_loop(
-                agent=build_executor_agent(self.config.default_model, self.config.opencode_api_key),
-                deps=self._deps(),
-                settings=self._settings(),
-                dispatcher=self.dispatcher,
-                repositories=self.repositories,
-                ui=self.ui,
-                plan_summary=_plan_summary(reviewed),
-                observations=summary.observations,
-                phase="testing",
-                plan=plan_row,
-                approve_additional=approve_additional,
-                max_turns=EXECUTOR_TURNS,
-            )
+            with llm_call_context(agent="executor", purpose="test execution"):
+                await run_executor_loop(
+                    agent=build_executor_agent(self.config.default_model, self.config.opencode_api_key),
+                    deps=self._deps(),
+                    settings=self._settings(),
+                    dispatcher=self.dispatcher,
+                    repositories=self.repositories,
+                    ui=self.ui,
+                    plan_summary=_plan_summary(reviewed),
+                    observations=summary.observations,
+                    phase="testing",
+                    plan=plan_row,
+                    approve_additional=approve_additional,
+                    max_turns=EXECUTOR_TURNS,
+                )
+        except (QuitApp, QuitRun):
+            raise
         except Exception:
             logger.exception("Executor loop failed")
             self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
@@ -444,21 +488,36 @@ class EngagementFlow:
 
     # -- commands ------------------------------------------------------------
 
-    async def command_loop(self) -> None:
-        """Handle typed commands until the operator exits; never crash on one."""
+    async def _read_input(
+        self, prompt: str, *, default: str | None = None, placeholder: str | None = None
+    ) -> str:
+        """Read one line, handling slash commands rather than feeding them to the model.
+
+        Slash commands are valid at every prompt (onboarding, authorization, the
+        executor's questions, and the command loop). ``/exit`` aborts the run.
+        """
         while True:
-            text = (await self.ui.ask("", placeholder="Type /status, /help, /exit…")).strip()
-            if not text:
+            text = await self.ui.ask(prompt, default=default, placeholder=placeholder)
+            command = _as_command(text)
+            if command is None:
+                return text
+            default = None
+            try:
+                keep_going = await self.handle_command(command)
+            except Exception:
+                logger.exception("Command failed: %s", command.split(None, 1)[0])
+                self.ui.write(Text("That command failed; see the session log.", style=palette.ERROR))
                 continue
-            if text.startswith("/"):
-                try:
-                    if not await self.handle_command(text):
-                        return
-                except Exception:
-                    logger.exception("Command failed: %s", text.split(None, 1)[0])
-                    self.ui.write(Text("That command failed; see the session log.", style=palette.ERROR))
-            else:
-                self.ui.write(Text("M1 is plan-first — type / to see commands.", style=palette.DIM))
+            if not keep_going:
+                raise QuitApp
+
+    async def command_loop(self) -> None:
+        """Read input until the operator exits, handling commands inline."""
+        while True:
+            text = await self._read_input("", placeholder="Type a message, or /help for commands")
+            if not text.strip():
+                continue
+            self.ui.write(Text("I run approved plans only. Type /help for commands.", style=palette.DIM))
 
     async def handle_command(self, text: str) -> bool:
         """Run a slash command; return False to exit."""
@@ -473,6 +532,9 @@ class EngagementFlow:
             return True
         if command == "/usage":
             self.ui.write(_usage_table(self.usage))
+            return True
+        if command == "/calls":
+            await self._handle_calls(arg)
             return True
         if command == "/status":
             await self.render_status()
@@ -513,6 +575,39 @@ class EngagementFlow:
             self.dispatcher.permission_engine = self.permission_engine
         self._refresh_status()
         self.ui.write(Text(f"Permission preset set to {preset}.", style=palette.SUCCESS))
+
+    async def _handle_calls(self, arg: str) -> None:
+        """Show the most recent audited LLM calls for this session."""
+        limit = 20
+        if arg.strip().isdigit():
+            limit = max(1, min(200, int(arg.strip())))
+        rows = await self.repositories.llm_calls.list_for_session(self.session_id, limit=limit)
+        if not rows:
+            self.ui.write(Text("No LLM calls recorded for this session yet.", style=palette.DIM))
+            return
+        table = Table(title=f"LLM calls (last {len(rows)})", expand=True)
+        table.add_column("Time")
+        table.add_column("Agent")
+        table.add_column("Purpose")
+        table.add_column("Model")
+        table.add_column("Status")
+        table.add_column("In", justify="right")
+        table.add_column("Out", justify="right")
+        table.add_column("Cache", justify="right")
+        table.add_column("ms", justify="right")
+        for row in rows:
+            table.add_row(
+                row.started_at.strftime("%H:%M:%S"),
+                row.agent,
+                row.purpose or "-",
+                row.model,
+                row.status,
+                str(row.input_tokens or 0),
+                str(row.output_tokens or 0),
+                str(row.cache_read_tokens or 0),
+                str(row.duration_ms or 0),
+            )
+        self.ui.write(table)
 
     async def _handle_model(self, arg: str) -> None:
         """Pick a model from a dialog (then a thinking level), or set one directly."""
@@ -624,6 +719,19 @@ class EngagementFlow:
             retention=self.config.cache_retention,
         )
 
+    async def _persist_usage(self) -> None:
+        """Persist accumulated token usage once the session row exists."""
+        if self.usage.requests == 0:
+            return
+        await self.repositories.usage.add(
+            session_id=self.session_id,
+            requests=self.usage.requests,
+            input_tokens=self.usage.input_tokens,
+            output_tokens=self.usage.output_tokens,
+            cache_read_tokens=self.usage.cache_read_tokens,
+            cache_write_tokens=self.usage.cache_write_tokens,
+        )
+
     async def _run_agent(self, coro):
         plan, usage = await coro
         self.usage.record(usage)
@@ -668,7 +776,6 @@ class EngagementFlow:
             parts.append(f"cov {tested} tested · {counts.get('tested_finding', 0)} findings")
         self.ui.set_status(
             model=self.config.default_model,
-            thinking=self.config.thinking_level,
             permissions=self.permission_engine.preset,
             usage=self.usage.summary(),
             coverage=parts[0] if parts else "cov none",
@@ -737,6 +844,7 @@ def _help_table() -> Table:
     table.add_row("/model [id]", "Pick a model (and thinking level), or set one directly")
     table.add_row("/thinking [level]", "Pick or set the thinking level")
     table.add_row("/usage", "Tokens and cache-hit ratio for this run")
+    table.add_row("/calls [n]", "Recent LLM calls from the audit log (default 20)")
     table.add_row("/help", "Show this help")
     table.add_row("/exit", "Exit")
     return table

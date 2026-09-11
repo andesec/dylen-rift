@@ -10,22 +10,23 @@ trail.
 ## The interface
 
 ```
- dylen-pt 0.1.0  ·  omen-alpha  ·  research        ← title bar (model · phase)
+ Dylen Pentesting Tool  v0.1.0                     ← title bar (product · version)
  ┌───────────────────────────────────────────────┐
  │ transcript: plans, agent narration, evidence  │  ← scrollback (Rich tables/panels)
  └───────────────────────────────────────────────┘
  ⠹ planning research…                               ← spinner while the agent works
- ask · cov 3 tested · 1 findings · 12.3k tok · 42% cache   ← status bar
- ┏━ ❯ type here ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
- ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛  ← composer (grows with content)
- enter send · shift/alt+enter or ctrl+j newline · ctrl+v paste   ← hints
+ ┌───────────────────────────────────────────────┐
+ │ type a message, or / for commands             │  ← composer (grows with content)
+ └───────────────────────────────────────────────┘
+ deepseek-v4.1-flash · research · ask · cov 3 tested   ← dim status footer
 ```
 
 Approvals and onboarding choices appear as a centred dialog. Use arrow keys or
 number keys `1`–`n`, Enter to confirm, Esc to cancel. The composer is multi-line:
 **Enter** submits, **Shift/Alt+Enter** or **Ctrl+J** inserts a newline, and
 **Ctrl+V** pastes from the clipboard (terminal paste works too). It grows up to
-ten lines, then scrolls. Type `/` to see command hints.
+ten lines, then scrolls. Type `/` to see command hints; slash commands work at
+every prompt, including onboarding and authorization.
 
 ## 1. Configure
 
@@ -44,7 +45,7 @@ Optional `~/.dylen-pt/config.toml` (non-secrets only; see `config.example.toml`)
 
 ```toml
 [model]
-default = "omen-alpha"
+default = "deepseek-v4.1-flash"
 thinking_level = "medium"   # minimal | low | medium | high | xhigh
 
 [cache]
@@ -255,8 +256,19 @@ Skipped entries are printed after load; they are simply not authorized.
 | `/permissions [ask\|auto\|configured]` | Show/set the permission preset. `ask` prompts per action. |
 | `/model [id]` | List models or switch (persisted to `config.toml`). |
 | `/usage` | Tokens and cache-hit ratio this run. |
+| `/calls [n]` | Recent LLM calls from the audit log (default 20). |
 | `/help` | Help. |
 | `/exit` | Exit (Ctrl-D). |
+
+### LLM call audit
+
+Every model request is recorded in the `llm_call_audit` table: agent, purpose,
+provider, model, request/response payloads, status, error, token counts
+(input/output/thinking/cache), duration, and timestamps. Rows are written
+`pending` before the request and finalized after it; bodies are redacted before
+storage. `/calls` shows the latest rows for the session. Audit writes fail open —
+a database hiccup is logged, never allowed to interrupt the run. The aggregate
+`usage_records` table (`/usage`) is unchanged.
 
 ## Try it against OWASP Juice Shop
 

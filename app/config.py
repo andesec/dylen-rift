@@ -21,7 +21,7 @@ from pydantic import BaseModel, field_validator
 
 from app.exceptions import ConfigError
 
-DEFAULT_MODEL = "omen-alpha"
+DEFAULT_MODEL = "deepseek-v4.1-flash"
 DEFAULT_THINKING_LEVEL = "medium"
 DEFAULT_CACHE_RETENTION = "24h"
 DEFAULT_LOG_LEVEL = "INFO"

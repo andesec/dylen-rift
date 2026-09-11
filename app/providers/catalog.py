@@ -1,6 +1,6 @@
-"""M0 model catalog for the OpenCode Go provider.
+"""Model catalog for the OpenCode Go provider.
 
-Only three models ship in M0. The full supported set lives in
+Only the curated subset below ships. The full supported set lives in
 ``agent/notes/06-opencode-port.md`` — adding it later is a data change here
 (new ``ModelInfo`` entries plus their family mapping in ``thinking.py``).
 """
@@ -26,6 +26,7 @@ class ModelInfo:
     api_name: str
     wire: str  # "chat" (/chat/completions) or "responses" (/responses)
     family: str  # thinking-registry family key (see thinking.py)
+    structured_output: str  # "native" (JSON-schema response_format) or "prompted"
     retention: str
     trains_on_prompts: bool
     cost_note: str
@@ -33,31 +34,23 @@ class ModelInfo:
 
 
 MODEL_CATALOG: dict[str, ModelInfo] = {
-    "omen-alpha": ModelInfo(
-        id="omen-alpha",
-        api_name="omen-alpha",
-        wire="chat",
-        family="omen",
-        retention="0-day",
-        trains_on_prompts=False,
-        cost_note="Metered against the Go subscription cap; check opencode.ai usage.",
-        description="Suggested default. Generalist coding model on the chat wire shape.",
-    ),
     "deepseek-v4.1-flash": ModelInfo(
         id="deepseek-v4.1-flash",
         api_name="deepseek-flash",
         wire="chat",
         family="deepseek",
+        structured_output="prompted",
         retention="0-day",
         trains_on_prompts=False,
         cost_note="Metered against the Go subscription cap; check opencode.ai usage.",
-        description="Fast DeepSeek chat model (API name: deepseek-flash).",
+        description="Default. Fast DeepSeek chat model (API name: deepseek-flash).",
     ),
     "muse-spark-1.3-contributor": ModelInfo(
         id="muse-spark-1.3-contributor",
         api_name="muse-spark-1.3-contributor",
         wire="responses",
         family="muse-spark",
+        structured_output="native",
         retention="Trains on prompts",
         trains_on_prompts=True,
         cost_note="Metered against the Go subscription cap; check opencode.ai usage.",

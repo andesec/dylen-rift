@@ -22,6 +22,7 @@ from app.storage.models import (
     EvidenceRecord,
     Finding,
     HardDenyEntry,
+    LlmCallAudit,
     PermissionDecision,
     PermissionRule,
     Plan,
@@ -626,6 +627,99 @@ class UsageRepository:
             return record
 
 
+class LlmCallAuditRepository:
+    """Persist one audit row per LLM API request."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def add_pending(
+        self,
+        *,
+        session_id: str,
+        agent: str,
+        purpose: str | None,
+        provider: str,
+        model: str,
+        request_type: str,
+        request_payload: str,
+        started_at: datetime,
+    ) -> int:
+        """Insert a pending audit row and return its id."""
+        async with self._session_factory() as session:
+            record_id = (
+                await session.execute(
+                    insert(LlmCallAudit)
+                    .values(
+                        session_id=session_id,
+                        agent=agent,
+                        purpose=purpose,
+                        provider=provider,
+                        model=model,
+                        request_type=request_type,
+                        request_payload=request_payload,
+                        status="pending",
+                        started_at=started_at,
+                    )
+                    .returning(LlmCallAudit.id)
+                )
+            ).scalar_one()
+            await session.commit()
+            return record_id
+
+    async def finalize(
+        self,
+        *,
+        call_id: int,
+        finished_at: datetime,
+        duration_ms: int,
+        status: str,
+        error_message: str | None,
+        response_payload: str | None,
+        input_tokens: int,
+        output_tokens: int,
+        total_tokens: int,
+        thinking_tokens: int,
+        cache_read_tokens: int,
+        cache_write_tokens: int,
+        usage_json: dict | None,
+    ) -> None:
+        """Update a pending audit row with its response, usage, and status."""
+        async with self._session_factory() as session:
+            await session.execute(
+                update(LlmCallAudit)
+                .where(LlmCallAudit.id == call_id)
+                .values(
+                    finished_at=finished_at,
+                    duration_ms=duration_ms,
+                    status=status,
+                    error_message=error_message,
+                    response_payload=response_payload,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    total_tokens=total_tokens,
+                    thinking_tokens=thinking_tokens,
+                    cache_read_tokens=cache_read_tokens,
+                    cache_write_tokens=cache_write_tokens,
+                    usage_json=usage_json,
+                )
+            )
+            await session.commit()
+
+    async def list_for_session(self, session_id: str, *, limit: int = 20) -> list[LlmCallAudit]:
+        """Return the most recent audit rows for one session."""
+        async with self._session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(LlmCallAudit)
+                    .where(LlmCallAudit.session_id == session_id)
+                    .order_by(LlmCallAudit.started_at.desc(), LlmCallAudit.id.desc())
+                    .limit(limit)
+                )
+            ).scalars().all()
+            return list(rows)
+
+
 @dataclass
 class Repositories:
     """Bundle of all M1 repositories sharing one session factory."""
@@ -642,6 +736,7 @@ class Repositories:
     coverage: CoverageRepository
     findings: FindingRepository
     usage: UsageRepository
+    llm_calls: LlmCallAuditRepository
 
     @classmethod
     def from_session_factory(cls, session_factory: async_sessionmaker[AsyncSession]) -> Repositories:
@@ -659,4 +754,5 @@ class Repositories:
             coverage=CoverageRepository(session_factory),
             findings=FindingRepository(session_factory),
             usage=UsageRepository(session_factory),
+            llm_calls=LlmCallAuditRepository(session_factory),
         )

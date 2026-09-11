@@ -112,7 +112,24 @@ The **Go docs explicitly ask clients to identify with their own User-Agent** ("s
 
 ## M1 addendum (2026-09-11)
 
-- M1 drives the model with structured output only: `PromptedOutput` / `NativeOutput`, never `ToolOutput`. `app/agent/deps.py::output_spec` picks `NativeOutput` when the model profile reports `supports_json_schema_output` (true for `omen-alpha`), otherwise `PromptedOutput`.
+- M1 drives the model with structured output only: `PromptedOutput` / `NativeOutput`, never `ToolOutput`. `app/agent/deps.py::output_spec` picks `NativeOutput` when the model profile reports `supports_json_schema_output`, otherwise `PromptedOutput`.
 - Tool schemas are now a discriminated union on `kind` (`ShellAction`, `CoverageAction`, `FindingAction`, `AskUserAction`, `FinishAction`) returned inside `AgentDecision`; one action per turn.
 - Per-request settings still merge the thinking slice (`thinking.py`), the cache slice (`cache.py`), and headers (`headers.py`) in `providers/factory.py`. M1 does not add provider endpoints or model IDs.
+
+## Catalog update (2026-09-12)
+
+- The shipped catalog (`app/providers/catalog.py`) now contains only `deepseek-v4.1-flash` and `muse-spark-1.3-contributor`. The app default is `deepseek-v4.1-flash`; `omen-alpha` was removed from the app catalog (it remains a valid model on the live Go provider and is still listed in the supported set above).
+- `app/providers/thinking.py` dropped the `omen` family and its `OMEN_EFFORT` map; the remaining mapped families are `deepseek` and `muse-spark`.
+- `deepseek-v4.1-flash` is not in `STRUCTURED_OUTPUT_MODELS`, so it is marked `structured_output="prompted"` in `app/providers/catalog.py`. Capability is catalog data, not the generic OpenAI `model.profile` (which claims JSON-schema support and produced a live 400: `[invalid_request_error] This response_format type is unavailable now`). `output_spec` now reads `ModelInfo.structured_output`.
+
+## LLM call audit (2026-09-12)
+
+Ported from `../dylen-engine` (`app/telemetry/llm_audit.py`, `app/ai/providers/audit.py`, `app/schema/audit.py`). Every model API request now writes one row to `llm_call_audit`.
+
+- **Table + migration**: `app/storage/models.py::LlmCallAudit`, Alembic `0003_llm_call_audit.py`. Postgres `TEXT` for request/response bodies (audit data, not reusable storage). Columns: `session_id` (no FK, so pre-authorization onboarding calls are recorded), agent, purpose, provider, model, request_type, request/response payloads, status, error, input/output/total/thinking/cache-read/cache-write tokens, `usage_json`, duration, started/finished/created timestamps.
+- **Process** (`app/telemetry/llm_audit.py`): `start_llm_call()` inserts `pending` before the request; `finalize_llm_call()` updates in a `finally` with response, normalized usage, duration, and `success`/`error`. Insert/update failures are logged and swallowed so auditing never breaks a run.
+- **Context** (`app/telemetry/context.py`): `audit_session()` installs the repo + session id for a run; `llm_call_context(agent=..., purpose=...)` tags each call. The flow sets these around onboarding, research, testing, and executor calls.
+- **Wrapper** (`app/providers/audit.py`): `AuditModel(WrapperModel)` wraps `request()`; `create_model` instruments every model. Inert until a sink is installed.
+- **Redaction**: request/response/error strings pass through `app.security.redaction.redact` before storage.
+- `usage_records` is unchanged; `llm_call_audit` is the detailed per-call record, `usage_records` stays the aggregate. `/calls [n]` shows the most recent rows.
 

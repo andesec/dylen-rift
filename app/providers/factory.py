@@ -8,26 +8,39 @@ header/cache wiring stays provable by inspection.
 
 from __future__ import annotations
 
+from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
+from app.providers.audit import instrument_model
 from app.providers.cache import DEFAULT_RETENTION, build_cache_extra_body
 from app.providers.catalog import GO_OPENAI_BASE_URL, MODEL_CATALOG, resolve_model_id
 from app.providers.headers import build_headers
 from app.providers.thinking import opencode_request_settings
 
-ChatOrResponses = OpenAIChatModel | OpenAIResponsesModel
+# The generic OpenAI profile claims JSON-schema/JSON-object support for every
+# model, but the Go provider rejects those response_format types for models that
+# only do prompted output. Clear both so the request carries no response_format.
+PROMPTED_ONLY_PROFILE = ModelProfile(supports_json_schema_output=False, supports_json_object_output=False)
 
 
-def create_model(model_id_or_alias: str, *, api_key: str) -> ChatOrResponses:
-    """Create a chat or responses model routed by the catalog wire shape."""
+def create_model(model_id_or_alias: str, *, api_key: str) -> Model:
+    """Create a chat or responses model routed by the catalog wire shape.
+
+    Every model is wrapped for LLM call auditing; the wrapper is inert until a
+    session installs an audit sink.
+    """
     canonical = resolve_model_id(model_id_or_alias)
     info = MODEL_CATALOG[canonical]
     provider = OpenAIProvider(base_url=GO_OPENAI_BASE_URL, api_key=api_key)
+    profile = PROMPTED_ONLY_PROFILE if info.structured_output == "prompted" else None
     if info.wire == "responses":
-        return OpenAIResponsesModel(info.api_name, provider=provider)
-    return OpenAIChatModel(info.api_name, provider=provider)
+        base = OpenAIResponsesModel(info.api_name, provider=provider, profile=profile)
+    else:
+        base = OpenAIChatModel(info.api_name, provider=provider, profile=profile)
+    return instrument_model(base)
 
 
 def build_request_settings(

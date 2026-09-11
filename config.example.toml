@@ -6,7 +6,7 @@
 
 [model]
 # Suggested default; the user picks with /model (persisted back here).
-default = "omen-alpha"
+default = "deepseek-v4.1-flash"
 # One of: minimal | low | medium | high | xhigh
 thinking_level = "medium"
 

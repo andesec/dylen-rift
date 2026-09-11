@@ -10,6 +10,7 @@ recorded too and must link evidence.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
@@ -96,6 +97,7 @@ class ActionDispatcher:
         blobs: BlobStore,
         audit: AuditRepository,
         approver: Approver | None = None,
+        ask_user: Callable[[str], Awaitable[str]] | None = None,
     ) -> None:
         self.session_id = session_id
         self.engagement = engagement
@@ -105,6 +107,7 @@ class ActionDispatcher:
         self.blobs = blobs
         self.audit = audit
         self.approver = approver
+        self.ask_user = ask_user
 
     async def dispatch(self, action: Action, *, plan_step_id: int | None = None, phase: str = "research", target: str | None = None) -> Observation:
         """Dispatch one action and return its observation."""
@@ -348,10 +351,17 @@ class ActionDispatcher:
         return Observation("record_finding", "recorded", f"finding recorded ({action.severity}): {action.title}", action_id=action_row.id, evidence_id=finding.evidence_ids[0])
 
     async def _ask(self, action: AskUserAction) -> Observation:
-        """Ask the operator a question and return the answer."""
-        if self.approver is None:
+        """Ask the operator a question and return the answer.
+
+        ``ask_user`` (when provided) is the flow's command-aware reader, so slash
+        commands stay commands instead of being sent back to the model.
+        """
+        if self.ask_user is not None:
+            answer = await self.ask_user(action.question)
+        elif self.approver is not None:
+            answer = await self.approver.ask(action.question)
+        else:
             return Observation("ask_user", "unanswered", "no interactive approver is available")
-        answer = await self.approver.ask(action.question)
         await self.repos.approvals.add(
             session_id=self.session_id,
             subject_kind="question",

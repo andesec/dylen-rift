@@ -1,10 +1,10 @@
-"""Textual terminal UI for dylen-pt.
+"""Textual terminal UI for Dylen Pentesting Tool.
 
 Layout follows the current agent-CLI pattern (Claude Code, Codex, Gemini CLI):
-a title bar, a scrollback transcript, a working indicator, a single-line status
-bar, a bordered composer with slash-command suggestions, and a hint line. The
-engagement flow runs in a worker and talks only to the :class:`~app.ui.base.UI`
-boundary, so the presentation stays responsive while the agent works.
+a slim title bar, a scrollback transcript, a working indicator, slash-command
+suggestions above a bordered composer, and one dim status footer. The engagement
+flow runs in a worker and talks only to the :class:`~app.ui.base.UI` boundary,
+so the presentation stays responsive while the agent works.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import RichLog, Static
 
-from app import __version__
+from app import PRODUCT_NAME, __version__
 from app.flow import COMMAND_SUMMARY, COMMANDS, EngagementFlow
 from app.startup import Runtime
 from app.ui import palette
@@ -34,23 +34,23 @@ from app.ui.theme import DYLEN_THEME
 logger = logging.getLogger(__name__)
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-HINT_IDLE = "enter  send   ·   shift/alt+enter or ctrl+j  newline   ·   ctrl+v  paste   ·   /  commands   ·   ctrl+c  quit"
+PLACEHOLDER = "Type a message, or / for commands"
+STATUS_FIELDS = ("model", "phase", "permissions", "coverage", "usage")
 
 
 class DylenApp(App[None]):
-    """The dylen-pt console."""
+    """The Dylen Pentesting Tool console."""
 
     CSS = """
     Screen { layout: vertical; background: $background; color: $foreground; }
 
-    #topbar { height: 1; background: $panel; color: $foreground; padding: 0 1; }
+    #topbar { height: 1; color: $foreground; padding: 0 1; text-overflow: ellipsis; }
     #transcript { height: 1fr; padding: 0 1; background: $background; scrollbar-size-vertical: 1; }
     #activity { height: 1; color: $accent; padding: 0 1; }
-    #status { height: 1; background: $surface; color: $foreground; padding: 0 1; text-overflow: ellipsis; }
-    #suggestions { height: auto; max-height: 8; padding: 0 2; background: $background; }
-    #composer { height: 3; margin: 0 1; padding: 0 1; border: tall $accent; background: $surface; color: $foreground; }
-    #composer:disabled { border: tall $panel; }
-    #hint { height: 1; color: $foreground; padding: 0 1; text-overflow: ellipsis; }
+    #suggestions { height: auto; max-height: 8; margin: 0 1; padding: 0 2; background: $surface; }
+    #composer { height: 3; margin: 0 1; padding: 0 1; border: round $accent; background: $background; color: $foreground; }
+    #composer:disabled { border: round $panel; }
+    #status { height: 1; color: #565f89; padding: 0 1; text-overflow: ellipsis; }
 
     ChoiceScreen { align: center middle; background: $background; }
     #choice-dialog {
@@ -75,7 +75,6 @@ class DylenApp(App[None]):
         super().__init__()
         self.runtime = runtime
         self._pending: asyncio.Future[str] | None = None
-        self._prompt: str | None = None
         self._error_count = 0
         self._status: dict[str, str] = {}
         self._activity: str | None = None
@@ -88,7 +87,6 @@ class DylenApp(App[None]):
         self._suggestions_widget: Static | None = None
         self._suggestions: list[str] = []
         self._composer: Composer | None = None
-        self._hint: Static | None = None
 
     # -- composition ---------------------------------------------------------
 
@@ -96,27 +94,25 @@ class DylenApp(App[None]):
         yield Static("", id="topbar")
         yield RichLog(id="transcript", wrap=True, highlight=False, markup=False, auto_scroll=True)
         yield Static("", id="activity")
-        yield Static("", id="status")
         yield Static("", id="suggestions")
-        yield Composer(placeholder="Type /help for commands", id="composer")
-        yield Static("", id="hint")
+        yield Composer(placeholder=PLACEHOLDER, id="composer")
+        yield Static("", id="status")
 
     def on_mount(self) -> None:
         self._topbar = self.query_one("#topbar", Static)
         self._transcript = self.query_one("#transcript", RichLog)
         self._activity_widget = self.query_one("#activity", Static)
-        self._status_widget = self.query_one("#status", Static)
         self._suggestions_widget = self.query_one("#suggestions", Static)
         self._composer = self.query_one("#composer", Composer)
-        self._hint = self.query_one("#hint", Static)
+        self._status_widget = self.query_one("#status", Static)
         self._suggestions_widget.display = False
+        self._activity_widget.display = False
         self.register_theme(DYLEN_THEME)
         self.theme = "dylen"
         self._detach_console_handlers()
         self._composer.disabled = True
         self._render_topbar()
         self._render_status()
-        self._render_hint()
         self._write_intro()
         self.run_worker(self._run_flow(), exclusive=True, name="flow")
 
@@ -136,13 +132,16 @@ class DylenApp(App[None]):
                 self._spinner_timer = None
             if self._activity_widget is not None:
                 self._activity_widget.update("")
+                self._activity_widget.display = False
             return
+        if self._activity_widget is not None:
+            self._activity_widget.display = True
         if self._spinner_timer is None:
             self._spinner_timer = self.set_interval(0.12, self._tick_spinner)
         self._tick_spinner()
 
     def set_status(self, **fields: str) -> None:
-        """Update named status fields and re-render the status bars."""
+        """Update named status fields and re-render the footer."""
         self._status.update({key: value for key, value in fields.items() if value is not None})
         self._render_topbar()
         self._render_status()
@@ -155,18 +154,17 @@ class DylenApp(App[None]):
         self._pending = asyncio.get_running_loop().create_future()
         composer.load_text(default or "")
         composer.action_cursor_line_end()
-        composer.placeholder = placeholder or prompt or "Type a message"
+        composer.placeholder = placeholder or prompt or PLACEHOLDER
         composer.disabled = False
         composer.focus()
-        self._prompt = prompt or None
-        self._render_hint()
         try:
-            return await self._pending
+            value = await self._pending
         finally:
             composer.disabled = True
             self._pending = None
-            self._prompt = None
-            self._render_hint()
+        if value.strip():
+            self.write(Text.assemble(("❯ ", palette.ACCENT), (value, palette.FOREGROUND)))
+        return value
 
     async def choose(self, question: str, options, *, default: str | None = None) -> str:
         """Show a modal choice and return the selected key (never hangs on error)."""
@@ -207,35 +205,23 @@ class DylenApp(App[None]):
     # -- rendering -----------------------------------------------------------
 
     def _write_intro(self) -> None:
-        body = Text()
-        body.append("Authorized pentest console\n", style="bold")
-        body.append(f"model {self.runtime.config.default_model}", style=palette.DIM)
-        body.append("  ·  ", style=palette.DIM)
-        body.append(f"session {self.runtime.session_id[:12]}", style=palette.DIM)
-        body.append("\nM1 · shell actions · scope · permissions · evidence · coverage · audit", style=palette.DIM)
-        self.write(Panel(body, title=f"dylen-pt {__version__}", border_style=palette.ACCENT))
+        """Print a short, clean welcome without internal or product detail."""
+        self.write(Text.assemble(("✻ ", palette.ACCENT), (f"Welcome to {PRODUCT_NAME}", "bold")))
+        self.write(Text("  Authorized, plan-first security testing. Type /help for commands.", style=palette.DIM))
 
     def _render_topbar(self) -> None:
         if self._topbar is None:
             return
         line = Text()
-        line.append(f"dylen-pt {__version__}", style="bold")
-        line.append(f"  ·  {self._status.get('model', self.runtime.config.default_model)}", style=palette.DIM)
-        if "thinking" in self._status:
-            line.append(f"  ·  {self._status['thinking']}", style=palette.DIM)
-        if "phase" in self._status:
-            line.append(f"  ·  {self._status['phase']}", style=palette.DIM)
+        line.append(PRODUCT_NAME, style="bold")
+        line.append(f"  v{__version__}", style=palette.DIM)
         self._topbar.update(line)
 
     def _render_status(self) -> None:
         if self._status_widget is None:
             return
-        parts = [self._status[key] for key in ("permissions", "coverage", "usage") if key in self._status]
-        self._status_widget.update("   ·   ".join(parts) if parts else "starting…")
-
-    def _render_hint(self) -> None:
-        if self._hint is not None:
-            self._hint.update(self._prompt or HINT_IDLE)
+        parts = [self._status[key] for key in STATUS_FIELDS if key in self._status]
+        self._status_widget.update("  ·  ".join(parts))
 
     def _tick_spinner(self) -> None:
         if self._activity_widget is None:
@@ -261,7 +247,6 @@ class DylenApp(App[None]):
     def on_composer_edited(self, event: Composer.Edited) -> None:
         try:
             self._update_suggestions(event.value)
-            self._render_hint()
         except Exception:
             logger.exception("Composer edit handler failed")
 
@@ -295,9 +280,12 @@ class DylenApp(App[None]):
             return
         lines = Text()
         for index, command in enumerate(matches[:8]):
-            lines.append(command, style=palette.ACCENT if index == 0 else palette.DIM)
-            lines.append(f"  {COMMAND_SUMMARY.get(command, '')}", style=palette.DIM)
-            lines.append("\n")
+            if index:
+                lines.append("\n")
+            lines.append(command, style=f"bold {palette.ACCENT}" if index == 0 else palette.FOREGROUND)
+            summary = COMMAND_SUMMARY.get(command, "")
+            if summary:
+                lines.append(f"  {summary}", style=palette.DIM)
         widget.update(lines)
         widget.display = True
 
@@ -326,7 +314,7 @@ class DylenApp(App[None]):
         self._error_count += 1
         logger.error("Unhandled exception in UI", exc_info=error)
         try:
-            self.write(Text(f"  handled an internal error ({type(error).__name__}); the session is still running.", style=palette.ERROR))
+            self.write(Text("  An internal error occurred; the session is still running.", style=palette.ERROR))
         except Exception:
             pass
         try:
