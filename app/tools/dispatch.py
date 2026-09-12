@@ -10,7 +10,6 @@ recorded too and must link evidence.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
@@ -18,9 +17,9 @@ from typing import Protocol
 from app.agent.schemas import (
     Action,
     AskUserAction,
-    CoverageAction,
     FindingAction,
     FinishAction,
+    RecordTestAction,
     ShellAction,
     action_to_json,
 )
@@ -36,19 +35,25 @@ from app.storage.repositories import Repositories
 from app.storage.session_dir import append_transcript
 from app.tools.shell import run_shell
 
-OBSERVATION_OUTPUT_LIMIT = 4000
-COVERAGE_EVIDENCE_STATUSES = {"tested_clean", "tested_finding", "error"}
+OBSERVATION_PROMPT_LIMIT = 4000
+OBSERVATION_SAVE_LIMIT = 100_000
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class Observation:
-    """The result of one dispatched action, fed back to the model."""
+    """The result of one dispatched action, fed back to the model.
+
+    ``summary`` is the compact, model-facing view. ``persisted`` is the fuller
+    record stored with the plan step, so a resumed session can rebuild what a
+    step actually returned without paying to put all of it in the prompt.
+    """
 
     kind: str
     status: str
     summary: str
+    persisted: str | None = None
     action_id: int | None = None
     evidence_id: int | None = None
     exit_code: int | None = None
@@ -76,8 +81,8 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _truncate(text: str, limit: int = OBSERVATION_OUTPUT_LIMIT) -> str:
-    """Bound text length for model observations."""
+def truncate(text: str, limit: int) -> str:
+    """Bound text length, marking where it was cut."""
     if len(text) <= limit:
         return text
     return text[:limit] + f"\n[truncated at {limit} chars]"
@@ -97,7 +102,6 @@ class ActionDispatcher:
         blobs: BlobStore,
         audit: AuditRepository,
         approver: Approver | None = None,
-        ask_user: Callable[[str], Awaitable[str]] | None = None,
     ) -> None:
         self.session_id = session_id
         self.engagement = engagement
@@ -107,16 +111,15 @@ class ActionDispatcher:
         self.blobs = blobs
         self.audit = audit
         self.approver = approver
-        self.ask_user = ask_user
 
     async def dispatch(self, action: Action, *, plan_step_id: int | None = None, phase: str = "research", target: str | None = None) -> Observation:
         """Dispatch one action and return its observation."""
         if isinstance(action, ShellAction):
             return await self._shell(action, plan_step_id=plan_step_id, phase=phase, target=target)
-        if isinstance(action, CoverageAction):
-            return await self._coverage(action, plan_step_id=plan_step_id)
+        if isinstance(action, RecordTestAction):
+            return await self._record_test(action)
         if isinstance(action, FindingAction):
-            return await self._finding(action, plan_step_id=plan_step_id, phase=phase)
+            return await self._finding(action, plan_step_id=plan_step_id)
         if isinstance(action, AskUserAction):
             return await self._ask(action)
         if isinstance(action, FinishAction):
@@ -245,17 +248,6 @@ class ActionDispatcher:
             meta={"timed_out": result.timed_out, "target": target, "phase": phase},
         )
 
-        coverage_status = "tested_clean" if result.exit_code == 0 and not result.timed_out else "error"
-        await self.repos.coverage.add(
-            engagement_id=self.engagement.id,
-            session_id=self.session_id,
-            target=target or self.engagement.name,
-            phase=phase,
-            test_ref="",
-            status=coverage_status,
-            reason=summary,
-            evidence_id=evidence.id,
-        )
         await self.audit.append(
             engagement_id=self.engagement.id,
             event_type="action_executed",
@@ -264,51 +256,64 @@ class ActionDispatcher:
         )
         self._transcript("action_executed", {"command": action.command, "exit_code": result.exit_code, "status": status})
 
-        body = _truncate(redact(result.stdout + ("\n" + result.stderr if result.stderr else "")))
-        summary_text = (
+        output = redact(result.stdout + ("\n" + result.stderr if result.stderr else ""))
+        header = (
             f"command: {redact(action.command)}\n"
             f"status: {status} (exit {result.exit_code})\n"
-            f"output:\n{body or '(no output)'}"
+            f"output:\n"
         )
-        return Observation("shell", status, summary_text, action_id=action_id, evidence_id=evidence.id, exit_code=result.exit_code)
+        summary_text = header + (truncate(output, OBSERVATION_PROMPT_LIMIT) or "(no output)")
+        saved_text = header + (truncate(output, OBSERVATION_SAVE_LIMIT) or "(no output)")
+        return Observation(
+            "shell",
+            status,
+            summary_text,
+            persisted=saved_text,
+            action_id=action_id,
+            evidence_id=evidence.id,
+            exit_code=result.exit_code,
+        )
 
-    async def _coverage(self, action: CoverageAction, *, plan_step_id: int | None) -> Observation:
-        """Record a coverage outcome, requiring evidence for tested/error states."""
-        if action.status == "tested_finding":
-            return Observation("record_coverage", "rejected", "use record_finding to mark a confirmed vulnerability")
+    async def _record_test(self, action: RecordTestAction) -> Observation:
+        """Record one framework test's outcome against its catalog row.
+
+        A confirmed vulnerability is recorded through ``record_finding`` instead,
+        so this covers the pass / not-applicable / skipped / blocked / error
+        conclusions. A pass or na conclusion must carry its reasoning.
+        """
+        if action.status in {"pass", "na"} and not action.notes.strip():
+            return Observation("record_test", "rejected", "a pass or na outcome requires a reason in notes")
         evidence = await self.repos.evidence.latest_for_session(self.session_id)
-        if action.status in COVERAGE_EVIDENCE_STATUSES and evidence is None:
-            return Observation("record_coverage", "rejected", "coverage for a tested status requires a linked evidence record")
-
         action_row = await self.repos.actions.create(
             session_id=self.session_id,
-            plan_step_id=plan_step_id,
+            plan_step_id=None,
             seq=await self.repos.actions.next_seq(self.session_id),
-            kind="record_coverage",
+            kind="record_test",
             request=action_to_json(action),
         )
-        evidence_id = evidence.id if action.status in COVERAGE_EVIDENCE_STATUSES and evidence is not None else None
-        await self.repos.coverage.add(
-            engagement_id=self.engagement.id,
+        await self.repos.test_outcomes.set(
             session_id=self.session_id,
-            target=action.target,
-            phase=action.phase,
-            test_ref="",
+            test_ref=action.test_ref,
             status=action.status,
-            reason=redact(action.reason),
-            evidence_id=evidence_id,
+            notes=redact(action.notes),
+            evidence_id=evidence.id if evidence is not None else None,
         )
         await self._finish_action(action_row.id, "recorded", None)
         await self.audit.append(
             engagement_id=self.engagement.id,
-            event_type="coverage_recorded",
+            event_type="test_outcome_recorded",
             session_id=self.session_id,
-            payload={"target": action.target, "phase": action.phase, "status": action.status, "reason": redact(action.reason)},
+            payload={"test_ref": action.test_ref, "status": action.status},
         )
-        return Observation("record_coverage", "recorded", f"coverage recorded: {action.target} {action.status} — {action.reason}", action_id=action_row.id)
+        return Observation(
+            "record_test",
+            "recorded",
+            f"{action.test_ref}: {action.status} — {action.notes}",
+            action_id=action_row.id,
+        )
 
-    async def _finding(self, action: FindingAction, *, plan_step_id: int | None, phase: str) -> Observation:
-        """Record a finding and mark its coverage tested_finding, requiring evidence."""
+    async def _finding(self, action: FindingAction, *, plan_step_id: int | None) -> Observation:
+        """Record a confirmed finding and mark its linked test failed."""
         evidence = await self.repos.evidence.latest_for_session(self.session_id)
         if evidence is None:
             return Observation("record_finding", "rejected", "a finding requires a linked evidence record")
@@ -331,16 +336,14 @@ class ActionDispatcher:
             remediation=redact(action.remediation) if action.remediation else None,
             evidence_ids=[evidence.id],
         )
-        await self.repos.coverage.add(
-            engagement_id=self.engagement.id,
-            session_id=self.session_id,
-            target=action.target,
-            phase=phase,
-            test_ref="",
-            status="tested_finding",
-            reason=f"confirmed: {action.title}",
-            evidence_id=evidence.id,
-        )
+        if action.test_ref:
+            await self.repos.test_outcomes.set(
+                session_id=self.session_id,
+                test_ref=action.test_ref,
+                status="fail",
+                notes=f"confirmed: {redact(action.title)}",
+                evidence_id=evidence.id,
+            )
         await self._finish_action(action_row.id, "recorded", None)
         await self.audit.append(
             engagement_id=self.engagement.id,
@@ -353,15 +356,12 @@ class ActionDispatcher:
     async def _ask(self, action: AskUserAction) -> Observation:
         """Ask the operator a question and return the answer.
 
-        ``ask_user`` (when provided) is the flow's command-aware reader, so slash
-        commands stay commands instead of being sent back to the model.
+        The approver is the flow, whose reader is command-aware, so slash commands
+        stay commands instead of being sent back to the model.
         """
-        if self.ask_user is not None:
-            answer = await self.ask_user(action.question)
-        elif self.approver is not None:
-            answer = await self.approver.ask(action.question)
-        else:
+        if self.approver is None:
             return Observation("ask_user", "unanswered", "no interactive approver is available")
+        answer = await self.approver.ask(action.question)
         await self.repos.approvals.add(
             session_id=self.session_id,
             subject_kind="question",

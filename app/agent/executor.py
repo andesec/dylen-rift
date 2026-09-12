@@ -9,7 +9,7 @@ Presentation goes through the :class:`~app.ui.base.UI` boundary.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from pydantic_ai import Agent
@@ -19,8 +19,9 @@ from rich.text import Text
 
 from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.prompts import EXECUTOR_SYSTEM
-from app.agent.schemas import AgentDecision, FinishAction, ShellAction, action_from_json
-from app.storage.models import Plan, PlanStep
+from app.agent.schemas import AgentDecision, FindingAction, FinishAction, RecordTestAction, action_from_json
+from app.agent.streaming import run_agent_streamed
+from app.storage.models import FrameworkTest, PlanStep
 from app.storage.repositories import Repositories
 from app.tools.dispatch import ActionDispatcher, Observation
 from app.ui import palette
@@ -68,7 +69,8 @@ async def execute_plan(
             await repositories.plans.set_step_status(step.id, "error", "invalid stored action")
             continue
         observation = await dispatcher.dispatch(action, plan_step_id=step.id, phase=phase, target=step.target)
-        await repositories.plans.set_step_status(step.id, _step_status(observation.status), observation.summary[:500])
+        saved = observation.persisted or observation.summary
+        await repositories.plans.set_step_status(step.id, _step_status(observation.status), saved)
         summary.observations.append(f"[{step.title}]\n{observation.summary}")
         summary.action_count += 1
         ui.write(_observation_text(observation))
@@ -78,7 +80,21 @@ async def execute_plan(
     return summary
 
 
-async def run_executor_loop(
+TEST_TURNS = 6
+TIER_ORDER = ("critical", "high", "medium", "low")
+
+
+@dataclass
+class MatrixSummary:
+    """Accumulated result of a framework-matrix run."""
+
+    total: int = 0
+    resolved: int = 0
+    failed: int = 0
+    finished_early: bool = False
+
+
+async def run_test_matrix(
     *,
     agent: Agent,
     deps: AgentDeps,
@@ -86,91 +102,131 @@ async def run_executor_loop(
     dispatcher: ActionDispatcher,
     repositories: Repositories,
     ui: UI,
-    plan_summary: str,
+    framework: str,
+    version: str,
+    tiers: Sequence[str],
     observations: Sequence[str],
-    phase: str,
-    plan: Plan | None = None,
-    approve_additional: Callable[[ShellAction], Awaitable[bool]] | None = None,
-    max_turns: int = 12,
-) -> ExecutionSummary:
-    """Loop the executor until it finishes, recording findings and coverage."""
-    summary = ExecutionSummary()
+    scope_text: str,
+    max_turns_per_test: int = TEST_TURNS,
+) -> MatrixSummary:
+    """Run the framework catalog tier by tier, resolving every test.
+
+    Tiers always execute critical → high → medium → low. Tests already resolved
+    by an earlier run are skipped, so the matrix is resumable; a test that reaches
+    no conclusion inside its turn budget is recorded ``skipped`` with a reason so
+    nothing is silently dropped.
+    """
+    summary = MatrixSummary()
+    everything = await repositories.framework_tests.list_for_version(framework, version)
+    catalog = [test for test in everything if test.tier in tiers]
+    summary.total = len(catalog)
+    for tier in [tier for tier in TIER_ORDER if tier in tiers]:
+        tests = [test for test in catalog if test.tier == tier]
+        if not tests:
+            continue
+        ui.write(Text.assemble((f"tier {tier}  ", "bold"), (f"{len(tests)} framework tests", palette.ACCENT)))
+        for test in tests:
+            existing = await repositories.test_outcomes.get(dispatcher.session_id, test.test_ref)
+            if existing is not None and existing.status != "pending":
+                summary.resolved += 1
+                if existing.status == "fail":
+                    summary.failed += 1
+                continue
+            status = await _run_single_test(
+                agent=agent,
+                deps=deps,
+                settings=settings,
+                dispatcher=dispatcher,
+                repositories=repositories,
+                ui=ui,
+                test=test,
+                observations=observations,
+                scope_text=scope_text,
+                max_turns=max_turns_per_test,
+            )
+            summary.resolved += 1
+            if status == "fail":
+                summary.failed += 1
+            if status == "finish":
+                summary.finished_early = True
+                return summary
+    return summary
+
+
+async def _run_single_test(
+    *,
+    agent: Agent,
+    deps: AgentDeps,
+    settings: ModelSettings,
+    dispatcher: ActionDispatcher,
+    repositories: Repositories,
+    ui: UI,
+    test: FrameworkTest,
+    observations: Sequence[str],
+    scope_text: str,
+    max_turns: int,
+) -> str:
+    """Run one framework test to a recorded conclusion and return its status."""
+    ui.write(Text.assemble((f"  {test.test_ref}  ", "bold"), (test.title, palette.ACCENT)))
     history: list[ModelMessage] = []
-    next_input = _initial_prompt(plan_summary, observations)
+    next_input = _test_prompt(test, observations, scope_text)
     for _ in range(max_turns):
         try:
-            result = await agent.run(next_input, deps=deps, model_settings=settings, message_history=history)
+            result = await run_agent_streamed(
+                agent, next_input, deps=deps, settings=settings, message_history=history, thinking=ui
+            )
         except Exception:
-            logger.exception("Executor turn failed")
-            ui.write(Text("The executor could not continue; stopping this phase.", style="error"))
-            break
+            logger.exception("Executor turn failed for %s", test.test_ref)
+            await _conclude(repositories, dispatcher.session_id, test.test_ref, "error", "the executor could not continue")
+            ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR))
+            return "error"
         history = result.all_messages()
         await record_usage(repositories, dispatcher.session_id, result.usage)
         decision: AgentDecision = result.output
         if decision.say:
-            ui.write(Text.assemble(("✦ ", palette.ACCENT), (decision.say, "")))
+            ui.write_markdown(decision.say)
         action = decision.action
+        if isinstance(action, (RecordTestAction, FindingAction)):
+            action.test_ref = test.test_ref
+            observation = await dispatcher.dispatch(action, phase="testing", target=None)
+            ui.write(_observation_text(observation))
+            if observation.status == "recorded":
+                return "fail" if isinstance(action, FindingAction) else action.status
+            next_input = f"The conclusion was rejected: {observation.summary}. Provide a corrected conclusion."
+            continue
         if isinstance(action, FinishAction):
-            summary.finished = True
-            summary.finish_summary = action.summary
-            ui.write(Text(action.summary, style="success"))
-            return summary
-        if isinstance(action, ShellAction) and approve_additional is not None:
-            if not await approve_additional(action):
-                next_input = "The operator rejected the additional step. Choose a different action or finish."
-                continue
-            if plan is not None:
-                await _append_step(repositories, plan, action)
-        observation = await dispatcher.dispatch(action, phase=phase, target=None)
-        summary.observations.append(observation.summary)
-        summary.action_count += 1
+            ui.write_markdown(action.summary)
+            await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", f"run stopped: {action.summary}")
+            return "finish"
+        observation = await dispatcher.dispatch(action, phase="testing", target=None)
         ui.write(_observation_text(observation))
         next_input = observation.to_prompt()
-    else:
-        ui.write(Text("Executor reached its turn limit; stopping this phase.", style="warning"))
-    return summary
+    await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", "turn budget exhausted without a conclusion")
+    ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING))
+    return "skipped"
 
 
-async def _append_step(repositories: Repositories, plan: Plan, action: ShellAction) -> None:
-    """Append an approved additional step as a new plan version."""
-    version = await repositories.plans.next_version(plan.session_id, plan.kind)
-    new_plan = await repositories.plans.create(
-        session_id=plan.session_id, kind=plan.kind, version=version, body=plan.body_json, source="model"
-    )
-    prior = await repositories.plans.steps(plan.id)
-    rows = [
-        {
-            "ordinal": step.ordinal,
-            "title": step.title,
-            "purpose": step.purpose,
-            "action_kind": step.action_kind,
-            "action_json": step.action_json,
-            "target": step.target,
-            "expected_info": step.expected_info,
-        }
-        for step in prior
-    ]
-    rows.append(
-        {
-            "ordinal": len(rows) + 1,
-            "title": action.purpose,
-            "purpose": action.purpose,
-            "action_kind": "shell",
-            "action_json": action.model_dump(mode="json"),
-            "target": None,
-            "expected_info": None,
-        }
-    )
-    await repositories.plans.add_steps(new_plan.id, rows)
+async def _conclude(repositories: Repositories, session_id: str, test_ref: str, status: str, notes: str) -> None:
+    """Record an outcome the executor did not reach on its own."""
+    await repositories.test_outcomes.set(session_id=session_id, test_ref=test_ref, status=status, notes=notes)
 
 
-def _initial_prompt(plan_summary: str, observations: Sequence[str]) -> str:
-    """Build the executor's first prompt with the plan and prior observations."""
-    body = "\n\n".join(observations) or "(none yet)"
+def _test_prompt(test: FrameworkTest, observations: Sequence[str], scope_text: str) -> str:
+    """Build the prompt that frames one framework test for the executor."""
+    body = "\n\n".join(observations) or "(none)"
     return (
-        f"Approved plan:\n{plan_summary}\n\n"
-        f"Observations so far:\n{body}\n\n"
-        "Return the next single action (run a step, record a finding or coverage, ask a question, or finish)."
+        f"{scope_text}\n\n"
+        f"Framework test: {test.test_ref} — {test.title}\n"
+        f"Category: {test.category}\n"
+        f"Tier: {test.tier}\n"
+        f"Reference: {test.url}\n\n"
+        f"Objective:\n{test.objective}\n\n"
+        f"Procedure:\n{test.procedure}\n\n"
+        f"Research observations:\n{body}\n\n"
+        "Execute this test against the target with shell actions, then conclude it with exactly one:\n"
+        "- record_test: pass (executed and cleared), na (class does not apply), skipped, blocked, or error — notes explain the conclusion;\n"
+        "- record_finding: evidence already confirms a vulnerability (this fails the test).\n"
+        "One action per turn. Produce evidence before concluding."
     )
 
 
@@ -183,14 +239,28 @@ def _step_status(status: str) -> str:
     return status
 
 
-def _observation_text(observation: Observation, limit: int = 240) -> Text:
-    """Render one observation as a compact, status-coloured line."""
-    first = observation.summary.strip().splitlines()
-    head = (first[0] if first else "")[:limit]
+def _observation_text(observation: Observation) -> Text:
+    """Render an observation in full: command, status, and captured output.
+
+    The operator must see what the action actually returned, not just the
+    command that was run; the body (already bounded by the dispatcher) is shown
+    verbatim.
+    """
     if observation.status in _OK_STATUSES:
-        style = palette.SUCCESS
+        status_style = palette.SUCCESS
     elif observation.status in FAILURE_STATUSES:
-        style = palette.ERROR
+        status_style = palette.ERROR
     else:
-        style = palette.DIM
-    return Text.assemble(("  ", ""), (head, style))
+        status_style = palette.DIM
+    lines = observation.summary.splitlines() or [""]
+    text = Text()
+    for index, line in enumerate(lines):
+        if index:
+            text.append("\n")
+        if index == 0:
+            text.append(line, style=palette.ACCENT)
+        elif index == 1:
+            text.append(line, style=status_style)
+        else:
+            text.append(line)
+    return text

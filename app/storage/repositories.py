@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import func, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.storage.models import (
@@ -21,6 +22,7 @@ from app.storage.models import (
     Engagement,
     EvidenceRecord,
     Finding,
+    FrameworkTest,
     HardDenyEntry,
     LlmCallAudit,
     PermissionDecision,
@@ -30,7 +32,19 @@ from app.storage.models import (
     ScopeDecision,
     ScopeEntry,
     Session,
+    TestOutcome,
     UsageRecord,
+)
+
+_FRAMEWORK_TEST_UPDATABLE = (
+    "category_code",
+    "category",
+    "title",
+    "objective",
+    "tier",
+    "url",
+    "ordinal",
+    "procedure",
 )
 
 
@@ -124,8 +138,10 @@ class SessionRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
-    async def create(self, *, session_id: str, engagement_id: uuid.UUID, model: str, thinking_level: str) -> Session:
-        """Insert a session row."""
+    async def create(
+        self, *, session_id: str, model: str, thinking_level: str, engagement_id: uuid.UUID | None = None
+    ) -> Session:
+        """Insert a session row, before or after the engagement exists."""
         async with self._session_factory() as session:
             record = (
                 await session.execute(
@@ -136,6 +152,48 @@ class SessionRepository:
             ).scalar_one()
             await session.commit()
             return record
+
+    async def attach_engagement(
+        self, session_id: str, *, engagement_id: uuid.UUID, model: str, thinking_level: str
+    ) -> None:
+        """Attach the engagement to a session row, inserting it if absent."""
+        async with self._session_factory() as session:
+            updated = (
+                await session.execute(
+                    update(Session)
+                    .where(Session.id == session_id)
+                    .values(
+                        engagement_id=engagement_id,
+                        model=model,
+                        thinking_level=thinking_level,
+                        last_seen_at=_now(),
+                    )
+                    .returning(Session.id)
+                )
+            ).scalar_one_or_none()
+            if updated is None:
+                await session.execute(
+                    insert(Session).values(
+                        id=session_id, engagement_id=engagement_id, model=model, thinking_level=thinking_level
+                    )
+                )
+            await session.commit()
+
+    async def get(self, session_id: str) -> Session | None:
+        """Fetch a session by id."""
+        async with self._session_factory() as session:
+            return await session.get(Session, session_id)
+
+    async def list_recent(self, *, limit: int = 20) -> list[tuple[Session, str | None]]:
+        """Return recent sessions with their engagement name (None if not yet attached)."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Session, Engagement.name)
+                .outerjoin(Engagement, Session.engagement_id == Engagement.id)
+                .order_by(Session.last_seen_at.desc())
+                .limit(limit)
+            )
+            return [(row[0], row[1]) for row in result.all()]
 
     async def touch(self, session_id: str) -> None:
         """Refresh ``last_seen_at`` for a session."""
@@ -211,6 +269,17 @@ class PlanRepository:
                 select(PlanStep).where(PlanStep.plan_id == plan_id).order_by(PlanStep.ordinal)
             )
             return list(result.scalars().all())
+
+    async def latest(self, session_id: str, kind: str) -> Plan | None:
+        """Return the newest plan of one kind, or None."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Plan)
+                .where(Plan.session_id == session_id, Plan.kind == kind)
+                .order_by(Plan.version.desc())
+                .limit(1)
+            )
+            return result.scalar_one_or_none()
 
     async def set_step_status(self, step_id: int, status: str, result_summary: str | None = None) -> None:
         """Update one step's execution status and result summary."""
@@ -626,6 +695,27 @@ class UsageRepository:
             await session.commit()
             return record
 
+    async def totals_for_session(self, session_id: str) -> dict[str, int]:
+        """Return summed usage for a session."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(
+                    func.coalesce(func.sum(UsageRecord.requests), 0),
+                    func.coalesce(func.sum(UsageRecord.input_tokens), 0),
+                    func.coalesce(func.sum(UsageRecord.output_tokens), 0),
+                    func.coalesce(func.sum(UsageRecord.cache_read_tokens), 0),
+                    func.coalesce(func.sum(UsageRecord.cache_write_tokens), 0),
+                ).where(UsageRecord.session_id == session_id)
+            )
+            requests, input_tokens, output_tokens, cache_read, cache_write = result.one()
+            return {
+                "requests": int(requests),
+                "input_tokens": int(input_tokens),
+                "output_tokens": int(output_tokens),
+                "cache_read_tokens": int(cache_read),
+                "cache_write_tokens": int(cache_write),
+            }
+
 
 class LlmCallAuditRepository:
     """Persist one audit row per LLM API request."""
@@ -720,6 +810,131 @@ class LlmCallAuditRepository:
             return list(rows)
 
 
+class FrameworkTestRepository:
+    """Read and seed the versioned framework test catalog (reference data)."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def count(self, framework: str, version: str) -> int:
+        """Return how many tests are stored for one framework version."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(func.count())
+                .select_from(FrameworkTest)
+                .where(FrameworkTest.framework == framework, FrameworkTest.version == version)
+            )
+            return int(result.scalar_one())
+
+    async def upsert(self, tests: list[dict]) -> None:
+        """Insert or update catalog rows, keyed by framework/version/test_ref."""
+        if not tests:
+            return
+        async with self._session_factory() as session:
+            statement = pg_insert(FrameworkTest).values(tests)
+            statement = statement.on_conflict_do_update(
+                index_elements=["framework", "version", "test_ref"],
+                set_={column: statement.excluded[column] for column in _FRAMEWORK_TEST_UPDATABLE},
+            )
+            await session.execute(statement)
+            await session.commit()
+
+    async def list_for_version(self, framework: str, version: str) -> list[FrameworkTest]:
+        """Return every test in one framework version, in document order."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(FrameworkTest)
+                .where(FrameworkTest.framework == framework, FrameworkTest.version == version)
+                .order_by(FrameworkTest.ordinal)
+            )
+            return list(result.scalars().all())
+
+    async def list_for_tier(self, framework: str, version: str, tier: str) -> list[FrameworkTest]:
+        """Return the tests in one prioritisation tier, in document order."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(FrameworkTest)
+                .where(
+                    FrameworkTest.framework == framework,
+                    FrameworkTest.version == version,
+                    FrameworkTest.tier == tier,
+                )
+                .order_by(FrameworkTest.ordinal)
+            )
+            return list(result.scalars().all())
+
+    async def get(self, framework: str, version: str, test_ref: str) -> FrameworkTest | None:
+        """Fetch one catalog test by reference."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(FrameworkTest).where(
+                    FrameworkTest.framework == framework,
+                    FrameworkTest.version == version,
+                    FrameworkTest.test_ref == test_ref,
+                )
+            )
+            return result.scalar_one_or_none()
+
+
+class TestOutcomeRepository:
+    """Record one session's outcome against one framework test."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def set(
+        self,
+        *,
+        session_id: str,
+        test_ref: str,
+        status: str,
+        notes: str = "",
+        evidence_id: int | None = None,
+    ) -> None:
+        """Insert or update the outcome for one test, keyed by session/test."""
+        async with self._session_factory() as session:
+            statement = pg_insert(TestOutcome).values(
+                session_id=session_id, test_ref=test_ref, status=status, notes=notes, evidence_id=evidence_id
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=["session_id", "test_ref"],
+                set_={
+                    "status": statement.excluded.status,
+                    "notes": statement.excluded.notes,
+                    "evidence_id": statement.excluded.evidence_id,
+                    "updated_at": func.now(),
+                },
+            )
+            await session.execute(statement)
+            await session.commit()
+
+    async def get(self, session_id: str, test_ref: str) -> TestOutcome | None:
+        """Fetch one outcome."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(TestOutcome).where(TestOutcome.session_id == session_id, TestOutcome.test_ref == test_ref)
+            )
+            return result.scalar_one_or_none()
+
+    async def list_for_session(self, session_id: str) -> list[TestOutcome]:
+        """Return every outcome recorded for a session."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(TestOutcome).where(TestOutcome.session_id == session_id).order_by(TestOutcome.id)
+            )
+            return list(result.scalars().all())
+
+    async def status_counts(self, session_id: str) -> dict[str, int]:
+        """Return counts of outcomes by status for a session."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(TestOutcome.status, func.count())
+                .where(TestOutcome.session_id == session_id)
+                .group_by(TestOutcome.status)
+            )
+            return {status: int(count) for status, count in result.all()}
+
+
 @dataclass
 class Repositories:
     """Bundle of all M1 repositories sharing one session factory."""
@@ -737,6 +952,8 @@ class Repositories:
     findings: FindingRepository
     usage: UsageRepository
     llm_calls: LlmCallAuditRepository
+    framework_tests: FrameworkTestRepository
+    test_outcomes: TestOutcomeRepository
 
     @classmethod
     def from_session_factory(cls, session_factory: async_sessionmaker[AsyncSession]) -> Repositories:
@@ -755,4 +972,6 @@ class Repositories:
             findings=FindingRepository(session_factory),
             usage=UsageRepository(session_factory),
             llm_calls=LlmCallAuditRepository(session_factory),
+            framework_tests=FrameworkTestRepository(session_factory),
+            test_outcomes=TestOutcomeRepository(session_factory),
         )

@@ -10,6 +10,7 @@ from pydantic_ai.settings import ModelSettings
 from app.agent.deps import AgentDeps, build_agent
 from app.agent.prompts import TEST_PLAN_SYSTEM, render_research_observations, render_scope
 from app.agent.schemas import TestingPlan
+from app.agent.streaming import ThinkingSink, run_agent_streamed
 from app.security.scope import ScopeEntry
 
 
@@ -23,8 +24,10 @@ def testing_prompt(entries: Sequence[ScopeEntry], default_criticality: str, obse
     return (
         f"{render_scope(entries, default_criticality)}\n\n"
         f"{render_research_observations(observations)}\n\n"
-        "Produce a testing plan of concrete shell steps that confirm likely web weaknesses and produce evidence. "
-        "Prefer authentication and injection checks; keep steps non-destructive."
+        "Write the testing plan document that commits this engagement to executing the OWASP WSTG v4.2 "
+        "document in full, tier by tier (critical, high, medium, low). Do not enumerate tests, "
+        "vulnerabilities, or commands: the framework document is the work list. Frame the objective, "
+        "background, method, assumptions, exclusions, and references."
     )
 
 
@@ -36,9 +39,14 @@ async def generate_testing_plan(
     entries: Sequence[ScopeEntry],
     default_criticality: str,
     observations: Sequence[str],
+    thinking: ThinkingSink | None = None,
 ) -> tuple[TestingPlan, object]:
-    """Run the test planner and return the plan plus usage."""
-    result = await agent.run(
-        testing_prompt(entries, default_criticality, observations), deps=deps, model_settings=settings
+    """Run the test planner, streaming reasoning, and return the plan plus usage."""
+    result = await run_agent_streamed(
+        agent,
+        testing_prompt(entries, default_criticality, observations),
+        deps=deps,
+        settings=settings,
+        thinking=thinking,
     )
     return result.output, result.usage

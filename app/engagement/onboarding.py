@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from app.config import dylen_home
 from app.engagement.consent import (
+    AUTHORIZATION_PHRASE,
     Authorization,
     authorization_statement,
     build_authorization,
@@ -103,15 +104,20 @@ async def collect_scope(
 
 
 async def confirm_authorization(ask: Ask, document: ScopeDocument, *, write: Notify = print) -> Authorization:
-    """Show the scope and require the typed authorization phrase."""
+    """Show the scope and require the typed authorization phrase.
+
+    A mismatch re-asks instead of discarding the run; the phrase must still match
+    exactly before anything is persisted.
+    """
     declared = [f"{target.kind}: {target.value}" for target in document.targets]
     statement = authorization_statement(document.name, document.operator, declared)
     write(statement)
-    typed = await ask("Type the authorization phrase to confirm")
-    authorization = build_authorization(document.operator, confirmed=verify_confirmation(typed))
-    if not authorization.authorized:
-        raise EngagementError("Authorization was not confirmed; nothing was saved.")
-    return authorization
+    write(f"Type this exactly to authorize: {AUTHORIZATION_PHRASE}")
+    while True:
+        typed = await ask("Authorization phrase")
+        if verify_confirmation(typed):
+            return build_authorization(document.operator, confirmed=True)
+        write("That did not match. Type the phrase exactly as shown, or /exit to cancel.")
 
 
 async def offer_save(ask: Ask, document: ScopeDocument) -> Path | None:

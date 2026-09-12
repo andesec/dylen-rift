@@ -14,6 +14,7 @@ from logging.handlers import RotatingFileHandler
 
 from app.config import AppConfig, load_config
 from app.db import Database, init_db
+from app.frameworks.catalog import seed_framework_tests
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
 from app.storage.repositories import Repositories
@@ -72,12 +73,14 @@ async def bootstrap() -> Runtime:
     configure_logging(config.log_level)
     attach_session_log(session_id, config.log_level)
     database = await init_db(config.database_url)
+    repositories = Repositories.from_session_factory(database.session_factory)
+    await seed_framework_tests(repositories.framework_tests)
     logger.info("startup: session=%s model=%s", session_id[:10] + "…", config.default_model)
     return Runtime(
         config=config,
         session_id=session_id,
         database=database,
-        repositories=Repositories.from_session_factory(database.session_factory),
+        repositories=repositories,
         audit=AuditRepository(database.session_factory),
         blobs=BlobStore(session_id),
     )

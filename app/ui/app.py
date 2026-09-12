@@ -1,10 +1,12 @@
 """Textual terminal UI for Dylen Pentesting Tool.
 
 Layout follows the current agent-CLI pattern (Claude Code, Codex, Gemini CLI):
-a slim title bar, a scrollback transcript, a working indicator, slash-command
-suggestions above a bordered composer, and one dim status footer. The engagement
-flow runs in a worker and talks only to the :class:`~app.ui.base.UI` boundary,
-so the presentation stays responsive while the agent works.
+a slim title bar, a scrollable transcript, a working indicator, slash-command
+suggestions above a bordered composer, and one dim status footer. Reasoning
+streams into a dim, collapsible block above each assistant message, and assistant
+text is rendered as Markdown. The engagement flow runs in a worker and talks only
+to the :class:`~app.ui.base.UI` boundary, so the presentation stays responsive
+while the agent works.
 """
 
 from __future__ import annotations
@@ -15,20 +17,23 @@ import os
 import shlex
 import subprocess
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
-from rich.panel import Panel
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.widgets import RichLog, Static
+from textual.containers import VerticalScroll
+from textual.widgets import Collapsible, Markdown, Static
 
 from app import PRODUCT_NAME, __version__
-from app.flow import COMMAND_SUMMARY, COMMANDS, EngagementFlow
+from app.config import history_path
+from app.flow import COMMAND_SUMMARY, COMMANDS, EngagementFlow, ResumeRequest
 from app.startup import Runtime
+from app.storage.blobs import BlobStore
 from app.ui import palette
 from app.ui.composer import Composer
-from app.ui.screens import ChoiceScreen
+from app.ui.screens import ListPickerScreen
 from app.ui.theme import DYLEN_THEME
 
 logger = logging.getLogger(__name__)
@@ -52,23 +57,22 @@ class DylenApp(App[None]):
     #composer:disabled { border: round $panel; }
     #status { height: 1; color: #565f89; padding: 0 1; text-overflow: ellipsis; }
 
-    ChoiceScreen { align: center middle; background: $background; }
-    #choice-dialog {
-        width: 64;
-        height: auto;
-        max-height: 80%;
-        border: round $accent;
-        background: $panel;
-        padding: 1 2;
-    }
-    #choice-question { padding-bottom: 1; }
-    #choice-options { height: auto; }
-    #choice-options Button { width: 100%; margin-bottom: 1; }
+    .entry { height: auto; }
+    .assistant { height: auto; margin: 0 0 1 0; }
+    .thinking { height: auto; margin: 0 0 1 0; }
+    .thinking-body { height: auto; color: #565f89; padding: 0 0 0 1; }
+
+    ListPickerScreen { align: center middle; background: $background; }
+    #list-dialog { width: 90%; height: 80%; border: round $accent; background: $panel; padding: 1 2; }
+    #list-title { padding-bottom: 1; }
+    #list-options { height: 1fr; background: $panel; }
     """
 
     BINDINGS = [
         Binding("ctrl+c", "request_quit", "Quit", show=False, priority=True),
         Binding("ctrl+q", "request_quit", "Quit", show=False),
+        Binding("pageup", "scroll_transcript_up", "Scroll up", show=False, priority=True),
+        Binding("pagedown", "scroll_transcript_down", "Scroll down", show=False, priority=True),
     ]
 
     def __init__(self, runtime: Runtime) -> None:
@@ -81,26 +85,29 @@ class DylenApp(App[None]):
         self._spinner_timer = None
         self._frame = 0
         self._topbar: Static | None = None
-        self._transcript: RichLog | None = None
+        self._transcript: VerticalScroll | None = None
         self._activity_widget: Static | None = None
         self._status_widget: Static | None = None
         self._suggestions_widget: Static | None = None
         self._suggestions: list[str] = []
         self._composer: Composer | None = None
+        self._thinking_body: Static | None = None
+        self._thinking_buffer = ""
+        self._scroll_pending = False
 
     # -- composition ---------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Static("", id="topbar")
-        yield RichLog(id="transcript", wrap=True, highlight=False, markup=False, auto_scroll=True)
+        yield VerticalScroll(id="transcript")
         yield Static("", id="activity")
         yield Static("", id="suggestions")
-        yield Composer(placeholder=PLACEHOLDER, id="composer")
+        yield Composer(placeholder=PLACEHOLDER, id="composer", history_path=history_path())
         yield Static("", id="status")
 
     def on_mount(self) -> None:
         self._topbar = self.query_one("#topbar", Static)
-        self._transcript = self.query_one("#transcript", RichLog)
+        self._transcript = self.query_one("#transcript", VerticalScroll)
         self._activity_widget = self.query_one("#activity", Static)
         self._suggestions_widget = self.query_one("#suggestions", Static)
         self._composer = self.query_one("#composer", Composer)
@@ -120,8 +127,58 @@ class DylenApp(App[None]):
 
     def write(self, content: object) -> None:
         """Append a Rich renderable or text to the transcript."""
-        if self._transcript is not None:
-            self._transcript.write(content)
+        if self._transcript is None:
+            return
+        self._transcript.mount(Static(content, markup=False, classes="entry"))
+        self._scroll_end()
+
+    def write_markdown(self, text: str) -> None:
+        """Append assistant text rendered as Markdown."""
+        if self._transcript is None:
+            return
+        self._transcript.mount(Markdown(text, classes="assistant"))
+        self._scroll_end()
+
+    def begin_thinking(self) -> None:
+        """Start a collapsible reasoning block above the next output."""
+        if self._transcript is None:
+            return
+        body = Static("", markup=False, classes="thinking-body")
+        self._thinking_body = body
+        self._thinking_buffer = ""
+        self._transcript.mount(Collapsible(body, title="Thinking", collapsed=False, classes="thinking"))
+        self._scroll_end()
+
+    def append_thinking(self, text: str) -> None:
+        """Append a reasoning delta to the active block."""
+        if self._thinking_body is None:
+            self.begin_thinking()
+        self._thinking_buffer += text
+        if self._thinking_body is not None:
+            self._thinking_body.update(self._thinking_buffer)
+        self._scroll_end()
+
+    def end_thinking(self) -> None:
+        """Close the active reasoning block."""
+        self._thinking_body = None
+        self._thinking_buffer = ""
+
+    def _scroll_end(self) -> None:
+        """Follow the newest entry unless the operator has scrolled up."""
+        if self._scroll_pending or self._transcript is None:
+            return
+        # Capture intent before the new entry grows the scroll range, otherwise
+        # the offset can never equal the larger max and we would never follow.
+        if self._transcript.scroll_offset.y < self._transcript.max_scroll_y - 2:
+            return
+        self._scroll_pending = True
+
+        def _run() -> None:
+            self._scroll_pending = False
+            if self._transcript is not None:
+                self._transcript.scroll_end(animate=False)
+
+        self.call_after_refresh(_run)
 
     def activity(self, message: str | None) -> None:
         """Show or clear the spinner with a short message."""
@@ -166,28 +223,13 @@ class DylenApp(App[None]):
             self.write(Text.assemble(("❯ ", palette.ACCENT), (value, palette.FOREGROUND)))
         return value
 
-    async def choose(self, question: str, options, *, default: str | None = None) -> str:
-        """Show a modal choice and return the selected key (never hangs on error)."""
+    async def select_list(self, title: str, options) -> str | None:
+        """Show a scrollable modal list and return the chosen key, or None."""
         try:
-            return await self.push_screen_wait(ChoiceScreen(question, options, default=default))
+            return await self.push_screen_wait(ListPickerScreen(title, options))
         except Exception:
-            logger.exception("Choice dialog failed")
-            return default if default is not None else options[0][0]
-
-    async def approve_action(self, *, command: str, purpose: str, target: str | None, reason: str) -> str:
-        """Show the action and ask how to proceed."""
-        body = Text()
-        body.append(f"{purpose}\n")
-        if target:
-            body.append(f"target  {target}\n", style=palette.DIM)
-        body.append(f"$ {command}\n", style="bold")
-        body.append(f"reason  {reason}", style=palette.DIM)
-        self.write(Panel(body, title="Action needs approval", border_style=palette.ACCENT))
-        return await self.choose(
-            "Run this action?",
-            [("once", "Allow once"), ("engagement", "Allow for this engagement"), ("deny", "Deny")],
-            default="deny",
-        )
+            logger.exception("List picker failed")
+            return None
 
     async def edit_text(self, initial: str, suffix: str) -> str:
         """Open text in ``$EDITOR`` with the app suspended, then return it."""
@@ -205,9 +247,13 @@ class DylenApp(App[None]):
     # -- rendering -----------------------------------------------------------
 
     def _write_intro(self) -> None:
-        """Print a short, clean welcome without internal or product detail."""
+        """Welcome the operator and say what happens next."""
         self.write(Text.assemble(("✻ ", palette.ACCENT), (f"Welcome to {PRODUCT_NAME}", "bold")))
-        self.write(Text("  Authorized, plan-first security testing. Type /help for commands.", style=palette.DIM))
+        self.write(Text("  Authorized, plan-first security testing in your terminal.", style=palette.DIM))
+        self.write(Text("  Next: a short conversation sets up the engagement scope — the target", style=palette.DIM))
+        self.write(Text("  and the operator. You then approve a research plan and a testing plan", style=palette.DIM))
+        self.write(Text("  before anything runs.", style=palette.DIM))
+        self.write(Text("  Type /help for commands; any other reply goes to me.", style=palette.DIM))
 
     def _render_topbar(self) -> None:
         if self._topbar is None:
@@ -292,10 +338,26 @@ class DylenApp(App[None]):
     def action_request_quit(self) -> None:
         self.exit()
 
+    def action_scroll_transcript_up(self) -> None:
+        """Scroll the transcript up one page."""
+        if self._transcript is not None:
+            self._transcript.scroll_page_up(animate=False)
+
+    def action_scroll_transcript_down(self) -> None:
+        """Scroll the transcript down one page."""
+        if self._transcript is not None:
+            self._transcript.scroll_page_down(animate=False)
+
     async def _run_flow(self) -> None:
-        flow = EngagementFlow(self.runtime, self)
+        """Run the flow, rebinding the runtime whenever a resume is requested."""
         try:
-            await flow.run()
+            while True:
+                flow = EngagementFlow(self.runtime, self)
+                try:
+                    await flow.run()
+                    break
+                except ResumeRequest as request:
+                    self._switch_session(request.session_id)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -303,6 +365,13 @@ class DylenApp(App[None]):
             self.notify("Something went wrong; see the session log.", severity="error")
         finally:
             self.exit()
+
+    def _switch_session(self, session_id: str) -> None:
+        """Rebind the runtime to a resumed session and clear stale status."""
+        self.runtime = replace(self.runtime, session_id=session_id, blobs=BlobStore(session_id))
+        self._status = {}
+        self._render_status()
+        self.write(Text(f"Resuming session {session_id}…", style=palette.ACCENT))
 
     def _handle_exception(self, error: Exception) -> None:
         """Last-resort handler: never crash the app on an unhandled exception.

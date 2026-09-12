@@ -168,7 +168,13 @@ deferred coverage in the test plan — never silence.
 
 ## Deliverable
 
-Fill the [application model template](references/application-model-template.md):
+The plan itself is a **document**, not a bare step list: fill `title`, `summary`,
+`objective`, `background`, `methodology` (named frameworks and versions),
+`assumptions`, `out_of_scope`, and `references` (stable, versioned URLs), with each
+step carrying its WSTG-INFO `refs`.
+
+Its *results* fill the
+[application model template](references/application-model-template.md):
 assets → technology → entry points (method, path, params, auth) → roles/session →
 data objects and identifiers → trust boundaries → known/hypothesis/unknown. The
 test plan is generated from this, not from a generic checklist.

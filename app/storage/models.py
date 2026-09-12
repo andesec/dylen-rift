@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -70,7 +70,9 @@ class Session(Base):
     __tablename__ = "sessions"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    engagement_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("engagements.id"), nullable=False)
+    engagement_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("engagements.id"), nullable=True, index=True
+    )
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     model: Mapped[str] = mapped_column(Text, nullable=False)
@@ -315,3 +317,47 @@ class LlmCallAudit(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class FrameworkTest(Base):
+    """One versioned test from a published framework (WSTG, API Top 10, ...).
+
+    This is reference data, shared across engagements: the authoritative work
+    list a testing plan commits to. ``procedure`` carries the full source body so
+    a run needs no external document.
+    """
+
+    __tablename__ = "framework_tests"
+    __table_args__ = (UniqueConstraint("framework", "version", "test_ref", name="uq_framework_tests_ref"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    framework: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[str] = mapped_column(Text, nullable=False)
+    test_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    category_code: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    objective: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tier: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    procedure: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class TestOutcome(Base):
+    """One session's result against one framework test — the pass/fail/N-A matrix.
+
+    ``status`` is ``pending``, ``pass``, ``fail``, ``na``, ``skipped``, ``blocked``
+    or ``error``. ``notes`` carries the tester's reasoning and evidence pointer.
+    """
+
+    __tablename__ = "test_outcomes"
+    __table_args__ = (UniqueConstraint("session_id", "test_ref", name="uq_test_outcomes_session_ref"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(Text, ForeignKey("sessions.id"), nullable=False)
+    test_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    evidence_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("evidence_records.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

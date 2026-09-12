@@ -15,7 +15,6 @@ from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
-from app.agent.schemas import ResearchPlan, TestingPlan
 from app.exceptions import PromptError
 from app.security.scope import ScopeEntry
 from app.skills import discover_skills
@@ -98,26 +97,6 @@ def render_scope(entries: Sequence[ScopeEntry], default_criticality: str) -> str
     lines = [f"- {entry.kind}: {entry.value} (criticality {entry.criticality})" for entry in entries if not entry.excluded]
     body = "\n".join(lines) or "(none)"
     return f"Authorized scope (default criticality {default_criticality}):\n{body}"
-
-
-def render_research_plan(plan: ResearchPlan) -> str:
-    """Render a research plan as readable text."""
-    lines = [f"Summary: {plan.summary}", ""]
-    for step in sorted(plan.steps, key=lambda item: item.ordinal):
-        target = f" [{step.target}]" if step.target else ""
-        lines.append(f"{step.ordinal}. {step.title}{target} — {step.purpose}")
-        lines.append(f"   $ {step.command}")
-    return "\n".join(lines)
-
-
-def render_testing_plan(plan: TestingPlan) -> str:
-    """Render a testing plan as readable text."""
-    lines = [f"Summary: {plan.summary}", ""]
-    for step in sorted(plan.steps, key=lambda item: item.ordinal):
-        target = f" [{step.target}]" if step.target else ""
-        lines.append(f"{step.ordinal}. {step.title}{target} — {step.purpose}")
-        lines.append(f"   $ {step.command}")
-    return "\n".join(lines)
 
 
 def render_research_observations(observations: Sequence[str]) -> str:

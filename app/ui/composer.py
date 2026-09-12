@@ -1,12 +1,15 @@
-"""Multi-line composer with submit/newline keys and clipboard paste.
+"""Multi-line composer with submit/newline keys, history, and clipboard paste.
 
 ``TextArea`` gives real multi-line editing plus copy/cut/paste (ctrl+c/x/v) and
 bracketed paste from the terminal. We override Enter to submit and leave
 Shift+Enter / Alt+Enter / Ctrl+J to insert a newline, matching the agent CLIs.
-The widget grows with its content up to a cap, then scrolls.
+Up/Down recall previous submissions while the input is a single line. The widget
+grows with its content up to a cap, then scrolls.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from textual import events
 from textual.message import Message
@@ -15,6 +18,7 @@ from textual.widgets import TextArea
 NEWLINE_KEYS = {"shift+enter", "alt+enter", "ctrl+j"}
 MIN_HEIGHT = 3
 MAX_HEIGHT = 10
+HISTORY_LIMIT = 500
 
 
 class Composer(TextArea):
@@ -37,14 +41,30 @@ class Composer(TextArea):
     class Complete(Message):
         """Emitted on Tab to accept the current completion."""
 
-    def __init__(self, **kwargs) -> None:
+    def __init__(self, *, history_path: Path | None = None, **kwargs) -> None:
         super().__init__(soft_wrap=True, show_line_numbers=False, **kwargs)
+        self._history_path = history_path
+        self._history = self._load_history()
+        self._history_index: int | None = None
+        self._draft = ""
 
     async def _on_key(self, event: events.Key) -> None:
-        """Enter submits; newline keys insert a line; Tab completes."""
+        """Enter submits; Up/Down recall; newline keys insert; Tab completes."""
+        single_line = "\n" not in self.text
+        if event.key == "up" and single_line:
+            event.stop()
+            self._history_prev()
+            return
+        if event.key == "down" and single_line and self._history_index is not None:
+            event.stop()
+            self._history_next()
+            return
         if event.key == "enter":
             event.stop()
-            self.post_message(self.Submitted(self.text.rstrip("\n")))
+            value = self.text.rstrip("\n")
+            self._remember(value)
+            self._history_index = None
+            self.post_message(self.Submitted(value))
             return
         if event.key in NEWLINE_KEYS:
             event.stop()
@@ -65,3 +85,58 @@ class Composer(TextArea):
         """Grow the composer with its content, up to the cap."""
         lines = self.text.count("\n") + 1
         self.styles.height = max(MIN_HEIGHT, min(lines + 2, MAX_HEIGHT))
+
+    # -- history -------------------------------------------------------------
+
+    def _load_history(self) -> list[str]:
+        """Load prior submissions from disk, ignoring read errors."""
+        if self._history_path is None or not self._history_path.is_file():
+            return []
+        try:
+            lines = self._history_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        return [line for line in lines if line.strip()][-HISTORY_LIMIT:]
+
+    def _remember(self, value: str) -> None:
+        """Record a submission in memory and on disk."""
+        if not value.strip() or (self._history and self._history[-1] == value):
+            return
+        self._history.append(value)
+        del self._history[:-HISTORY_LIMIT]
+        if self._history_path is None:
+            return
+        try:
+            self._history_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._history_path, "a", encoding="utf-8") as handle:
+                handle.write(value + "\n")
+        except OSError:
+            pass
+
+    def _history_prev(self) -> None:
+        """Move to the previous submission, stashing the current draft."""
+        if not self._history:
+            return
+        if self._history_index is None:
+            self._draft = self.text
+            self._history_index = len(self._history) - 1
+        elif self._history_index > 0:
+            self._history_index -= 1
+        self._show_history(self._history[self._history_index])
+
+    def _history_next(self) -> None:
+        """Move forward through history, restoring the draft at the end."""
+        if self._history_index is None:
+            return
+        if self._history_index < len(self._history) - 1:
+            self._history_index += 1
+            self._show_history(self._history[self._history_index])
+            return
+        self._history_index = None
+        self._show_history(self._draft)
+
+    def _show_history(self, value: str) -> None:
+        """Replace the composer text with a history entry and move to the end."""
+        self.load_text(value)
+        self.action_cursor_line_end()
+        self._resize()

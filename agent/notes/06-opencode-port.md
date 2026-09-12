@@ -133,3 +133,12 @@ Ported from `../dylen-engine` (`app/telemetry/llm_audit.py`, `app/ai/providers/a
 - **Redaction**: request/response/error strings pass through `app.security.redaction.redact` before storage.
 - `usage_records` is unchanged; `llm_call_audit` is the detailed per-call record, `usage_records` stays the aggregate. `/calls [n]` shows the most recent rows.
 
+## Streaming + reasoning display (2026-09-12)
+
+Agents now run through `agent.run_stream_events()` (`app/agent/streaming.py::run_agent_streamed`) instead of `agent.run()`. All agents still use structured output, so the assistant *message* only exists once the response is parsed; PydanticAI's partial `stream_output()` does not emit a string field until its closing quote, so prose cannot stream under the structured contract. Reasoning parts (`ThinkingPart`) *do* stream, so they are forwarded token-by-token to the UI as a dim, collapsible block above the message.
+
+- The audit wrapper gained `AuditModel.request_stream`, so streamed requests are audited exactly like non-streamed ones (the earlier `request()`-only wrapper would have silently skipped every streamed call).
+- Assistant messages are rendered with Textual's `Markdown` widget; the transcript is a `VerticalScroll` of widgets (not `RichLog`) so collapsible reasoning blocks can live inline.
+- Prompts (`system.md`, `onboarding.md`) instruct `say` to be Markdown with blank-line paragraph separation and `-` bullets.
+- If the Go provider returns no reasoning for a model, the thinking block simply does not appear.
+

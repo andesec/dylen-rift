@@ -19,14 +19,16 @@ from rich.table import Table
 from rich.text import Text
 
 from app.agent.deps import AgentDeps, record_usage
-from app.agent.executor import build_executor_agent, execute_plan, run_executor_loop
+from app.agent.executor import MatrixSummary, build_executor_agent, execute_plan, run_test_matrix
 from app.agent.onboarding import build_onboarding_agent, draft_to_document
+from app.agent.prompts import render_scope
 from app.agent.research import build_research_agent, generate_research_plan
-from app.agent.schemas import Plan, ResearchPlan, ShellAction, TestingPlan, plan_from_yaml, plan_to_yaml, shell_step_rows
+from app.agent.schemas import Plan, ResearchPlan, TestingPlan, plan_from_yaml, plan_to_yaml, shell_step_rows
+from app.agent.streaming import run_agent_streamed
 from app.agent.testing import build_test_agent, generate_testing_plan
 from app.config import THINKING_LEVELS, AppConfig, save_config
 from app.db import Database
-from app.engagement.models import Engagement, ScopeDocument
+from app.engagement.models import Engagement, ScopeDocument, ScopeTarget
 from app.engagement.onboarding import (
     build_gate,
     collect_scope,
@@ -40,20 +42,21 @@ from app.exceptions import DylenError, EngagementError
 from app.providers.catalog import MODEL_CATALOG, resolve_model_id
 from app.providers.factory import build_request_settings
 from app.security.permissions import PermissionEngine, PermissionRuleSpec
-from app.security.scope import ScopeGate
+from app.security.scope import HardDenyPattern, ScopeGate
 from app.startup import Runtime
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
 from app.storage.models import Plan as PlanRow
 from app.storage.repositories import Repositories
 from app.telemetry.context import audit_session, llm_call_context
-from app.tools.dispatch import ActionDispatcher
+from app.tools.dispatch import OBSERVATION_PROMPT_LIMIT, ActionDispatcher, truncate
 from app.ui import palette
 from app.ui.base import UI
+from app.ui.choice import select_option
 
 logger = logging.getLogger(__name__)
 
-COMMANDS = ("/model", "/thinking", "/usage", "/calls", "/status", "/scope", "/permissions", "/help", "/exit")
+COMMANDS = ("/model", "/thinking", "/usage", "/calls", "/resume", "/sessions", "/status", "/scope", "/permissions", "/help", "/exit")
 COMMAND_SUMMARY = {
     "/status": "coverage, scope, counts, phase",
     "/scope": "show authorized targets",
@@ -62,12 +65,13 @@ COMMAND_SUMMARY = {
     "/thinking": "set the thinking level",
     "/usage": "tokens and cache-hit ratio",
     "/calls": "recent LLM calls from the audit log",
+    "/sessions": "list past sessions",
+    "/resume": "resume a session (id or list number)",
     "/help": "show this help",
     "/exit": "exit dylen-pt",
 }
 MISSING_KEY_MESSAGE = "Model provider is not configured. Set OPENCODE_API_KEY to continue."
 FAILURE_MESSAGE = "Something went wrong. Check the session log and try again."
-EXECUTOR_TURNS = 12
 ONBOARDING_TURNS = 20
 _SCOPE_SUFFIXES = {".json", ".yaml", ".yml", ".csv"}
 
@@ -137,6 +141,14 @@ class QuitApp(Exception):
     """Raised when the operator exits from any prompt."""
 
 
+class ResumeRequest(Exception):
+    """Raised to switch the running session to a prior one."""
+
+    def __init__(self, session_id: str) -> None:
+        super().__init__(session_id)
+        self.session_id = session_id
+
+
 class EngagementFlow:
     """Runs one session's onboarding and plan-first pentest against a UI."""
 
@@ -156,16 +168,28 @@ class EngagementFlow:
         self.dispatcher: ActionDispatcher | None = None
         self.research_observations: list[str] = []
         self.phase = "onboarding"
+        self._scope_shown = False
+        self._session_row_created = False
 
     # -- lifecycle -----------------------------------------------------------
 
     async def run(self) -> None:
-        """Run one session; ``/exit`` ends it cleanly from any prompt."""
+        """Run one session; ``/exit`` ends it cleanly from any prompt.
+
+        A session that already exists is resumed; a fresh id goes through
+        onboarding. Both paths end at the command loop.
+        """
         try:
             with audit_session(self.repositories.llm_calls, self.session_id):
-                await self._run_session()
+                if await self.repositories.sessions.get(self.session_id) is not None:
+                    await self._resume()
+                else:
+                    await self._run_session()
         except QuitApp:
             self.ui.write(Text("Goodbye.", style=palette.DIM))
+        except EngagementError as exc:
+            self.ui.write(Text(str(exc), style=palette.ERROR))
+            await self._to_command_loop()
 
     async def _run_session(self) -> None:
         """Onboard, run research and testing, then the command loop.
@@ -178,23 +202,13 @@ class EngagementFlow:
         self._refresh_status()
         try:
             await self.onboard()
-            self.dispatcher = ActionDispatcher(
-                session_id=self.session_id,
-                engagement=self.engagement,
-                scope_gate=self.scope_gate,
-                permission_engine=self.permission_engine,
-                repositories=self.repositories,
-                blobs=self.blobs,
-                audit=self.audit,
-                approver=self.ui,
-                ask_user=self._read_input,
-            )
+            self.dispatcher = self._build_dispatcher()
             self._set_phase("research")
             self._refresh_status()
             if self._agent_ready():
                 if await self.run_research():
                     await self.run_testing()
-        except QuitApp:
+        except (QuitApp, ResumeRequest):
             raise
         except QuitRun:
             self.ui.write(Text("Run ended at your request.", style=palette.DIM))
@@ -204,6 +218,23 @@ class EngagementFlow:
             logger.exception("Engagement flow failed")
             self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
 
+        await self._to_command_loop()
+
+    def _build_dispatcher(self) -> ActionDispatcher:
+        """Build the gated action dispatcher for the loaded engagement."""
+        return ActionDispatcher(
+            session_id=self.session_id,
+            engagement=self.engagement,
+            scope_gate=self.scope_gate,
+            permission_engine=self.permission_engine,
+            repositories=self.repositories,
+            blobs=self.blobs,
+            audit=self.audit,
+            approver=self,
+        )
+
+    async def _to_command_loop(self) -> None:
+        """Finish the current phase and hand control to the command loop."""
         self._set_phase("done")
         self._refresh_status()
         try:
@@ -212,12 +243,244 @@ class EngagementFlow:
             logger.exception("Status render failed")
         await self.command_loop()
 
+    # -- resume --------------------------------------------------------------
+
+    async def _resume(self) -> None:
+        """Restore a prior session and offer to continue its unfinished run."""
+        session = await self.repositories.sessions.get(self.session_id)
+        if session is None:
+            raise EngagementError("Session not found.")
+        if session.engagement_id is None:
+            raise EngagementError("That session never completed onboarding, so there is nothing to resume.")
+        self._session_row_created = True
+        await self._restore_engagement(session)
+        self.dispatcher = self._build_dispatcher()
+        await self._restore_usage()
+        await self.repositories.sessions.touch(self.session_id)
+
+        research = await self.repositories.plans.latest(self.session_id, "research")
+        testing = await self.repositories.plans.latest(self.session_id, "testing")
+        research_steps = await self.repositories.plans.steps(research.id) if research else []
+
+        self._set_phase("resumed")
+        self._refresh_status()
+        testing_progress = await self._testing_progress(testing)
+        self.ui.write(_resume_panel(session, self.engagement, research, research_steps, testing_progress))
+        try:
+            await self.render_status()
+        except Exception:
+            logger.exception("Status render failed")
+
+        pending_research = [step for step in research_steps if step.status == "pending"]
+        if pending_research:
+            if await self._confirm_continue("Continue the research phase?"):
+                await self._continue_research(research, pending_research)
+                if await self._confirm_continue("Research is complete. Generate and run the testing plan?"):
+                    await self.run_testing()
+        elif testing:
+            plan = TestingPlan.model_validate(testing.body_json)
+            remaining = await self._unresolved_tests(plan)
+            if not remaining:
+                self.ui.write(Text("Testing is complete for the selected tiers.", style=palette.SUCCESS))
+            elif await self._confirm_continue(f"Continue testing? {len(remaining)} framework tests remain."):
+                await self._run_testing_matrix(plan, await self._research_observations())
+        elif research:
+            if await self._confirm_continue("Research is complete. Generate and run the testing plan?"):
+                await self.run_testing()
+        else:
+            self.ui.write(Text("Nothing to continue — inspect with /status, /scope, or /calls.", style=palette.DIM))
+
+        await self._to_command_loop()
+
+    async def _restore_engagement(self, session) -> None:
+        """Rebuild the engagement, scope, and model state from storage."""
+        orm = await self.repositories.engagements.get(session.engagement_id)
+        if orm is None:
+            raise EngagementError("The engagement for this session is missing.")
+        entries = await self.repositories.engagements.list_scope_entries(orm.id)
+        stored_hard_deny = await self.repositories.engagements.list_hard_deny(orm.id)
+
+        def _target(entry) -> ScopeTarget:
+            return ScopeTarget(kind=entry.kind, value=entry.value, criticality=entry.criticality, note=entry.note)
+
+        # Builtins are re-added by build_gate, so only carry user-supplied entries.
+        hard_deny = [
+            HardDenyPattern(kind=row.kind, pattern=row.pattern, source=row.source, note=row.note)
+            for row in stored_hard_deny
+            if row.source != "builtin"
+        ]
+        self.scope_document = ScopeDocument(
+            name=orm.name,
+            operator=orm.operator,
+            default_criticality=orm.default_criticality,
+            rate_limit_rps=orm.rate_limit_rps,
+            targets=[_target(entry) for entry in entries if not entry.excluded],
+            excluded=[_target(entry) for entry in entries if entry.excluded],
+            hard_deny=hard_deny,
+        )
+        self.engagement = Engagement(
+            id=orm.id,
+            name=orm.name,
+            operator=orm.operator,
+            authorized_at=orm.authorized_at,
+            authorization_statement=orm.authorization_statement,
+            scope_source=orm.scope_source,
+            scope_file_path=orm.scope_file_path,
+            default_criticality=orm.default_criticality,
+            rate_limit_rps=orm.rate_limit_rps,
+        )
+        self.scope_gate = build_gate(self.scope_document)
+        self.config.default_model = session.model
+        self.config.thinking_level = session.thinking_level
+
+    async def _restore_usage(self) -> None:
+        """Seed the in-memory usage tracker from stored totals."""
+        totals = await self.repositories.usage.totals_for_session(self.session_id)
+        self.usage.requests = totals["requests"]
+        self.usage.input_tokens = totals["input_tokens"]
+        self.usage.output_tokens = totals["output_tokens"]
+        self.usage.cache_read_tokens = totals["cache_read_tokens"]
+        self.usage.cache_write_tokens = totals["cache_write_tokens"]
+
+    async def _confirm_continue(self, question: str) -> bool:
+        """Ask one inline yes/no question."""
+        return await self._choose(question, [("yes", "Yes"), ("no", "No")], default="no") == "yes"
+
+    async def _choose(self, question: str, options, *, default: str | None = None) -> str:
+        """Pick an option inline through the command-aware reader."""
+        return await select_option(
+            question=question, options=options, default=default, write=self.ui.write, ask=self._read_input
+        )
+
+    async def ask(self, question: str) -> str:
+        """Approver protocol: read free text from the operator."""
+        return await self._read_input(question)
+
+    async def approve_action(self, *, command: str, purpose: str, target: str | None, reason: str) -> str:
+        """Approver protocol: show one action and ask how to proceed."""
+        body = Text()
+        body.append(f"{purpose}\n")
+        if target:
+            body.append(f"target  {target}\n", style=palette.DIM)
+        body.append(f"$ {command}\n", style="bold")
+        body.append(f"reason  {reason}", style=palette.DIM)
+        self.ui.write(Panel(body, title="Action needs approval", border_style=palette.ACCENT))
+        return await self._choose(
+            "Run this action?",
+            [("once", "Allow once"), ("engagement", "Allow for this engagement"), ("deny", "Deny")],
+            default="deny",
+        )
+
+    async def _step_observations(self, plan_id: int) -> list[str]:
+        """Reconstruct model-facing observations from a plan's stored step results.
+
+        Step results are persisted up to ``OBSERVATION_SAVE_LIMIT`` so nothing is
+        lost, but a resumed model turn gets the same bounded view a live run had.
+        """
+        steps = await self.repositories.plans.steps(plan_id)
+        return [
+            f"[{step.title}]\n{truncate(step.result_summary, OBSERVATION_PROMPT_LIMIT)}"
+            for step in steps
+            if step.result_summary
+        ]
+
+    async def _research_observations(self) -> list[str]:
+        """Return the research observations, reloading them from storage if needed.
+
+        During a live run the in-memory list is authoritative. A resumed session
+        has none, so they are rebuilt from the persisted research plan's step
+        results; the test planner must never be told reconnaissance did not run
+        when its output is on disk.
+        """
+        if self.research_observations:
+            return self.research_observations
+        research = await self.repositories.plans.latest(self.session_id, "research")
+        if research is None:
+            return []
+        return await self._step_observations(research.id)
+
+    async def _continue_research(self, plan_row, steps) -> None:
+        """Execute the remaining research steps."""
+        self._set_phase("research")
+        self.ui.activity("executing research…")
+        try:
+            summary = await execute_plan(
+                dispatcher=self.dispatcher,
+                steps=steps,
+                phase="research",
+                repositories=self.repositories,
+                ui=self.ui,
+                stop_on_failure=True,
+            )
+        finally:
+            self.ui.activity(None)
+        if summary.stopped_early:
+            self.ui.write(Text("Target did not respond; stopping the research phase.", style=palette.ERROR))
+            return
+        self.research_observations = await self._step_observations(plan_row.id)
+
+    async def _run_testing_matrix(self, plan: TestingPlan, observations: list[str]) -> None:
+        """Execute the committed framework catalog for the plan's tiers."""
+        self._set_phase("testing")
+        self.ui.activity("running the framework matrix…")
+        summary = MatrixSummary()
+        try:
+            with llm_call_context(agent="executor", purpose="framework test execution"):
+                summary = await run_test_matrix(
+                    agent=build_executor_agent(self.config.default_model, self.config.opencode_api_key),
+                    deps=self._deps(),
+                    settings=self._settings(),
+                    dispatcher=self.dispatcher,
+                    repositories=self.repositories,
+                    ui=self.ui,
+                    framework=plan.framework,
+                    version=plan.framework_version,
+                    tiers=plan.tiers_in_scope,
+                    observations=observations,
+                    scope_text=render_scope(self.scope_document.allowed_entries(), self.scope_document.default_criticality),
+                )
+        except (QuitApp, QuitRun, ResumeRequest):
+            raise
+        except Exception:
+            logger.exception("Framework matrix run failed")
+            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
+            self._refresh_status()
+            return
+        finally:
+            self.ui.activity(None)
+        note = " (stopped early)" if summary.finished_early else ""
+        self.ui.write(
+            Text(
+                f"Testing pass complete{note}: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings",
+                style=palette.SUCCESS,
+            )
+        )
+        self._refresh_status()
+
+    async def _unresolved_tests(self, plan: TestingPlan) -> list[str]:
+        """Return in-scope catalog tests that have no resolved outcome yet."""
+        catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
+        outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
+        resolved = {row.test_ref for row in outcomes if row.status != "pending"}
+        return [test.test_ref for test in catalog if test.tier in plan.tiers_in_scope and test.test_ref not in resolved]
+
+    async def _testing_progress(self, testing: PlanRow | None) -> str:
+        """Render the persisted testing plan's matrix progress for resume."""
+        if testing is None:
+            return "testing plan: none\n"
+        plan = TestingPlan.model_validate(testing.body_json)
+        catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
+        total = len([test for test in catalog if test.tier in plan.tiers_in_scope])
+        remaining = len(await self._unresolved_tests(plan))
+        return f"testing plan: v{testing.version} · {total - remaining}/{total} framework tests resolved\n"
+
     # -- onboarding ----------------------------------------------------------
 
     async def onboard(self) -> None:
         """Gather scope (LLM chat when configured), authorize, then persist."""
         document = await self._gather_scope()
-        self.ui.write(_scope_panel(document))
+        if not self._scope_shown:
+            self.ui.write(_scope_panel(document))
         authorization = await confirm_authorization(self._read_input, document, write=self.ui.write)
         saved = await offer_save(self._read_input, document)
         scope_file_path = str(saved) if saved is not None else None
@@ -229,12 +492,13 @@ class EngagementFlow:
             scope_source="interactive",
             scope_file_path=scope_file_path,
         )
-        await self.repositories.sessions.create(
-            session_id=self.session_id,
+        await self.repositories.sessions.attach_engagement(
+            self.session_id,
             engagement_id=engagement.id,
             model=self.config.default_model,
             thinking_level=self.config.thinking_level,
         )
+        self._session_row_created = True
         # Onboarding LLM turns happen before the session row exists (and before
         # authorization), so their usage is persisted only now that the FK target
         # is present. The per-call audit table has no such dependency.
@@ -259,7 +523,7 @@ class EngagementFlow:
 
     async def _onboard_manual(self) -> ScopeDocument:
         """Deterministic fallback used only when no provider key is configured."""
-        mode = await self.ui.choose(
+        mode = await self._choose(
             "Scope source",
             [("i", "Enter scope interactively"), ("f", "Load a scope file")],
             default="i",
@@ -267,18 +531,16 @@ class EngagementFlow:
         if mode == "f":
             raw = (await self._read_input("Scope file path", placeholder="/path/to/scope.json")).strip()
             return await self._load_scope_path(Path(raw).expanduser())
-        return await collect_scope(self._read_input, choose=self.ui.choose, notify=self.ui.write)
+        return await collect_scope(self._read_input, choose=self._choose, notify=self.ui.write)
 
     async def _onboard_chat(self) -> ScopeDocument:
         """Conversational onboarding driven by the concierge agent."""
         agent = build_onboarding_agent(self.config.default_model, self.config.opencode_api_key)
         history: list = []
-        self.ui.write(
-            Text.assemble(
-                ("✦ ", palette.ACCENT),
-                ("Let's set up this engagement. What would you like to test?", ""),
-            )
-        )
+        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Let's scope this engagement.", "bold")))
+        self.ui.write(Text("  Tell me what you're testing (a URL, host, or CIDR). I'll capture the", style=palette.DIM))
+        self.ui.write(Text("  operator and anything to exclude as we go, or paste a scope-file path.", style=palette.DIM))
+        self.ui.write(Text("  What would you like to test?"))
         user = await self._read_input("Your reply")
         for _ in range(ONBOARDING_TURNS):
             path = _existing_scope_file(user)
@@ -287,14 +549,16 @@ class EngagementFlow:
             self.ui.activity("thinking…")
             try:
                 with llm_call_context(agent="onboarding", purpose="scope collection"):
-                    result = await agent.run(user, deps=None, model_settings=self._settings(), message_history=history)
+                    result = await run_agent_streamed(
+                        agent, user, deps=None, settings=self._settings(), message_history=history, thinking=self.ui
+                    )
             finally:
                 self.ui.activity(None)
             history = result.all_messages()
             self.usage.record(result.usage)
             self._refresh_status()
             turn = result.output
-            self.ui.write(Text.assemble(("✦ ", palette.ACCENT), (turn.say, "")))
+            self.ui.write_markdown(turn.say)
             if turn.ready:
                 try:
                     document = draft_to_document(turn.draft)
@@ -302,7 +566,8 @@ class EngagementFlow:
                     self.ui.write(Text(str(exc), style=palette.ERROR))
                 else:
                     self.ui.write(_scope_panel(document))
-                    choice = await self.ui.choose(
+                    self._scope_shown = True
+                    choice = await self._choose(
                         "Does this scope look right?",
                         [("yes", "Looks right"), ("edit", "Keep editing")],
                         default="yes",
@@ -342,6 +607,7 @@ class EngagementFlow:
                         settings=self._settings(),
                         entries=self.scope_document.allowed_entries(),
                         default_criticality=self.scope_document.default_criticality,
+                        thinking=self.ui,
                     )
                 )
         except Exception:
@@ -381,7 +647,7 @@ class EngagementFlow:
     # -- testing -------------------------------------------------------------
 
     async def run_testing(self) -> bool:
-        """Generate, review, persist, and execute the testing plan and executor loop."""
+        """Plan the tiered framework commitment, then execute the catalog."""
         assert self.scope_document is not None
         self._set_phase("testing")
         self.ui.activity("planning tests…")
@@ -394,7 +660,8 @@ class EngagementFlow:
                         settings=self._settings(),
                         entries=self.scope_document.allowed_entries(),
                         default_criticality=self.scope_document.default_criticality,
-                        observations=self.research_observations,
+                        observations=await self._research_observations(),
+                        thinking=self.ui,
                     )
                 )
         except Exception:
@@ -411,53 +678,7 @@ class EngagementFlow:
 
         plan_row = await self._persist_plan(reviewed, kind="testing")
         await self._record_plan_decision(kind="testing", decision="approved", plan_id=plan_row.id)
-        steps = await self.repositories.plans.steps(plan_row.id)
-        self.ui.activity("executing tests…")
-        try:
-            summary = await execute_plan(
-                dispatcher=self.dispatcher,
-                steps=steps,
-                phase="testing",
-                repositories=self.repositories,
-                ui=self.ui,
-            )
-        finally:
-            self.ui.activity(None)
-
-        async def approve_additional(action: ShellAction) -> bool:
-            choice = await self.ui.choose(
-                f"Executor proposes an extra step:\n{action.purpose}\n$ {action.command}",
-                [("run", "Run it"), ("skip", "Skip")],
-                default="skip",
-            )
-            return choice == "run"
-
-        self.ui.activity("executor working…")
-        try:
-            with llm_call_context(agent="executor", purpose="test execution"):
-                await run_executor_loop(
-                    agent=build_executor_agent(self.config.default_model, self.config.opencode_api_key),
-                    deps=self._deps(),
-                    settings=self._settings(),
-                    dispatcher=self.dispatcher,
-                    repositories=self.repositories,
-                    ui=self.ui,
-                    plan_summary=_plan_summary(reviewed),
-                    observations=summary.observations,
-                    phase="testing",
-                    plan=plan_row,
-                    approve_additional=approve_additional,
-                    max_turns=EXECUTOR_TURNS,
-                )
-        except (QuitApp, QuitRun):
-            raise
-        except Exception:
-            logger.exception("Executor loop failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
-            return False
-        finally:
-            self.ui.activity(None)
-        self._refresh_status()
+        await self._run_testing_matrix(reviewed, await self._research_observations())
         return True
 
     # -- plan review ---------------------------------------------------------
@@ -465,8 +686,8 @@ class EngagementFlow:
     async def _review_plan(self, plan: Plan, model_cls: type[Plan]) -> Plan | None:
         """Show a plan and return the approved/edited plan, or None if rejected."""
         while True:
-            self.ui.write(_plan_panel(plan))
-            choice = await self.ui.choose(
+            self.ui.write_markdown(_plan_document(plan))
+            choice = await self._choose(
                 "Review plan",
                 [("approve", "Approve"), ("edit", "Edit"), ("reject", "Reject"), ("quit", "Quit")],
                 default="approve",
@@ -500,16 +721,33 @@ class EngagementFlow:
             text = await self.ui.ask(prompt, default=default, placeholder=placeholder)
             command = _as_command(text)
             if command is None:
+                await self._ensure_session_row()
                 return text
             default = None
             try:
                 keep_going = await self.handle_command(command)
+            except ResumeRequest:
+                raise
             except Exception:
                 logger.exception("Command failed: %s", command.split(None, 1)[0])
                 self.ui.write(Text("That command failed; see the session log.", style=palette.ERROR))
                 continue
             if not keep_going:
                 raise QuitApp
+
+    async def _ensure_session_row(self) -> None:
+        """Record the session at the first real message, before any engagement exists."""
+        if self.engagement is not None:
+            await self.repositories.sessions.touch(self.session_id)
+            return
+        if self._session_row_created:
+            return
+        await self.repositories.sessions.create(
+            session_id=self.session_id,
+            model=self.config.default_model,
+            thinking_level=self.config.thinking_level,
+        )
+        self._session_row_created = True
 
     async def command_loop(self) -> None:
         """Read input until the operator exits, handling commands inline."""
@@ -535,6 +773,12 @@ class EngagementFlow:
             return True
         if command == "/calls":
             await self._handle_calls(arg)
+            return True
+        if command == "/sessions":
+            await self._handle_sessions(arg)
+            return True
+        if command == "/resume":
+            await self._handle_resume(arg)
             return True
         if command == "/status":
             await self.render_status()
@@ -609,6 +853,70 @@ class EngagementFlow:
             )
         self.ui.write(table)
 
+    async def _handle_sessions(self, arg: str) -> None:
+        """List recent sessions, newest first."""
+        limit = 20
+        if arg.strip().isdigit():
+            limit = max(1, min(100, int(arg.strip())))
+        rows = await self.repositories.sessions.list_recent(limit=limit)
+        if not rows:
+            self.ui.write(Text("No past sessions found.", style=palette.DIM))
+            return
+        table = Table(title=f"Sessions (last {len(rows)})", expand=True)
+        table.add_column("#", justify="right")
+        table.add_column("Session")
+        table.add_column("Engagement")
+        table.add_column("Model")
+        table.add_column("Started")
+        table.add_column("Last seen")
+        table.add_column("Status")
+        for index, (session, name) in enumerate(rows, start=1):
+            marker = " *" if session.id == self.session_id else ""
+            table.add_row(
+                str(index),
+                session.id + marker,
+                name or "(onboarding)",
+                session.model,
+                session.started_at.strftime("%m-%d %H:%M"),
+                session.last_seen_at.strftime("%m-%d %H:%M"),
+                session.status,
+            )
+        self.ui.write(table)
+        self.ui.write(Text("Resume with /resume (picker) or /resume <session id> (* is current).", style=palette.DIM))
+
+    async def _handle_resume(self, arg: str) -> None:
+        """Resume a prior session: open a scrollable picker, or accept an id."""
+        arg = arg.strip()
+        target = None
+        if arg:
+            if arg.isdigit():
+                rows = await self.repositories.sessions.list_recent(limit=100)
+                index = int(arg) - 1
+                if 0 <= index < len(rows):
+                    target = rows[index][0]
+            else:
+                target = await self.repositories.sessions.get(arg)
+        else:
+            rows = await self.repositories.sessions.list_recent(limit=200)
+            if not rows:
+                self.ui.write(Text("No past sessions found.", style=palette.DIM))
+                return
+            options = [(session.id, _session_label(session, name)) for session, name in rows]
+            selected = await self.ui.select_list("Resume a session", options)
+            if selected:
+                target = await self.repositories.sessions.get(selected)
+        if target is None:
+            self.ui.write(Text("No such session. Run /resume to pick one.", style=palette.WARNING))
+            return
+        if target.engagement_id is None:
+            self.ui.write(Text("That session never completed onboarding, so there is nothing to resume.", style=palette.WARNING))
+            return
+        if target.id == self.session_id:
+            self.ui.write(Text("Already in that session.", style=palette.DIM))
+            return
+        self.ui.write(Text(f"Resuming session {target.id}…", style=palette.ACCENT))
+        raise ResumeRequest(target.id)
+
     async def _handle_model(self, arg: str) -> None:
         """Pick a model from a dialog (then a thinking level), or set one directly."""
         if arg:
@@ -618,7 +926,7 @@ class EngagementFlow:
             (info.id, f"{info.id}  ·  {info.wire}  ·  {info.retention}  ·  {info.description}")
             for info in MODEL_CATALOG.values()
         ]
-        choice = await self.ui.choose("Select a model", options, default=self.config.default_model)
+        choice = await self._choose("Select a model", options, default=self.config.default_model)
         if await self._apply_model(choice):
             await self._handle_thinking("")
 
@@ -628,7 +936,7 @@ class EngagementFlow:
             await self._apply_thinking(arg)
             return
         options = [(level, level) for level in THINKING_LEVELS]
-        choice = await self.ui.choose("Thinking level", options, default=self.config.thinking_level)
+        choice = await self._choose("Thinking level", options, default=self.config.thinking_level)
         await self._apply_thinking(choice)
 
     async def _apply_model(self, model_id: str) -> bool:
@@ -670,6 +978,7 @@ class EngagementFlow:
         scope = await self.repositories.scope_decisions.summary_for_session(self.session_id)
         findings = await self.repositories.findings.list_for_session(self.session_id)
 
+        await self._render_matrix()
         table = Table(title="Coverage", expand=True)
         table.add_column("Status")
         table.add_column("Target")
@@ -689,7 +998,38 @@ class EngagementFlow:
                 style="dim",
             )
         )
-        self._refresh_status(len(findings), coverage)
+        self._refresh_status(len(findings))
+
+    async def _render_matrix(self) -> None:
+        """Render the framework test matrix: per-tier pass/fail/N-A status."""
+        testing = await self.repositories.plans.latest(self.session_id, "testing")
+        if testing is not None:
+            plan = TestingPlan.model_validate(testing.body_json)
+            framework, version = plan.framework, plan.framework_version
+        else:
+            framework, version = "WSTG", "4.2"
+        catalog = await self.repositories.framework_tests.list_for_version(framework, version)
+        if not catalog:
+            return
+        outcomes = {
+            row.test_ref: row.status
+            for row in await self.repositories.test_outcomes.list_for_session(self.session_id)
+        }
+        statuses = ("pass", "fail", "na", "skipped", "blocked", "error", "pending")
+        counts: dict[str, dict[str, int]] = {}
+        for test in catalog:
+            bucket = counts.setdefault(test.tier, {name: 0 for name in statuses})
+            bucket[outcomes.get(test.test_ref, "pending")] += 1
+
+        table = Table(title=f"Framework matrix — {framework} v{version}", expand=True)
+        table.add_column("Tier")
+        for name in statuses:
+            table.add_column(name.capitalize(), justify="right")
+        for tier in ("critical", "high", "medium", "low"):
+            if tier in counts:
+                table.add_row(tier, *(str(counts[tier][name]) for name in statuses))
+        table.add_row("all", *(str(sum(counts[t][name] for t in counts)) for name in statuses))
+        self.ui.write(table)
 
     # -- helpers -------------------------------------------------------------
 
@@ -748,7 +1088,8 @@ class EngagementFlow:
             body=plan.model_dump(mode="json"),
             source="model",
         )
-        await self.repositories.plans.add_steps(plan_row.id, shell_step_rows(plan))
+        if isinstance(plan, ResearchPlan):
+            await self.repositories.plans.add_steps(plan_row.id, shell_step_rows(plan))
         await self.repositories.plans.set_status(plan_row.id, "approved", approved_at=datetime.now(timezone.utc))
         return plan_row
 
@@ -778,33 +1119,113 @@ class EngagementFlow:
             model=self.config.default_model,
             permissions=self.permission_engine.preset,
             usage=self.usage.summary(),
-            coverage=parts[0] if parts else "cov none",
+            coverage=parts[0] if parts else "cov —",
         )
 
 
 # -- Rich renderables --------------------------------------------------------
 
 
-def _plan_panel(plan: Plan) -> Panel:
-    body = Text()
-    body.append(plan.summary + "\n\n", style="italic dim")
-    for step in sorted(plan.steps, key=lambda item: item.ordinal):
-        body.append(f"{step.ordinal}. {step.title}", style="bold")
-        if step.target:
-            body.append(f"  {step.target}", style="dim")
-        body.append("\n")
-        body.append(f"   {step.purpose}\n", style="")
-        body.append(f"   $ {step.command}\n", style="dim")
-    title = "Research plan" if isinstance(plan, ResearchPlan) else "Testing plan"
-    return Panel(body, title=title, border_style=palette.ACCENT)
-
-
-def _plan_summary(plan: Plan) -> str:
-    lines = [plan.summary, ""]
-    for step in sorted(plan.steps, key=lambda item: item.ordinal):
-        lines.append(f"{step.ordinal}. {step.title} — {step.purpose}")
-        lines.append(f"   $ {step.command}")
+def _plan_document(plan: Plan) -> str:
+    """Render a plan as a Markdown document for operator review."""
+    kind = "Research" if isinstance(plan, ResearchPlan) else "Testing"
+    lines = [
+        f"# {plan.title}",
+        "",
+        f"*{kind} plan — {plan.summary}*",
+        "",
+        "## Objective",
+        plan.objective,
+        "",
+        "## Background",
+        plan.background,
+        "",
+        "## Methodology",
+        plan.methodology,
+        "",
+        "## Assumptions and constraints",
+        _bullet_list(plan.assumptions),
+        "",
+        "## Out of scope",
+        _bullet_list(plan.out_of_scope),
+        "",
+    ]
+    if isinstance(plan, TestingPlan):
+        lines += [
+            "## Execution commitment",
+            "",
+            f"This plan does not choose tests. It commits to executing the **{plan.framework} "
+            f"v{plan.framework_version}** test document in full, tier by tier, so every "
+            "applicable test is resolved and every exclusion is recorded.",
+            "",
+            f"**Tiers in scope:** {', '.join(plan.tiers_in_scope)}",
+            "",
+            "Each test is resolved as pass / fail / na / skipped / blocked / error with notes "
+            "and evidence. Findings are recorded where evidence confirms them.",
+            "",
+        ]
+    else:
+        lines += [f"## {kind} steps", ""]
+        for step in sorted(plan.steps, key=lambda item: item.ordinal):
+            lines.append(f"### {step.ordinal}. {step.title}")
+            lines.append("")
+            lines.append(step.purpose)
+            lines.append("")
+            if step.target:
+                lines.append(f"**Target:** {step.target}")
+                lines.append("")
+            if step.expected_info:
+                lines.append(f"**Expected:** {step.expected_info}")
+                lines.append("")
+            if step.refs:
+                lines.append(f"**References:** {', '.join(step.refs)}")
+                lines.append("")
+            lines.append("```")
+            lines.append(step.command)
+            lines.append("```")
+            lines.append("")
+    lines.append("## References")
+    lines.append("")
+    for ref in plan.references:
+        lines.append(f"- {ref.label}" + (f" — {ref.url}" if ref.url else ""))
+    if not plan.references:
+        lines.append("- None cited.")
     return "\n".join(lines)
+
+
+def _bullet_list(items: list[str]) -> str:
+    """Render a list as Markdown bullets, or a placeholder when empty."""
+    if not items:
+        return "- None stated."
+    return "\n".join(f"- {item}" for item in items)
+
+
+def _session_label(session, name: str | None) -> str:
+    """One-line session summary for the resume picker."""
+    engagement = name or "(onboarding)"
+    return f"{session.id}  ·  {engagement}  ·  {session.model}  ·  {session.started_at:%m-%d %H:%M}"
+
+
+def _plan_progress(kind: str, plan_row, steps) -> str:
+    """Render one plan's progress line for the resume panel."""
+    if plan_row is None:
+        return f"{kind} plan: none\n"
+    done = sum(1 for step in steps if step.status == "done")
+    return f"{kind} plan: v{plan_row.version} · {done}/{len(steps)} steps done · {plan_row.status}\n"
+
+
+def _resume_panel(session, engagement, research_row, research_steps, testing_progress: str) -> Panel:
+    """Summarize a resumed session and where it left off."""
+    body = Text()
+    body.append(f"engagement {engagement.name} · operator {engagement.operator}\n", style="bold")
+    body.append(f"session {session.id} · model {session.model}\n", style=palette.DIM)
+    body.append(
+        f"started {session.started_at:%Y-%m-%d %H:%M} · last seen {session.last_seen_at:%Y-%m-%d %H:%M}\n",
+        style=palette.DIM,
+    )
+    body.append(_plan_progress("research", research_row, research_steps))
+    body.append(testing_progress)
+    return Panel(body, title="Resumed session", border_style=palette.ACCENT)
 
 
 def _scope_panel(document: ScopeDocument) -> Panel:
@@ -845,6 +1266,8 @@ def _help_table() -> Table:
     table.add_row("/thinking [level]", "Pick or set the thinking level")
     table.add_row("/usage", "Tokens and cache-hit ratio for this run")
     table.add_row("/calls [n]", "Recent LLM calls from the audit log (default 20)")
+    table.add_row("/sessions [n]", "List past sessions")
+    table.add_row("/resume <#|id>", "Resume a prior session and offer to continue its run")
     table.add_row("/help", "Show this help")
     table.add_row("/exit", "Exit")
     return table

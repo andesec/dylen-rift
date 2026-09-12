@@ -136,9 +136,18 @@ Bias toward elements the model marked high-confidence and high-exposure.
 
 ## Output contract
 
-Each step: `title`, `purpose` (hypothesis + confirmation), exact `command`
-(literal, in-scope, short `--max-time`), `target`, `expected_info`, timeout.
-4–10 steps, prioritized. Each step must be independently decidable.
+The plan is a **commitment document**, not a list of chosen tests. The work list
+is the materialised OWASP WSTG document held by the harness; the plan frames how
+it is executed. Fill the document fields: `title`, `summary`, `objective`,
+`background`, `methodology` (name and version the frameworks), `assumptions`,
+`out_of_scope` (exclusions and deferred classes, with reasons), and `references`
+(stable, versioned URLs). State `tiers_in_scope` (critical → high → medium → low;
+default all four).
+
+Do **not** enumerate tests, vulnerabilities, commands, or CWE identifiers — that
+is precisely the failure mode this design removes. Execution resolves every
+in-scope framework test as pass / fail / na / skipped / blocked / error with notes
+and evidence; findings are recorded where evidence confirms them.
 
 ## Quality bar
 

@@ -10,6 +10,7 @@ from pydantic_ai.settings import ModelSettings
 from app.agent.deps import AgentDeps, build_agent
 from app.agent.prompts import RESEARCH_PLAN_SYSTEM, render_scope
 from app.agent.schemas import ResearchPlan
+from app.agent.streaming import ThinkingSink, run_agent_streamed
 from app.security.scope import ScopeEntry
 
 
@@ -28,8 +29,20 @@ def research_prompt(entries: Sequence[ScopeEntry], default_criticality: str) -> 
 
 
 async def generate_research_plan(
-    *, agent: Agent, deps: AgentDeps, settings: ModelSettings, entries: Sequence[ScopeEntry], default_criticality: str
+    *,
+    agent: Agent,
+    deps: AgentDeps,
+    settings: ModelSettings,
+    entries: Sequence[ScopeEntry],
+    default_criticality: str,
+    thinking: ThinkingSink | None = None,
 ) -> tuple[ResearchPlan, object]:
-    """Run the research planner and return the plan plus usage."""
-    result = await agent.run(research_prompt(entries, default_criticality), deps=deps, model_settings=settings)
+    """Run the research planner, streaming reasoning, and return the plan plus usage."""
+    result = await run_agent_streamed(
+        agent,
+        research_prompt(entries, default_criticality),
+        deps=deps,
+        settings=settings,
+        thinking=thinking,
+    )
     return result.output, result.usage

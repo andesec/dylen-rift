@@ -18,6 +18,18 @@ class UI(Protocol):
     def write(self, content: Any) -> None:
         """Append a Rich renderable or plain text to the transcript."""
 
+    def write_markdown(self, text: str) -> None:
+        """Append assistant text rendered as Markdown."""
+
+    def begin_thinking(self) -> None:
+        """Start a new reasoning block above the next output."""
+
+    def append_thinking(self, text: str) -> None:
+        """Append a reasoning delta to the active block."""
+
+    def end_thinking(self) -> None:
+        """Close the active reasoning block."""
+
     def activity(self, message: str | None) -> None:
         """Show (or clear) the working indicator with a short message."""
 
@@ -27,11 +39,8 @@ class UI(Protocol):
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
         """Read one line of text from the composer."""
 
-    async def choose(self, question: str, options: Sequence[tuple[str, str]], *, default: str | None = None) -> str:
-        """Show a modal choice list and return the chosen option key."""
-
-    async def approve_action(self, *, command: str, purpose: str, target: str | None, reason: str) -> str:
-        """Ask to run one action; returns ``once`` / ``engagement`` / ``deny``."""
+    async def select_list(self, title: str, options: Sequence[tuple[str, str]]) -> str | None:
+        """Show a scrollable modal list and return the chosen key, or None."""
 
     async def edit_text(self, initial: str, suffix: str) -> str:
         """Open ``initial`` in ``$EDITOR`` and return the edited text."""

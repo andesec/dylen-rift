@@ -28,7 +28,7 @@ def draft_to_document(draft: ScopeDraft) -> ScopeDocument:
     if not draft.name or not draft.name.strip():
         raise EngagementError("I still need an engagement name.")
     if not draft.operator or not draft.operator.strip():
-        raise EngagementError("I still need the operator who authorized this.")
+        raise EngagementError("I still need the operator's name.")
     if not draft.targets:
         raise EngagementError("I still need at least one in-scope target.")
     try:

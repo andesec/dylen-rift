@@ -22,18 +22,24 @@ class ShellAction(BaseModel):
     timeout_seconds: int = 120
 
 
-class CoverageAction(BaseModel):
-    """Record a coverage outcome without running a command."""
+OutcomeStatus = Literal["pass", "na", "skipped", "blocked", "error"]
 
-    kind: Literal["record_coverage"] = "record_coverage"
-    target: str
-    phase: str
-    status: Literal["tested_finding", "tested_clean", "skipped", "blocked", "error"]
-    reason: str
+
+class RecordTestAction(BaseModel):
+    """Conclude the current framework test with an honest outcome.
+
+    ``pass`` means the test was executed and cleared; ``na`` means the class does
+    not apply to this target (a reason is required in ``notes``).
+    """
+
+    kind: Literal["record_test"] = "record_test"
+    test_ref: str
+    status: OutcomeStatus
+    notes: str
 
 
 class FindingAction(BaseModel):
-    """Record a confirmed finding and mark its coverage as tested_finding."""
+    """Record a confirmed finding; the linked test is marked failed."""
 
     kind: Literal["record_finding"] = "record_finding"
     title: str
@@ -42,6 +48,7 @@ class FindingAction(BaseModel):
     description: str
     impact: str
     remediation: str | None = None
+    test_ref: str | None = None
 
 
 class AskUserAction(BaseModel):
@@ -59,7 +66,7 @@ class FinishAction(BaseModel):
 
 
 Action = Annotated[
-    Union[ShellAction, CoverageAction, FindingAction, AskUserAction, FinishAction],
+    Union[ShellAction, RecordTestAction, FindingAction, AskUserAction, FinishAction],
     Field(discriminator="kind"),
 ]
 
@@ -73,8 +80,20 @@ class AgentDecision(BaseModel):
     action: Action
 
 
-class ResearchStep(BaseModel):
-    """One concrete research step."""
+class PlanReference(BaseModel):
+    """One source a plan cites, with a stable, versioned link where available.
+
+    Specific framework identifiers (WSTG, CWE, ATT&CK) belong on the steps that
+    use them; this list names the source documents themselves so the plan can be
+    verified against published method.
+    """
+
+    label: str
+    url: str | None = None
+
+
+class PlanStep(BaseModel):
+    """One concrete, executable, evidence-producing step in a plan."""
 
     ordinal: int
     title: str
@@ -83,32 +102,45 @@ class ResearchStep(BaseModel):
     target: str | None = None
     expected_info: str | None = None
     timeout_seconds: int = 120
+    refs: list[str] = Field(default_factory=list)
 
 
-class ResearchPlan(BaseModel):
-    """A research plan: concrete, non-destructive reconnaissance steps."""
-
-    summary: str
-    steps: list[ResearchStep]
+Severity = Literal["critical", "high", "medium", "low"]
 
 
-class TestingStep(BaseModel):
-    """One concrete testing step."""
+class PlanDocument(BaseModel):
+    """The professional document body shared by research and testing plans.
 
-    ordinal: int
+    Objective, background, named methodology and versions, assumptions, explicit
+    exclusions, and cited references. It carries no test list of its own.
+    """
+
     title: str
-    purpose: str
-    command: str
-    target: str | None = None
-    expected_info: str | None = None
-    timeout_seconds: int = 120
-
-
-class TestingPlan(BaseModel):
-    """A testing plan generated from research results."""
-
     summary: str
-    steps: list[TestingStep]
+    objective: str
+    background: str
+    methodology: str
+    assumptions: list[str] = Field(default_factory=list)
+    out_of_scope: list[str] = Field(default_factory=list)
+    references: list[PlanReference] = Field(default_factory=list)
+
+
+class ResearchPlan(PlanDocument):
+    """A research plan: reconnaissance grounded in a named method."""
+
+    steps: list[PlanStep]
+
+
+class TestingPlan(PlanDocument):
+    """A commitment to execute the framework, not a list of chosen tests.
+
+    The work list is the materialised framework catalog; the plan states which
+    tiers are run and how the document is executed.
+    """
+
+    framework: str = "WSTG"
+    framework_version: str = "4.2"
+    tiers_in_scope: list[Severity] = Field(default_factory=lambda: ["critical", "high", "medium", "low"])
 
 
 Plan = Union[ResearchPlan, TestingPlan]
@@ -163,8 +195,8 @@ def plan_from_yaml(text: str, model_cls: type[Plan]) -> Plan:
     return model_cls.model_validate(data)
 
 
-def shell_step_rows(plan: Plan) -> list[dict]:
-    """Map a plan's steps to ``plan_steps`` storage rows (shell actions)."""
+def shell_step_rows(plan: ResearchPlan) -> list[dict]:
+    """Map a research plan's steps to ``plan_steps`` storage rows (shell actions)."""
     rows: list[dict] = []
     for step in plan.steps:
         action = ShellAction(command=step.command, purpose=step.purpose, timeout_seconds=step.timeout_seconds)
