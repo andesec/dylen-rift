@@ -15,11 +15,26 @@ from typing import Any, Protocol, runtime_checkable
 class UI(Protocol):
     """Presentation surface used by the engagement flow."""
 
-    def write(self, content: Any) -> None:
-        """Append a Rich renderable or plain text to the transcript."""
+    def write(self, content: Any, *, target: str = "discuss") -> None:
+        """Append a Rich renderable or plain text to a panel (default: discuss)."""
 
-    def write_markdown(self, text: str) -> None:
-        """Append assistant text rendered as Markdown."""
+    def write_markdown(self, text: str, *, target: str = "discuss") -> None:
+        """Append assistant text rendered as Markdown to a panel (default: discuss)."""
+
+    def write_agent(self, content: Any) -> None:
+        """Append a Rich renderable or plain text directly to the agent panel."""
+
+    def write_discuss(self, content: Any) -> None:
+        """Append a Rich renderable or plain text directly to the discuss panel."""
+
+    def set_split_mode(self, enabled: bool) -> None:
+        """Toggle between single-panel (discuss only) and dual-panel split mode."""
+
+    def set_composer_enabled(self, enabled: bool) -> None:
+        """Enable or disable the bottom composer during pending approvals."""
+
+    def set_panel_split(self, agent_percent: int) -> None:
+        """Set the width percentage of the agent panel (10 to 90)."""
 
     def begin_thinking(self) -> None:
         """Start a new reasoning block above the next output."""
@@ -38,6 +53,16 @@ class UI(Protocol):
 
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
         """Read one line of text from the composer."""
+
+    async def ask_choice(
+        self,
+        question: str,
+        options: Sequence[tuple[str, str]],
+        *,
+        default: str | None = None,
+        command_handler: Any = None,
+    ) -> str:
+        """Present an interactive inline choice and return the selected key."""
 
     async def select_list(self, title: str, options: Sequence[tuple[str, str]]) -> str | None:
         """Show a scrollable modal list and return the chosen key, or None."""

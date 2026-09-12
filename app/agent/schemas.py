@@ -174,6 +174,32 @@ class OnboardingTurn(BaseModel):
     ready: bool = False
 
 
+class DiscussTurnOutput(BaseModel):
+    """Conversational guidance, explanation, or response intended for the Discuss panel."""
+
+    say: str = Field(description="Conversational narrative, explanations, rationale, answers to questions, or debrief.")
+    intent: Literal["chat", "instruction", "debrief", "plan_review"] = "chat"
+    guidance: str | None = Field(default=None, description="Optional direction or guidance promoted to the agent or planner.")
+    action_trigger: Literal["none", "research", "test", "rerun", "status", "scope"] = Field(
+        default="none",
+        description="Action trigger requested by the operator: 'research', 'test', 'rerun', 'status', 'scope', or 'none'.",
+    )
+
+
+class AgentTurnOutput(BaseModel):
+    """Tactical tool action intended for the Agent execution engine on the left."""
+
+    action: Action | None = Field(default=None, description="Concrete tool action to execute, or None if purely conversational.")
+    summary: str | None = Field(default=None, description="Short summary for the agent activity card.")
+
+
+class UnifiedTurn(BaseModel):
+    """Unified model turn covering both panels simultaneously."""
+
+    discuss: DiscussTurnOutput | None = None
+    agent: AgentTurnOutput | None = None
+
+
 def action_to_json(action: Action) -> dict:
     """Serialize an action to a JSON-safe mapping."""
     return action.model_dump(mode="json")

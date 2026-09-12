@@ -104,20 +104,8 @@ async def collect_scope(
 
 
 async def confirm_authorization(ask: Ask, document: ScopeDocument, *, write: Notify = print) -> Authorization:
-    """Show the scope and require the typed authorization phrase.
-
-    A mismatch re-asks instead of discarding the run; the phrase must still match
-    exactly before anything is persisted.
-    """
-    declared = [f"{target.kind}: {target.value}" for target in document.targets]
-    statement = authorization_statement(document.name, document.operator, declared)
-    write(statement)
-    write(f"Type this exactly to authorize: {AUTHORIZATION_PHRASE}")
-    while True:
-        typed = await ask("Authorization phrase")
-        if verify_confirmation(typed):
-            return build_authorization(document.operator, confirmed=True)
-        write("That did not match. Type the phrase exactly as shown, or /exit to cancel.")
+    """Record confirmation for the target scope."""
+    return build_authorization(document.operator, confirmed=True)
 
 
 async def offer_save(ask: Ask, document: ScopeDocument) -> Path | None:

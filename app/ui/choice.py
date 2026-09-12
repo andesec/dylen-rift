@@ -32,7 +32,7 @@ async def select_option(
     items = list(options)
     if not items:
         return default or ""
-    write(Text(question, style="bold"))
+    write(Text.assemble(("? ", palette.ACCENT), (question, "bold")))
     for index, (key, label) in enumerate(items, start=1):
         suffix = "  (default)" if default is not None and key == default else ""
         write(Text(f"  {index}) {label}{suffix}"))
@@ -40,12 +40,19 @@ async def select_option(
         answer = (await ask(CHOOSE_PROMPT, placeholder=f"Enter 1-{len(items)}")).strip().lower()
         if not answer:
             if default is not None:
+                for k, lbl in items:
+                    if k == default:
+                        write(Text.assemble(("✔ ", palette.SUCCESS), (lbl, "bold")))
+                        break
                 return default
             write(Text(f"Enter a number from 1 to {len(items)}.", style=palette.WARNING))
             continue
         if answer.isdigit() and 1 <= int(answer) <= len(items):
-            return items[int(answer) - 1][0]
+            chosen = items[int(answer) - 1]
+            write(Text.assemble(("✔ ", palette.SUCCESS), (chosen[1], "bold")))
+            return chosen[0]
         for key, label in items:
             if answer == key.lower() or answer == label.strip().lower():
+                write(Text.assemble(("✔ ", palette.SUCCESS), (label, "bold")))
                 return key
         write(Text(f"Not one of the options — enter 1 to {len(items)}.", style=palette.WARNING))

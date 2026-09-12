@@ -14,16 +14,26 @@ from pathlib import Path
 
 import yaml
 from pydantic import ValidationError
+from rich import box
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from app.agent.deps import AgentDeps, record_usage
+from app.agent.discuss import build_discuss_agent, render_discuss_context
 from app.agent.executor import MatrixSummary, build_executor_agent, execute_plan, run_test_matrix
 from app.agent.onboarding import build_onboarding_agent, draft_to_document
 from app.agent.prompts import render_scope
 from app.agent.research import build_research_agent, generate_research_plan
-from app.agent.schemas import Plan, ResearchPlan, TestingPlan, plan_from_yaml, plan_to_yaml, shell_step_rows
+from app.agent.schemas import (
+    DiscussTurnOutput,
+    Plan,
+    ResearchPlan,
+    TestingPlan,
+    plan_from_yaml,
+    plan_to_yaml,
+    shell_step_rows,
+)
 from app.agent.streaming import run_agent_streamed
 from app.agent.testing import build_test_agent, generate_testing_plan
 from app.config import THINKING_LEVELS, AppConfig, save_config
@@ -56,8 +66,26 @@ from app.ui.choice import select_option
 
 logger = logging.getLogger(__name__)
 
-COMMANDS = ("/model", "/thinking", "/usage", "/calls", "/resume", "/sessions", "/status", "/scope", "/permissions", "/help", "/exit")
+COMMANDS = (
+    "/research",
+    "/test",
+    "/rerun",
+    "/model",
+    "/thinking",
+    "/usage",
+    "/calls",
+    "/resume",
+    "/sessions",
+    "/status",
+    "/scope",
+    "/permissions",
+    "/help",
+    "/exit",
+)
 COMMAND_SUMMARY = {
+    "/research": "plan and execute target research/recon",
+    "/test": "plan and run the framework test matrix",
+    "/rerun": "rerun research and testing from the beginning",
     "/status": "coverage, scope, counts, phase",
     "/scope": "show authorized targets",
     "/permissions": "show or set ask | auto | configured",
@@ -170,6 +198,8 @@ class EngagementFlow:
         self.phase = "onboarding"
         self._scope_shown = False
         self._session_row_created = False
+        self._discuss_history: list = []
+        self._cached_discuss_agent: object = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -198,6 +228,7 @@ class EngagementFlow:
         and reported, and the session always ends at the command loop so the
         operator can inspect state or exit.
         """
+        self.ui.set_split_mode(False)
         self._set_phase("onboarding")
         self._refresh_status()
         try:
@@ -211,12 +242,12 @@ class EngagementFlow:
         except (QuitApp, ResumeRequest):
             raise
         except QuitRun:
-            self.ui.write(Text("Run ended at your request.", style=palette.DIM))
+            self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
         except EngagementError as exc:
-            self.ui.write(Text(str(exc), style=palette.ERROR))
+            self.ui.write(Text(str(exc), style=palette.ERROR), target="discuss")
         except Exception:
             logger.exception("Engagement flow failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
+            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
 
         await self._to_command_loop()
 
@@ -348,6 +379,13 @@ class EngagementFlow:
 
     async def _choose(self, question: str, options, *, default: str | None = None) -> str:
         """Pick an option inline through the command-aware reader."""
+        if hasattr(self.ui, "ask_choice"):
+            return await self.ui.ask_choice(
+                question=question,
+                options=options,
+                default=default,
+                command_handler=self.handle_command,
+            )
         return await select_option(
             question=question, options=options, default=default, write=self.ui.write, ask=self._read_input
         )
@@ -358,18 +396,23 @@ class EngagementFlow:
 
     async def approve_action(self, *, command: str, purpose: str, target: str | None, reason: str) -> str:
         """Approver protocol: show one action and ask how to proceed."""
-        body = Text()
-        body.append(f"{purpose}\n")
-        if target:
-            body.append(f"target  {target}\n", style=palette.DIM)
-        body.append(f"$ {command}\n", style="bold")
-        body.append(f"reason  {reason}", style=palette.DIM)
-        self.ui.write(Panel(body, title="Action needs approval", border_style=palette.ACCENT))
-        return await self._choose(
-            "Run this action?",
-            [("once", "Allow once"), ("engagement", "Allow for this engagement"), ("deny", "Deny")],
-            default="deny",
-        )
+        self.ui.set_composer_enabled(False)
+        try:
+            body = Text()
+            body.append(f"{purpose}\n", style="bold")
+            if target:
+                body.append(f"target   {target}\n", style=palette.MUTED)
+            body.append(f"$ {command}\n", style=f"bold {palette.ACCENT}")
+            if reason:
+                body.append(f"reason   {reason}", style=palette.DIM)
+            self.ui.write(Panel(body, title="● Action Needs Approval", box=box.ROUNDED, border_style=palette.WARNING), target="agent")
+            return await self._choose(
+                "Permission decision",
+                [("once", "Allow once"), ("engagement", "Always allow for this engagement"), ("deny", "Deny")],
+                default="once",
+            )
+        finally:
+            self.ui.set_composer_enabled(True)
 
     async def _step_observations(self, plan_id: int) -> list[str]:
         """Reconstruct model-facing observations from a plan's stored step results.
@@ -401,6 +444,7 @@ class EngagementFlow:
 
     async def _continue_research(self, plan_row, steps) -> None:
         """Execute the remaining research steps."""
+        self.ui.set_split_mode(True)
         self._set_phase("research")
         self.ui.activity("executing research…")
         try:
@@ -415,12 +459,13 @@ class EngagementFlow:
         finally:
             self.ui.activity(None)
         if summary.stopped_early:
-            self.ui.write(Text("Target did not respond; stopping the research phase.", style=palette.ERROR))
+            self.ui.write(Text("Target did not respond; stopping the research phase.", style=palette.ERROR), target="discuss")
             return
         self.research_observations = await self._step_observations(plan_row.id)
 
     async def _run_testing_matrix(self, plan: TestingPlan, observations: list[str]) -> None:
         """Execute the committed framework catalog for the plan's tiers."""
+        self.ui.set_split_mode(True)
         self._set_phase("testing")
         self.ui.activity("running the framework matrix…")
         summary = MatrixSummary()
@@ -443,7 +488,7 @@ class EngagementFlow:
             raise
         except Exception:
             logger.exception("Framework matrix run failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
+            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
             self._refresh_status()
             return
         finally:
@@ -453,7 +498,8 @@ class EngagementFlow:
             Text(
                 f"Testing pass complete{note}: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings",
                 style=palette.SUCCESS,
-            )
+            ),
+            target="discuss",
         )
         self._refresh_status()
 
@@ -512,7 +558,7 @@ class EngagementFlow:
             session_id=self.session_id,
             payload={"name": engagement.name, "operator": engagement.operator, "scope_source": "interactive"},
         )
-        self.ui.write(Text(f"Authorized engagement '{engagement.name}'.", style=palette.SUCCESS))
+        self.ui.write(Text(f"Target '{engagement.name}' is set up and ready.", style=palette.SUCCESS))
 
     async def _gather_scope(self) -> ScopeDocument:
         """Use the LLM concierge when a key is set, else deterministic entry."""
@@ -537,10 +583,10 @@ class EngagementFlow:
         """Conversational onboarding driven by the concierge agent."""
         agent = build_onboarding_agent(self.config.default_model, self.config.opencode_api_key)
         history: list = []
-        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Let's scope this engagement.", "bold")))
-        self.ui.write(Text("  Tell me what you're testing (a URL, host, or CIDR). I'll capture the", style=palette.DIM))
-        self.ui.write(Text("  operator and anything to exclude as we go, or paste a scope-file path.", style=palette.DIM))
-        self.ui.write(Text("  What would you like to test?"))
+        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Let's set up your target.", "bold")))
+        self.ui.write(Text("  Tell me what you'd like to test (for example, a URL like http://localhost:3000, a host, or an IP).", style=palette.DIM))
+        self.ui.write(Text("  We'll map it out together, plan our tests, and walk through each step.", style=palette.DIM))
+        self.ui.write(Text("  What target would you like to explore today?"))
         user = await self._read_input("Your reply")
         for _ in range(ONBOARDING_TURNS):
             path = _existing_scope_file(user)
@@ -593,7 +639,7 @@ class EngagementFlow:
 
     # -- research ------------------------------------------------------------
 
-    async def run_research(self) -> bool:
+    async def run_research(self, guidance: str | None = None) -> bool:
         """Generate, review, persist, and execute the research plan."""
         assert self.scope_document is not None
         self._set_phase("research")
@@ -607,12 +653,13 @@ class EngagementFlow:
                         settings=self._settings(),
                         entries=self.scope_document.allowed_entries(),
                         default_criticality=self.scope_document.default_criticality,
+                        guidance=guidance,
                         thinking=self.ui,
                     )
                 )
         except Exception:
             logger.exception("Research planning failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
+            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
             return False
         finally:
             self.ui.activity(None)
@@ -625,6 +672,7 @@ class EngagementFlow:
         plan_row = await self._persist_plan(reviewed, kind="research")
         await self._record_plan_decision(kind="research", decision="approved", plan_id=plan_row.id)
         steps = await self.repositories.plans.steps(plan_row.id)
+        self.ui.set_split_mode(True)
         self.ui.activity("executing research…")
         try:
             summary = await execute_plan(
@@ -639,14 +687,14 @@ class EngagementFlow:
             self.ui.activity(None)
         if summary.stopped_early:
             target = self.scope_document.targets[0].value if self.scope_document.targets else "the target"
-            self.ui.write(Text(f"Target {target} did not respond. No test plan until it does.", style=palette.ERROR))
+            self.ui.write(Text(f"Target {target} did not respond. No test plan until it does.", style=palette.ERROR), target="discuss")
             return False
         self.research_observations = summary.observations
         return True
 
     # -- testing -------------------------------------------------------------
 
-    async def run_testing(self) -> bool:
+    async def run_testing(self, guidance: str | None = None) -> bool:
         """Plan the tiered framework commitment, then execute the catalog."""
         assert self.scope_document is not None
         self._set_phase("testing")
@@ -661,12 +709,13 @@ class EngagementFlow:
                         entries=self.scope_document.allowed_entries(),
                         default_criticality=self.scope_document.default_criticality,
                         observations=await self._research_observations(),
+                        guidance=guidance,
                         thinking=self.ui,
                     )
                 )
         except Exception:
             logger.exception("Test planning failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR))
+            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
             return False
         finally:
             self.ui.activity(None)
@@ -678,6 +727,7 @@ class EngagementFlow:
 
         plan_row = await self._persist_plan(reviewed, kind="testing")
         await self._record_plan_decision(kind="testing", decision="approved", plan_id=plan_row.id)
+        self.ui.set_split_mode(True)
         await self._run_testing_matrix(reviewed, await self._research_observations())
         return True
 
@@ -685,27 +735,31 @@ class EngagementFlow:
 
     async def _review_plan(self, plan: Plan, model_cls: type[Plan]) -> Plan | None:
         """Show a plan and return the approved/edited plan, or None if rejected."""
-        while True:
-            self.ui.write_markdown(_plan_document(plan))
-            choice = await self._choose(
-                "Review plan",
-                [("approve", "Approve"), ("edit", "Edit"), ("reject", "Reject"), ("quit", "Quit")],
-                default="approve",
-            )
-            if choice == "approve":
-                return plan
-            if choice == "edit":
-                edited = await self.ui.edit_text(plan_to_yaml(plan), ".yaml")
-                try:
-                    plan = plan_from_yaml(edited, model_cls)
-                except (ValidationError, ValueError, yaml.YAMLError) as exc:
-                    logger.info("Plan edit validation failed: %s", exc)
-                    self.ui.write(Text("That plan is not valid; showing the previous version.", style=palette.ERROR))
-                continue
-            if choice == "reject":
-                self.ui.write(Text("Plan rejected.", style=palette.WARNING))
-                return None
-            raise QuitRun
+        self.ui.set_composer_enabled(False)
+        try:
+            while True:
+                self.ui.write_markdown(_plan_document(plan), target="discuss")
+                choice = await self._choose(
+                    "Review plan",
+                    [("approve", "Approve"), ("edit", "Edit"), ("reject", "Reject"), ("quit", "Quit")],
+                    default="approve",
+                )
+                if choice == "approve":
+                    return plan
+                if choice == "edit":
+                    edited = await self.ui.edit_text(plan_to_yaml(plan), ".yaml")
+                    try:
+                        plan = plan_from_yaml(edited, model_cls)
+                    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+                        logger.info("Plan edit validation failed: %s", exc)
+                        self.ui.write(Text("That plan is not valid; showing the previous version.", style=palette.ERROR), target="discuss")
+                    continue
+                if choice == "reject":
+                    self.ui.write(Text("Plan rejected.", style=palette.WARNING), target="discuss")
+                    return None
+                raise QuitRun
+        finally:
+            self.ui.set_composer_enabled(True)
 
     # -- commands ------------------------------------------------------------
 
@@ -750,12 +804,159 @@ class EngagementFlow:
         self._session_row_created = True
 
     async def command_loop(self) -> None:
-        """Read input until the operator exits, handling commands inline."""
+        """Read input until the operator exits, handling commands and natural requests."""
         while True:
-            text = await self._read_input("", placeholder="Type a message, or /help for commands")
-            if not text.strip():
+            try:
+                text = await self._read_input("", placeholder="Type a message or command (e.g. /research, /test, /rerun)")
+            except QuitRun:
+                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
                 continue
-            self.ui.write(Text("I run approved plans only. Type /help for commands.", style=palette.DIM))
+            cleaned = text.strip()
+            if not cleaned:
+                continue
+
+            # If an API key is configured and an engagement scope is active, route through the Discuss Agent
+            if self.config.opencode_api_key and self.scope_document is not None:
+                try:
+                    await self._discuss_turn(cleaned)
+                except QuitRun:
+                    self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                except (QuitApp, ResumeRequest):
+                    raise
+                except Exception:
+                    logger.exception("Discuss turn failed")
+                    self.ui.write(Text("The security specialist encountered an issue. You can try again or use slash commands.", style=palette.ERROR), target="discuss")
+                continue
+
+            # Fallback deterministic handlers (used when offline or no API key is configured)
+            cleaned_lower = cleaned.lower()
+            try:
+                # 1. Rerun from the back / start
+                if any(phrase in cleaned_lower for phrase in ("from the back", "from the beginning", "from the start", "start over", "rerun all", "run both")) or (
+                    cleaned_lower in {"rerun", "restart", "run again"}
+                ):
+                    self.ui.write(Text("Restarting run from the beginning…", style=palette.ACCENT), target="discuss")
+                    await self.handle_command("/rerun")
+                    continue
+
+                # 2. Research / recon
+                if any(phrase in cleaned_lower for phrase in ("research", "recon", "scan", "reconnaissance")):
+                    self.ui.write(Text("Starting research phase…", style=palette.ACCENT), target="discuss")
+                    await self.handle_command("/research")
+                    continue
+
+                # 3. Testing / matrix
+                if any(phrase in cleaned_lower for phrase in ("test", "testing", "matrix", "wstg")):
+                    self.ui.write(Text("Starting testing phase…", style=palette.ACCENT), target="discuss")
+                    await self.handle_command("/test")
+                    continue
+
+                # 4. Status / progress
+                if cleaned_lower in {"status", "progress", "coverage"}:
+                    await self.render_status()
+                    continue
+
+                # 5. Scope / targets
+                if cleaned_lower in {"scope", "target", "targets"}:
+                    if self.scope_document is None:
+                        self.ui.write(Text("No engagement is loaded.", style="dim"), target="discuss")
+                    else:
+                        self.ui.write(_scope_panel(self.scope_document), target="discuss")
+                    continue
+
+                # 6. Help
+                if cleaned_lower in {"help", "commands", "options", "?"}:
+                    self.ui.write(_help_table(), target="discuss")
+                    continue
+
+                # Helpful guidance instead of a dead-end message
+                self.ui.write(
+                    Text.assemble(
+                        ("✦ ", palette.ACCENT),
+                        ("I'm ready to continue. Here are some actions you can take:\n", "bold"),
+                        ("  • ", palette.MUTED), ("/research", f"bold {palette.ACCENT}"), (" or ", palette.MUTED), ("\"run research\"", "bold"), (" — Plan and execute target reconnaissance\n", palette.DIM),
+                        ("  • ", palette.MUTED), ("/test", f"bold {palette.ACCENT}"), (" or ", palette.MUTED), ("\"run testing\"", "bold"), (" — Execute the framework testing matrix\n", palette.DIM),
+                        ("  • ", palette.MUTED), ("/rerun", f"bold {palette.ACCENT}"), (" or ", palette.MUTED), ("\"rerun from the start\"", "bold"), (" — Run research and testing again\n", palette.DIM),
+                        ("  • ", palette.MUTED), ("/help", f"bold {palette.ACCENT}"), (" — View all available commands", palette.DIM),
+                    ),
+                    target="discuss",
+                )
+            except QuitRun:
+                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+            except (QuitApp, ResumeRequest):
+                raise
+            except Exception:
+                logger.exception("Error processing message in command loop")
+                self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+
+    async def _discuss_turn(self, user_message: str) -> None:
+        """Handle one conversational turn with the Lead Security Specialist."""
+        assert self.scope_document is not None
+        if self._cached_discuss_agent is None:
+            self._cached_discuss_agent = build_discuss_agent(self.config.default_model, self.config.opencode_api_key)
+
+        observations = await self._research_observations()
+        findings = await self.repositories.findings.list_for_session(self.session_id)
+        context = render_discuss_context(
+            entries=self.scope_document.allowed_entries(),
+            default_criticality=self.scope_document.default_criticality,
+            phase=self.phase,
+            observations=observations,
+            findings_count=len(findings),
+        )
+        prompt = f"{context}\n\nOperator message:\n{user_message}"
+
+        self.ui.activity("thinking…")
+        try:
+            with llm_call_context(agent="discuss", purpose="strategic guidance"):
+                result = await run_agent_streamed(
+                    self._cached_discuss_agent,
+                    prompt,
+                    deps=None,
+                    settings=self._settings(),
+                    message_history=self._discuss_history,
+                    thinking=self.ui,
+                )
+        finally:
+            self.ui.activity(None)
+
+        self._discuss_history = result.all_messages()
+        self.usage.record(result.usage)
+        self._refresh_status()
+
+        turn: DiscussTurnOutput = result.output
+        if turn.say:
+            self.ui.write_markdown(turn.say, target="discuss")
+
+        if turn.action_trigger == "research":
+            self.ui.write(Text("Initiating research phase…", style=palette.ACCENT), target="discuss")
+            self._set_phase("research")
+            self._refresh_status()
+            await self.run_research(guidance=turn.guidance)
+            self._set_phase("done")
+            self._refresh_status()
+        elif turn.action_trigger == "test":
+            self.ui.write(Text("Initiating testing matrix…", style=palette.ACCENT), target="discuss")
+            self._set_phase("testing")
+            self._refresh_status()
+            await self.run_testing(guidance=turn.guidance)
+            self._set_phase("done")
+            self._refresh_status()
+        elif turn.action_trigger == "rerun":
+            self.ui.write(Text("Restarting engagement from the beginning…", style=palette.ACCENT), target="discuss")
+            self.research_observations = []
+            self._set_phase("research")
+            self._refresh_status()
+            if await self.run_research(guidance=turn.guidance):
+                self._set_phase("testing")
+                self._refresh_status()
+                await self.run_testing(guidance=turn.guidance)
+            self._set_phase("done")
+            self._refresh_status()
+        elif turn.action_trigger == "status":
+            await self.render_status()
+        elif turn.action_trigger == "scope":
+            self.ui.write(_scope_panel(self.scope_document), target="discuss")
 
     async def handle_command(self, text: str) -> bool:
         """Run a slash command; return False to exit."""
@@ -767,6 +968,49 @@ class EngagementFlow:
             return False
         if command == "/help":
             self.ui.write(_help_table())
+            return True
+        if command == "/research":
+            if self.scope_document is None:
+                self.ui.write(Text("No target loaded. Please set up a target first.", style=palette.WARNING))
+                return True
+            if not self._agent_ready():
+                return True
+            if self.dispatcher is None:
+                self.dispatcher = self._build_dispatcher()
+            self._set_phase("research")
+            self._refresh_status()
+            await self.run_research()
+            self._set_phase("done")
+            self._refresh_status()
+            return True
+        if command == "/test":
+            if self.scope_document is None:
+                self.ui.write(Text("No target loaded. Please set up a target first.", style=palette.WARNING))
+                return True
+            if not self._agent_ready():
+                return True
+            if self.dispatcher is None:
+                self.dispatcher = self._build_dispatcher()
+            self._set_phase("testing")
+            self._refresh_status()
+            await self.run_testing()
+            self._set_phase("done")
+            self._refresh_status()
+            return True
+        if command == "/rerun":
+            if self.scope_document is None:
+                self.ui.write(Text("No target loaded. Please set up a target first.", style=palette.WARNING))
+                return True
+            if not self._agent_ready():
+                return True
+            if self.dispatcher is None:
+                self.dispatcher = self._build_dispatcher()
+            self._set_phase("research")
+            self._refresh_status()
+            if await self.run_research():
+                await self.run_testing()
+            self._set_phase("done")
+            self._refresh_status()
             return True
         if command == "/usage":
             self.ui.write(_usage_table(self.usage))
@@ -947,6 +1191,7 @@ class EngagementFlow:
             self.ui.write(Text(str(exc), style=palette.WARNING))
             return False
         self.config.default_model = canonical
+        self._cached_discuss_agent = None
         self._refresh_status()
         self._save_config()
         self.ui.write(Text(f"Model: {canonical}", style=palette.SUCCESS))
@@ -1001,7 +1246,7 @@ class EngagementFlow:
         self._refresh_status(len(findings))
 
     async def _render_matrix(self) -> None:
-        """Render the framework test matrix: per-tier pass/fail/N-A status."""
+        """Render the framework test matrix: per-section pass/fail/N-A status."""
         testing = await self.repositories.plans.latest(self.session_id, "testing")
         if testing is not None:
             plan = TestingPlan.model_validate(testing.body_json)
@@ -1016,19 +1261,32 @@ class EngagementFlow:
             for row in await self.repositories.test_outcomes.list_for_session(self.session_id)
         }
         statuses = ("pass", "fail", "na", "skipped", "blocked", "error", "pending")
+        sections: list[str] = []
+        section_labels: dict[str, str] = {}
         counts: dict[str, dict[str, int]] = {}
         for test in catalog:
-            bucket = counts.setdefault(test.tier, {name: 0 for name in statuses})
+            sec_key = test.category_code or test.category
+            if sec_key not in sections:
+                sections.append(sec_key)
+                code_short = sec_key.replace("WSTG-", "")
+                cat_name = test.category.replace(" Testing", "").replace("Testing for ", "").replace(" Management Management", " Management")
+                section_labels[sec_key] = f"{code_short} · {cat_name}"
+            bucket = counts.setdefault(sec_key, {name: 0 for name in statuses})
             bucket[outcomes.get(test.test_ref, "pending")] += 1
 
-        table = Table(title=f"Framework matrix — {framework} v{version}", expand=True)
-        table.add_column("Tier")
+        table = Table(
+            title=f"Framework matrix — {framework} v{version}",
+            box=box.ROUNDED,
+            expand=True,
+            border_style=palette.BORDER_SUBTLE,
+            header_style=f"bold {palette.ACCENT}",
+        )
+        table.add_column("Section", style="bold")
         for name in statuses:
             table.add_column(name.capitalize(), justify="right")
-        for tier in ("critical", "high", "medium", "low"):
-            if tier in counts:
-                table.add_row(tier, *(str(counts[tier][name]) for name in statuses))
-        table.add_row("all", *(str(sum(counts[t][name] for t in counts)) for name in statuses))
+        for sec in sections:
+            table.add_row(section_labels[sec], *(str(counts[sec][name]) for name in statuses))
+        table.add_row("Total", *(str(sum(counts[s][name] for s in sections)) for name in statuses), style="bold")
         self.ui.write(table)
 
     # -- helpers -------------------------------------------------------------
@@ -1225,7 +1483,7 @@ def _resume_panel(session, engagement, research_row, research_steps, testing_pro
     )
     body.append(_plan_progress("research", research_row, research_steps))
     body.append(testing_progress)
-    return Panel(body, title="Resumed session", border_style=palette.ACCENT)
+    return Panel(body, title="● Resumed Session", box=box.ROUNDED, border_style=palette.BORDER_SUBTLE)
 
 
 def _scope_panel(document: ScopeDocument) -> Panel:
@@ -1239,12 +1497,12 @@ def _scope_panel(document: ScopeDocument) -> Panel:
         body.append("\n")
     for target in document.excluded:
         body.append(f"  - {target.kind}: {target.value}  excluded\n", style=palette.WARNING)
-    return Panel(body, title="Authorized scope", border_style=palette.ACCENT)
+    return Panel(body, title="● Target Scope", box=box.ROUNDED, border_style=palette.BORDER_SUBTLE)
 
 
 def _usage_table(usage: UsageTracker) -> Table:
-    table = Table(title="Usage (this run)", expand=True)
-    table.add_column("Metric")
+    table = Table(title="Usage (this run)", box=box.ROUNDED, expand=True, border_style=palette.BORDER_SUBTLE)
+    table.add_column("Metric", style="bold")
     table.add_column("Value", justify="right")
     table.add_row("Requests", str(usage.requests))
     table.add_row("Input tokens", str(usage.input_tokens))
@@ -1256,9 +1514,12 @@ def _usage_table(usage: UsageTracker) -> Table:
 
 
 def _help_table() -> Table:
-    table = Table(title="Commands", expand=True)
-    table.add_column("Command")
+    table = Table(title="Commands", box=box.ROUNDED, expand=True, border_style=palette.BORDER_SUBTLE)
+    table.add_column("Command", style=f"bold {palette.ACCENT}")
     table.add_column("Purpose")
+    table.add_row("/research", "Plan and execute target reconnaissance")
+    table.add_row("/test", "Plan and run the framework testing matrix")
+    table.add_row("/rerun", "Rerun research and testing from the beginning")
     table.add_row("/status", "Coverage, scope, action/denial counts, phase")
     table.add_row("/scope", "Show authorized targets")
     table.add_row("/permissions [ask|auto|configured]", "Show or set the permission preset")

@@ -61,7 +61,7 @@ async def execute_plan(
     """Dispatch each approved plan step in order and record its outcome."""
     summary = ExecutionSummary()
     for position, step in enumerate(sorted(steps, key=lambda item: item.ordinal)):
-        ui.write(Text.assemble((f"{phase} {step.ordinal}  ", "bold"), (step.title, palette.ACCENT)))
+        ui.write(Text.assemble((f"{phase} {step.ordinal}  ", "bold"), (step.title, palette.ACCENT)), target="agent")
         try:
             action = action_from_json(step.action_json)
         except Exception:
@@ -73,7 +73,7 @@ async def execute_plan(
         await repositories.plans.set_step_status(step.id, _step_status(observation.status), saved)
         summary.observations.append(f"[{step.title}]\n{observation.summary}")
         summary.action_count += 1
-        ui.write(_observation_text(observation))
+        ui.write(_observation_text(observation), target="agent")
         if stop_on_failure and position == 0 and observation.status in FAILURE_STATUSES:
             summary.stopped_early = True
             return summary
@@ -124,7 +124,7 @@ async def run_test_matrix(
         tests = [test for test in catalog if test.tier == tier]
         if not tests:
             continue
-        ui.write(Text.assemble((f"tier {tier}  ", "bold"), (f"{len(tests)} framework tests", palette.ACCENT)))
+        ui.write(Text.assemble((f"tier {tier}  ", "bold"), (f"{len(tests)} framework tests", palette.ACCENT)), target="agent")
         for test in tests:
             existing = await repositories.test_outcomes.get(dispatcher.session_id, test.test_ref)
             if existing is not None and existing.status != "pending":
@@ -167,7 +167,7 @@ async def _run_single_test(
     max_turns: int,
 ) -> str:
     """Run one framework test to a recorded conclusion and return its status."""
-    ui.write(Text.assemble((f"  {test.test_ref}  ", "bold"), (test.title, palette.ACCENT)))
+    ui.write(Text.assemble((f"  {test.test_ref}  ", "bold"), (test.title, palette.ACCENT)), target="agent")
     history: list[ModelMessage] = []
     next_input = _test_prompt(test, observations, scope_text)
     for _ in range(max_turns):
@@ -178,31 +178,31 @@ async def _run_single_test(
         except Exception:
             logger.exception("Executor turn failed for %s", test.test_ref)
             await _conclude(repositories, dispatcher.session_id, test.test_ref, "error", "the executor could not continue")
-            ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR))
+            ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR), target="agent")
             return "error"
         history = result.all_messages()
         await record_usage(repositories, dispatcher.session_id, result.usage)
         decision: AgentDecision = result.output
         if decision.say:
-            ui.write_markdown(decision.say)
+            ui.write_markdown(decision.say, target="discuss")
         action = decision.action
         if isinstance(action, (RecordTestAction, FindingAction)):
             action.test_ref = test.test_ref
             observation = await dispatcher.dispatch(action, phase="testing", target=None)
-            ui.write(_observation_text(observation))
+            ui.write(_observation_text(observation), target="agent")
             if observation.status == "recorded":
                 return "fail" if isinstance(action, FindingAction) else action.status
             next_input = f"The conclusion was rejected: {observation.summary}. Provide a corrected conclusion."
             continue
         if isinstance(action, FinishAction):
-            ui.write_markdown(action.summary)
+            ui.write_markdown(action.summary, target="discuss")
             await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", f"run stopped: {action.summary}")
             return "finish"
         observation = await dispatcher.dispatch(action, phase="testing", target=None)
-        ui.write(_observation_text(observation))
+        ui.write(_observation_text(observation), target="agent")
         next_input = observation.to_prompt()
     await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", "turn budget exhausted without a conclusion")
-    ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING))
+    ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING), target="agent")
     return "skipped"
 
 
@@ -240,27 +240,38 @@ def _step_status(status: str) -> str:
 
 
 def _observation_text(observation: Observation) -> Text:
-    """Render an observation in full: command, status, and captured output.
+    """Render an observation with a structured execution card format.
 
-    The operator must see what the action actually returned, not just the
-    command that was run; the body (already bounded by the dispatcher) is shown
-    verbatim.
+    The operator sees what the action actually returned, clearly structured
+    with status indicators, bold command headers, and clean output formatting.
     """
     if observation.status in _OK_STATUSES:
-        status_style = palette.SUCCESS
+        dot_style = palette.SUCCESS
     elif observation.status in FAILURE_STATUSES:
-        status_style = palette.ERROR
+        dot_style = palette.ERROR
     else:
-        status_style = palette.DIM
+        dot_style = palette.DIM
     lines = observation.summary.splitlines() or [""]
     text = Text()
-    for index, line in enumerate(lines):
-        if index:
+    if lines[0].startswith("command: "):
+        cmd = lines[0][len("command: "):]
+        status_line = lines[1] if len(lines) > 1 else observation.status
+        text.append("● ", style=dot_style)
+        text.append(f"{cmd} ", style=f"bold {palette.FOREGROUND}")
+        text.append(f"[{status_line}]", style=dot_style)
+        output_start = 3 if len(lines) > 2 and lines[2].startswith("output:") else 2
+        body_lines = lines[output_start:]
+        if body_lines:
             text.append("\n")
-        if index == 0:
-            text.append(line, style=palette.ACCENT)
-        elif index == 1:
-            text.append(line, style=status_style)
-        else:
-            text.append(line)
+            for bline in body_lines:
+                text.append(f"  {bline}\n", style=palette.MUTED)
+    else:
+        text.append("● ", style=dot_style)
+        for index, line in enumerate(lines):
+            if index:
+                text.append("\n  ")
+            if index == 0:
+                text.append(line, style=f"bold {palette.FOREGROUND}")
+            else:
+                text.append(line, style=palette.MUTED)
     return text

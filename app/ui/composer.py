@@ -41,15 +41,61 @@ class Composer(TextArea):
     class Complete(Message):
         """Emitted on Tab to accept the current completion."""
 
+    class SuggestionNavigate(Message):
+        """Emitted when navigating suggestions with up/down."""
+
+        def __init__(self, direction: str) -> None:
+            self.direction = direction
+            super().__init__()
+
+    class SuggestionDismiss(Message):
+        """Emitted on Esc when suggestions are visible."""
+
+    class ChoiceNavigate(Message):
+        """Emitted when navigating inline choices with up/down."""
+
+        def __init__(self, direction: str) -> None:
+            self.direction = direction
+            super().__init__()
+
     def __init__(self, *, history_path: Path | None = None, **kwargs) -> None:
         super().__init__(soft_wrap=True, show_line_numbers=False, **kwargs)
         self._history_path = history_path
         self._history = self._load_history()
         self._history_index: int | None = None
         self._draft = ""
+        self.has_active_suggestions = False
+        self.has_active_choice = False
 
     async def _on_key(self, event: events.Key) -> None:
-        """Enter submits; Up/Down recall; newline keys insert; Tab completes."""
+        """Enter submits; Up/Down recall, navigate choices, or navigate suggestions; Tab completes."""
+        if self.has_active_suggestions:
+            if event.key == "up":
+                event.stop()
+                self.post_message(self.SuggestionNavigate("up"))
+                return
+            if event.key == "down":
+                event.stop()
+                self.post_message(self.SuggestionNavigate("down"))
+                return
+            if event.key == "escape":
+                event.stop()
+                self.has_active_suggestions = False
+                self.post_message(self.SuggestionDismiss())
+                return
+            if event.key == "tab":
+                event.stop()
+                self.post_message(self.Complete())
+                return
+        if self.has_active_choice:
+            if event.key == "up":
+                event.stop()
+                self.post_message(self.ChoiceNavigate("up"))
+                return
+            if event.key == "down":
+                event.stop()
+                self.post_message(self.ChoiceNavigate("down"))
+                return
         single_line = "\n" not in self.text
         if event.key == "up" and single_line:
             event.stop()

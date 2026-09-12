@@ -90,6 +90,7 @@ RESEARCH_PLAN_SYSTEM = _compose("research_planner", "research-planning")
 TEST_PLAN_SYSTEM = _compose("test_planner", "test-planning")
 EXECUTOR_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('executor')}"
 ONBOARDING_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('onboarding')}"
+DISCUSS_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('discuss')}"
 
 
 def render_scope(entries: Sequence[ScopeEntry], default_criticality: str) -> str:
