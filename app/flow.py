@@ -7,19 +7,21 @@ flow drives the Textual UI (and could drive a future web front end).
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from rich import box
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from app.agent.deps import AgentDeps, record_usage
+from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.discuss import build_discuss_agent, render_discuss_context
 from app.agent.executor import MatrixSummary, build_executor_agent, execute_plan, run_test_matrix
 from app.agent.onboarding import build_onboarding_agent, draft_to_document
@@ -56,7 +58,7 @@ from app.security.scope import HardDenyPattern, ScopeGate
 from app.startup import Runtime
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
-from app.storage.models import Plan as PlanRow
+from app.storage.models import FrameworkTest, Plan as PlanRow
 from app.storage.repositories import Repositories
 from app.telemetry.context import audit_session, llm_call_context
 from app.tools.dispatch import OBSERVATION_PROMPT_LIMIT, ActionDispatcher, truncate
@@ -69,6 +71,8 @@ logger = logging.getLogger(__name__)
 COMMANDS = (
     "/research",
     "/test",
+    "/pause",
+    "/stop",
     "/rerun",
     "/model",
     "/thinking",
@@ -85,7 +89,9 @@ COMMANDS = (
 )
 COMMAND_SUMMARY = {
     "/research": "plan and execute target research/recon",
-    "/test": "plan and run the framework test matrix",
+    "/test": "plan and run the framework test matrix (e.g. /test, /test 1, /test WSTG-INPV-01)",
+    "/pause": "pause running execution",
+    "/stop": "stop and cancel active execution",
     "/rerun": "rerun research and testing from the beginning",
     "/status": "coverage, scope, counts, phase",
     "/scope": "show authorized targets",
@@ -96,7 +102,7 @@ COMMAND_SUMMARY = {
     "/usage": "tokens and cache-hit ratio",
     "/calls": "recent LLM calls from the audit log",
     "/sessions": "list past sessions",
-    "/resume": "resume a session (id or list number)",
+    "/resume": "resume paused tests or switch session",
     "/help": "show this help",
     "/exit": "exit dylen-pt",
 }
@@ -128,6 +134,50 @@ def _as_command(text: str) -> str | None:
     if name and all(char.isalnum() or char == "-" for char in name):
         return stripped
     return None
+
+
+def parse_execution_slice(raw: str, catalog: Sequence[FrameworkTest]) -> tuple[int | None, list[str] | None]:
+    """Parse operator input for test matrix execution slicing.
+
+    Supports:
+    - Pure counts or natural phrases: "5", "first 5 tests", "5 tests", "run 3", "slice 10", "top 5"
+    - "all" or "full": runs entire matrix
+    - Specific test IDs or category codes: "WSTG-INPV-01", "inpv-01", "INPV", "WSTG-ATHN-01, WSTG-ATHN-02"
+    """
+    text = raw.strip()
+    if not text:
+        return None, None
+    text_lower = text.lower()
+    if text_lower in ("all", "full", "everything"):
+        return None, None
+
+    cat_codes = {t.category_code.upper() for t in catalog}
+    all_refs = {t.test_ref.upper() for t in catalog}
+
+    tokens = [tok.strip(",;").upper() for tok in text.split() if tok.strip(",;")]
+    matched_refs: list[str] = []
+    for tok in tokens:
+        if tok in all_refs:
+            matched_refs.append(tok)
+        elif any(ref.endswith(f"-{tok}") for ref in all_refs):
+            for ref in all_refs:
+                if ref.endswith(f"-{tok}") and ref not in matched_refs:
+                    matched_refs.append(ref)
+        elif tok in cat_codes:
+            for t in catalog:
+                if t.category_code.upper() == tok and t.test_ref.upper() not in matched_refs:
+                    matched_refs.append(t.test_ref.upper())
+
+    if matched_refs:
+        return None, matched_refs
+
+    match = re.search(r"\b(\d+)\b", text)
+    if match:
+        count = int(match.group(1))
+        if count > 0:
+            return count, None
+
+    return None, None
 
 
 @dataclass
@@ -215,6 +265,7 @@ class EngagementFlow:
         self._session_row_created = False
         self._discuss_history: list = []
         self._cached_discuss_agent: object = None
+        self._paused_test_queue: list[FrameworkTest] | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -224,26 +275,41 @@ class EngagementFlow:
         A session that already exists is resumed; a fresh id goes through
         onboarding. Both paths end at the command loop.
         """
-        try:
-            with audit_session(self.repositories.llm_calls, self.session_id):
-                if await self.repositories.sessions.get(self.session_id) is not None:
-                    await self._resume()
-                else:
-                    await self._run_session()
-        except QuitApp:
-            self.ui.write(Text("Goodbye.", style=palette.DIM))
-        except EngagementError as exc:
-            self.ui.write(Text(str(exc), style=palette.ERROR))
-            await self._to_command_loop()
+        while True:
+            try:
+                with audit_session(self.repositories.llm_calls, self.session_id):
+                    if await self.repositories.sessions.get(self.session_id) is not None:
+                        await self._resume()
+                    else:
+                        await self._run_session()
+                break
+            except ResumeRequest as req:
+                self.session_id = req.session_id
+                self._cached_discuss_agent = None
+                self._discuss_history = []
+                self._paused_test_queue = None
+                self._session_row_created = False
+                self.research_observations = []
+                self.phase = "resumed"
+                self.ui.set_status(session_id=self.session_id)
+                continue
+            except QuitApp:
+                self.ui.write(Text("Goodbye.", style=palette.DIM))
+                break
+            except EngagementError as exc:
+                self.ui.write(Text(str(exc), style=palette.ERROR))
+                await self._to_command_loop()
+                break
 
     async def _run_session(self) -> None:
-        """Onboard, run research and testing, then the command loop.
+        """Onboard, run research, present debrief gate, then test or command loop.
 
         Nothing here is allowed to crash the app: unexpected failures are logged
         and reported, and the session always ends at the command loop so the
-        operator can inspect state or exit.
+        user can inspect state or exit.
         """
         self.ui.set_split_mode(False)
+        self.ui.set_execution_state("idle")
         self._set_phase("onboarding")
         self._refresh_status()
         try:
@@ -252,8 +318,9 @@ class EngagementFlow:
             self._set_phase("research")
             self._refresh_status()
             if self._agent_ready():
-                if await self.run_research():
-                    await self.run_testing()
+                research_ok = await self.run_research()
+                if research_ok:
+                    await self._post_research_debrief_and_prompt()
         except (QuitApp, ResumeRequest):
             raise
         except QuitRun:
@@ -281,12 +348,10 @@ class EngagementFlow:
 
     async def _to_command_loop(self) -> None:
         """Finish the current phase and hand control to the command loop."""
-        self._set_phase("done")
+        if not self._paused_test_queue:
+            self._set_phase("done")
         self._refresh_status()
-        try:
-            await self.render_status()
-        except Exception:
-            logger.exception("Status render failed")
+        self.ui.set_execution_state("paused" if self._paused_test_queue else "idle")
         await self.command_loop()
 
     # -- resume --------------------------------------------------------------
@@ -307,32 +372,268 @@ class EngagementFlow:
         research = await self.repositories.plans.latest(self.session_id, "research")
         testing = await self.repositories.plans.latest(self.session_id, "testing")
         research_steps = await self.repositories.plans.steps(research.id) if research else []
+        actions = await self.repositories.actions.list_for_session(self.session_id)
+        outcomes_list = await self.repositories.test_outcomes.list_for_session(self.session_id)
+        findings = await self.repositories.findings.list_for_session(self.session_id)
+        llm_calls = await self.repositories.llm_calls.list_for_session(self.session_id, limit=500, ascending=True)
 
+        self.ui.clear("all")
         self._set_phase("resumed")
-        self._refresh_status()
-        testing_progress = await self._testing_progress(testing)
-        self.ui.write(_resume_panel(session, self.engagement, research, research_steps, testing_progress))
-        try:
-            await self.render_status()
-        except Exception:
-            logger.exception("Status render failed")
+        self.ui.set_status(session_id=self.session_id, phase="resumed", model=self.config.default_model)
+        self._refresh_status(findings=len(findings))
 
-        pending_research = [step for step in research_steps if step.status == "pending"]
-        if pending_research:
-            if await self._confirm_continue("Continue the research phase?"):
-                await self._continue_research(research, pending_research)
-                if await self._confirm_continue("Research is complete. Generate and run the testing plan?"):
-                    await self.run_testing()
-        elif testing:
+        # 1. Replay Agent activity history into Left Panel & enable dual-panel split mode
+        self.ui.set_split_mode(True)
+        if actions:
+            for action in actions:
+                req = action.request_json if isinstance(action.request_json, dict) else {}
+                cmd = req.get("command") or req.get("url") or getattr(action, "kind", "action")
+                dur = f" · {action.duration_ms/1000:.1f}s" if isinstance(action.duration_ms, (int, float)) else ""
+                status_str = str(action.status or "unknown")
+                if action.kind == "shell":
+                    status_style = (
+                        palette.SUCCESS if status_str in ("ok", "done", "recorded", "pass")
+                        else (palette.ERROR if status_str in ("error", "denied", "permission_denied", "scope_denied") else palette.MUTED)
+                    )
+                    body = Text()
+                    body.append(f"$ {cmd} ", style=palette.FOREGROUND)
+                    body.append(f"[{status_str} exit {action.exit_code or 0}{dur}]", style=status_style)
+                    if getattr(action, "error_message", None):
+                        body.append(f"\n  {action.error_message}", style=palette.ERROR)
+                    self.ui.write(Panel(body, box=box.SIMPLE, border_style=palette.BORDER_SUBTLE), target="agent")
+                elif action.kind == "record_finding":
+                    title = req.get("title", "Finding")
+                    sev = str(req.get("severity", "")).upper()
+                    body = Text()
+                    body.append("[FINDING] ", style=palette.ERROR)
+                    body.append(f"{title} ({sev})\n", style=palette.FOREGROUND)
+                    body.append("status: recorded", style=palette.SUCCESS)
+                    self.ui.write(Panel(body, box=box.SIMPLE, border_style=palette.BORDER_SUBTLE), target="agent")
+                elif action.kind == "record_test":
+                    test_ref = req.get("test_ref", "TEST")
+                    st = req.get("status", "done")
+                    notes = req.get("notes", "")
+                    body = Text()
+                    body.append(f"[TEST] {test_ref}: ", style=palette.ACCENT)
+                    body.append(f"{st}\n", style=palette.SUCCESS if st in ("pass", "na") else palette.WARNING)
+                    if notes:
+                        body.append(f"notes: {notes}", style=palette.MUTED)
+                    self.ui.write(Panel(body, box=box.SIMPLE, border_style=palette.BORDER_SUBTLE), target="agent")
+                else:
+                    body = Text()
+                    body.append(f"[{action.kind.upper()}] ", style=palette.ACCENT)
+                    body.append(f"{cmd}\n", style=palette.FOREGROUND)
+                    body.append(f"status: {status_str}", style=palette.MUTED)
+                    self.ui.write(Panel(body, box=box.SIMPLE, border_style=palette.BORDER_SUBTLE), target="agent")
+
+        # 2. Restore the Plan Progress Tracker widget at top of Discuss panel
+        if testing and testing.status == "approved":
+            try:
+                plan = TestingPlan.model_validate(testing.body_json)
+                all_catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
+                in_scope_catalog = [t for t in all_catalog if t.tier in plan.tiers_in_scope]
+                outcomes = {row.test_ref: row.status for row in outcomes_list}
+                steps_data = [
+                    {
+                        "ordinal": idx + 1,
+                        "ref": test.test_ref,
+                        "title": f"[{test.test_ref}] {test.title}",
+                        "execution": "completed" if outcomes.get(test.test_ref) in ("pass", "na", "fail") else "pending",
+                        "outcome": outcomes.get(test.test_ref),
+                        "status": "done" if outcomes.get(test.test_ref) in ("pass", "na") else outcomes.get(test.test_ref, "pending"),
+                        "duration_ms": 0,
+                    }
+                    for idx, test in enumerate(in_scope_catalog)
+                ]
+                self.ui.update_plan_progress(phase="testing", total_steps=len(in_scope_catalog), steps_data=steps_data)
+            except Exception:
+                logger.exception("Failed to restore testing plan progress tracker")
+        elif research and research_steps:
+            steps_data = [
+                {
+                    "ordinal": step.ordinal,
+                    "ref": f"STEP-{step.ordinal}",
+                    "title": step.title,
+                    "execution": "completed" if step.status == "done" else step.status,
+                    "outcome": step.status,
+                    "status": step.status,
+                    "duration_ms": 0,
+                }
+                for step in research_steps
+            ]
+            self.ui.update_plan_progress(phase="research", total_steps=len(research_steps), steps_data=steps_data)
+
+        # 3. Replay Full Conversational & Activity History in Right Panel (Discuss)
+        # 3a. Target Scope & Authorization
+        if self.scope_document is not None:
+            self.ui.write(_scope_panel(self.scope_document), target="discuss")
+
+        # 3b. Reconnaissance History
+        if research:
+            if research.status == "approved":
+                self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance Plan Approved", palette.FOREGROUND)), target="discuss")
+                for step in research_steps:
+                    st_sym = "✓" if step.status == "done" else ("✗" if step.status == "error" else "•")
+                    step_md = f"**Step {step.ordinal}** [{st_sym}]: {step.title}"
+                    if step.purpose:
+                        step_md += f"\n> *Purpose*: {step.purpose}"
+                    self.ui.write_markdown(step_md, target="discuss")
+                if any(step.status == "done" for step in research_steps):
+                    self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance complete.", palette.FOREGROUND)), target="discuss")
+            elif research.status == "draft":
+                self.ui.write(
+                    Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance Plan Generated (Pending Review)", palette.FOREGROUND)),
+                    target="discuss",
+                )
+
+        # 3c. Testing Execution History & Findings
+        matched_finding_ids: set[int] = set()
+        if testing and testing.status == "approved":
+            try:
+                plan = TestingPlan.model_validate(testing.body_json)
+                all_catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
+                tests_by_ref = {t.test_ref: t for t in all_catalog}
+                resolved_outcomes = [r for r in outcomes_list if r.status != "pending"]
+                if resolved_outcomes:
+                    self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Testing Plan Approved — Framework Matrix", palette.FOREGROUND)), target="discuss")
+                    for outcome in resolved_outcomes:
+                        test_def = tests_by_ref.get(outcome.test_ref)
+                        t_title = test_def.title if test_def else outcome.test_ref
+                        t_obj = test_def.objective if test_def else ""
+                        self.ui.write_markdown(f"**Testing {outcome.test_ref}**: {t_title}\n\n{t_obj}", target="discuss")
+
+                        matching_findings = [
+                            f for f in findings
+                            if f.id not in matched_finding_ids and (
+                                (outcome.notes and f.title in outcome.notes)
+                                or (outcome.notes and f.target in outcome.notes)
+                            )
+                        ]
+                        for f in matching_findings:
+                            matched_finding_ids.add(f.id)
+                            sev_str = str(f.severity or "info").upper()
+                            f_md = (
+                                f"**Finding identified for {outcome.test_ref}**: {f.title} ({sev_str})\n\n"
+                                f"{f.description}\n\n"
+                                f"**Impact**: {f.impact}"
+                            )
+                            if f.remediation:
+                                f_md += f"\n\n**Remediation**: {f.remediation}"
+                            self.ui.write_markdown(f_md, target="discuss")
+
+                        self.ui.write_markdown(f"**{outcome.test_ref} Concluded**: `{outcome.status}` — {outcome.notes or ''}", target="discuss")
+            except Exception:
+                logger.exception("Failed to replay testing history")
+        elif testing and testing.status == "draft":
+            self.ui.write(
+                Text.assemble(("✦ ", palette.ACCENT), ("Testing Plan Generated (Pending Review)", palette.FOREGROUND)),
+                target="discuss",
+            )
+
+        # 3d. Additional unattached findings if any
+        unattached = [f for f in findings if f.id not in matched_finding_ids]
+        if unattached:
+            self.ui.write_markdown(f"### 🚨 Confirmed Findings ({len(unattached)})\n", target="discuss")
+            for f in unattached:
+                sev_str = str(f.severity or "info").upper()
+                f_md = (
+                    f"**[{sev_str}] {f.title}** (`{f.target}`)\n\n"
+                    f"{f.description}\n\n"
+                    f"**Impact**: {f.impact}"
+                )
+                if f.remediation:
+                    f_md += f"\n\n**Remediation**: {f.remediation}"
+                self.ui.write_markdown(f_md, target="discuss")
+
+        # 3e. Replay Audited Conversational / Mentor Chat History
+        for call in llm_calls:
+            if call.agent in ("discuss", "onboarding"):
+                try:
+                    user_msg = _extract_user_message_from_audit(call.request_payload)
+                    say = _extract_say_from_audit(call.response_payload)
+                    if user_msg:
+                        self.ui.write(Text.assemble(("❯ ", palette.ACCENT), (user_msg, palette.FOREGROUND)), target="discuss")
+                    if say:
+                        self.ui.write_markdown(say, target="discuss")
+                except Exception:
+                    logger.exception("Failed to parse audited call for chat replay")
+
+        # 4. Prompt to continue or resume exact step
+        # Case A: Research plan was generated and is pending review (draft)
+        if research and research.status == "draft":
+            self.ui.write(
+                Text("Resuming research plan review…", style=palette.ACCENT),
+                target="discuss",
+            )
+            research_ok = await self.run_research(plan_row=research)
+            if research_ok:
+                await self._post_research_debrief_and_prompt()
+
+        # Case B: Research plan was approved and has pending steps
+        elif research and research.status == "approved" and any(step.status == "pending" for step in research_steps):
+            pending_research = [step for step in research_steps if step.status == "pending"]
+            if await self._confirm_continue(f"Continue the research phase? ({len(pending_research)} steps remaining)"):
+                continued = await self._continue_research(research, pending_research)
+                if continued:
+                    await self._post_research_debrief_and_prompt()
+
+        # Case C: Testing plan was generated and is pending review (draft)
+        elif testing and testing.status == "draft":
+            self.ui.write(
+                Text("Resuming testing plan review…", style=palette.ACCENT),
+                target="discuss",
+            )
+            await self.run_testing(plan_row=testing)
+
+        # Case D: Testing plan was approved and tests remain or complete
+        elif testing and testing.status == "approved":
             plan = TestingPlan.model_validate(testing.body_json)
             remaining = await self._unresolved_tests(plan)
+            all_catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
+            queue_tests = [t for t in all_catalog if t.test_ref in remaining]
+            self._paused_test_queue = queue_tests if queue_tests else None
             if not remaining:
                 self.ui.write(Text("Testing is complete for the selected tiers.", style=palette.SUCCESS))
             elif await self._confirm_continue(f"Continue testing? {len(remaining)} framework tests remain."):
-                await self._run_testing_matrix(plan, await self._research_observations())
-        elif research:
-            if await self._confirm_continue("Research is complete. Generate and run the testing plan?"):
-                await self.run_testing()
+                choice = await self._choose(
+                    "How would you like to continue testing?",
+                    [
+                        ("slice", "Run a quick slice (5 tests)"),
+                        ("single", "Run the next 1 test"),
+                        ("full", f"Run remaining ({len(remaining)} tests)"),
+                        ("custom", "Custom selection / Natural language (e.g. 'do IDOR only', 'tests 4, 8, 92')"),
+                    ],
+                    default="slice",
+                )
+                run_limit = 5 if choice == "slice" else (1 if choice == "single" else None)
+                run_test_refs = None
+                if choice == "custom":
+                    in_scope = [t for t in all_catalog if t.tier in plan.tiers_in_scope]
+                    answer = (await self.ui.ask(
+                        "What would you like to test?",
+                        placeholder="e.g. 'do IDOR only', 'tests 4, 8, 92', 'check injection', '10 tests'",
+                    )).strip()
+                    run_limit, run_test_refs, _ = await self.resolve_test_slice(answer, in_scope)
+                await self._run_testing_matrix(
+                    plan,
+                    await self._research_observations(),
+                    limit=run_limit,
+                    test_refs=run_test_refs,
+                )
+
+        # Case E: Research plan is approved and complete, but testing plan not yet created
+        elif research and research.status == "approved":
+            await self._post_research_debrief_and_prompt()
+
+        # Case F: Onboarded target exists, but research plan was never created
+        elif self.scope_document is not None:
+            if await self._confirm_continue("Target is set up. Would you like to plan and execute reconnaissance?"):
+                research_ok = await self.run_research()
+                if research_ok:
+                    await self._post_research_debrief_and_prompt()
+            else:
+                self.ui.write(Text("Ready in Discuss. Type /research, /test, or ask a question.", style=palette.DIM), target="discuss")
+
         else:
             self.ui.write(Text("Nothing to continue — inspect with /status, /scope, or /calls.", style=palette.DIM))
 
@@ -480,12 +781,17 @@ class EngagementFlow:
         """
         if self.research_observations:
             return self.research_observations
-        research = await self.repositories.plans.latest(self.session_id, "research")
+        research = await self.repositories.plans.latest(self.session_id, "research", status="approved")
+        if research is None:
+            research = await self.repositories.plans.latest(self.session_id, "research")
         if research is None:
             return []
-        return await self._step_observations(research.id)
+        obs = await self._step_observations(research.id)
+        if obs:
+            self.research_observations = obs
+        return obs
 
-    async def _continue_research(self, plan_row, steps) -> None:
+    async def _continue_research(self, plan_row, steps) -> bool:
         """Execute the remaining research steps."""
         self.ui.set_split_mode(True)
         self._set_phase("research")
@@ -502,16 +808,23 @@ class EngagementFlow:
         finally:
             self.ui.activity(None)
         if summary.stopped_early:
-            self.ui.write(Text("Target did not respond; stopping the research phase.", style=palette.ERROR), target="discuss")
-            return
+            self.ui.write(Text("Research paused or stopped.", style=palette.WARNING), target="discuss")
+            return False
         self.research_observations = await self._step_observations(plan_row.id)
+        return True
 
-    async def _run_testing_matrix(self, plan: TestingPlan, observations: list[str]) -> None:
+    async def _run_testing_matrix(
+        self,
+        plan: TestingPlan,
+        observations: list[str],
+        *,
+        limit: int | None = None,
+        test_refs: Sequence[str] | None = None,
+    ) -> None:
         """Execute the committed framework catalog for the plan's tiers."""
         self.ui.set_split_mode(True)
         self._set_phase("testing")
         self.ui.activity("running the framework matrix…")
-        summary = MatrixSummary()
         try:
             with llm_call_context(agent="executor", purpose="framework test execution"):
                 summary = await run_test_matrix(
@@ -526,6 +839,8 @@ class EngagementFlow:
                     tiers=plan.tiers_in_scope,
                     observations=observations,
                     scope_text=render_scope(self.scope_document.allowed_entries(), self.scope_document.default_criticality),
+                    limit=limit,
+                    test_refs=test_refs,
                 )
         except (QuitApp, QuitRun, ResumeRequest):
             raise
@@ -536,15 +851,76 @@ class EngagementFlow:
             return
         finally:
             self.ui.activity(None)
-        note = " (stopped early)" if summary.finished_early else ""
+        if summary.total == 0:
+            self.ui.write(
+                Text("No framework tests matched the requested selection.", style=palette.WARNING),
+                target="discuss",
+            )
+            self._refresh_status()
+            return
+        if summary.finished_early and summary.remaining_queue:
+            self._paused_test_queue = summary.remaining_queue
+            self.ui.set_execution_state("paused")
+            self.ui.write(
+                Text(
+                    f"Testing pass paused: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings (type /resume to continue)",
+                    style=palette.WARNING,
+                ),
+                target="discuss",
+            )
+        elif summary.finished_early:
+            self._paused_test_queue = None
+            self.ui.set_execution_state("idle")
+            self.ui.write(
+                Text(
+                    f"Testing pass stopped: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings",
+                    style=palette.WARNING,
+                ),
+                target="discuss",
+            )
+        else:
+            self._paused_test_queue = None
+            self.ui.set_execution_state("idle")
+            self.ui.write(
+                Text(
+                    f"Testing pass complete: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings",
+                    style=palette.SUCCESS,
+                ),
+                target="discuss",
+            )
+        self._refresh_status()
+
+    async def resume_testing(self) -> bool:
+        """Resume the remaining paused framework tests deterministically."""
+        existing_plan_row = await self.repositories.plans.latest(self.session_id, "testing", status="approved")
+        if existing_plan_row is None:
+            existing_plan_row = await self.repositories.plans.latest(self.session_id, "testing")
+        if existing_plan_row is None:
+            self.ui.write(Text("No testing plan found.", style=palette.ERROR), target="discuss")
+            return False
+
+        reviewed = TestingPlan.model_validate(existing_plan_row.body_json)
+        if self._paused_test_queue:
+            remaining_refs = [t.test_ref for t in self._paused_test_queue]
+        else:
+            remaining_refs = await self._unresolved_tests(reviewed)
+
+        if not remaining_refs:
+            self.ui.write(Text("All in-scope framework tests are already completed.", style=palette.SUCCESS), target="discuss")
+            return False
+
         self.ui.write(
-            Text(
-                f"Testing pass complete{note}: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings",
-                style=palette.SUCCESS,
-            ),
+            Text(f"Resuming testing pass: continuing {len(remaining_refs)} pending test(s) [{', '.join(remaining_refs[:5])}{'...' if len(remaining_refs) > 5 else ''}]", style=palette.ACCENT),
             target="discuss",
         )
-        self._refresh_status()
+        self._paused_test_queue = None
+        self.ui.set_execution_state("running")
+        await self._run_testing_matrix(
+            reviewed,
+            await self._research_observations(),
+            test_refs=remaining_refs,
+        )
+        return True
 
     async def _unresolved_tests(self, plan: TestingPlan) -> list[str]:
         """Return in-scope catalog tests that have no resolved outcome yet."""
@@ -562,6 +938,105 @@ class EngagementFlow:
         total = len([test for test in catalog if test.tier in plan.tiers_in_scope])
         remaining = len(await self._unresolved_tests(plan))
         return f"testing plan: v{testing.version} · {total - remaining}/{total} framework tests resolved\n"
+
+    async def resolve_test_slice(
+        self,
+        raw: str,
+        catalog: Sequence[FrameworkTest],
+    ) -> tuple[int | None, list[str] | None, str | None]:
+        """Resolve a natural language or structured test slice request into (limit, test_refs, guidance)."""
+        text = raw.strip()
+        if not text:
+            return 5, None, None
+
+        # 1. Fast path: "all" / "full" / "everything"
+        if text.lower() in ("all", "full", "everything", "all tests", "remaining"):
+            return None, None, None
+
+        # 2. Fast path: pure count (e.g. "5", "5 tests", "slice 10", "run 3")
+        single_num_match = re.fullmatch(r"(?:run\s+|slice\s+|first\s+|top\s+)?(\d+)(?:\s*tests?)?", text, re.IGNORECASE)
+        if single_num_match:
+            count = int(single_num_match.group(1))
+            if 0 < count <= len(catalog):
+                return count, None, None
+
+        # 3. Check for ordinals / comma-separated numbers (e.g. "test 4, 8, 92" or "4, 8, 92")
+        ordinal_matches = [int(m) for m in re.findall(r"\b(\d+)\b", text)]
+        if ordinal_matches and len(ordinal_matches) >= 2 and re.match(r"^(?:tests?|steps?)?\s*[\d\s,]+$", text, re.IGNORECASE):
+            matched_by_ordinal: list[str] = []
+            for num in ordinal_matches:
+                if 1 <= num <= len(catalog):
+                    matched_by_ordinal.append(catalog[num - 1].test_ref)
+            if matched_by_ordinal:
+                self.ui.write(Text(f"Selected {len(matched_by_ordinal)} test(s) by ordinal: {', '.join(matched_by_ordinal)}", style=palette.SUCCESS), target="discuss")
+                return None, matched_by_ordinal, f"Execute requested tests: {', '.join(matched_by_ordinal)}"
+
+        # 4. Agentic / LLM resolution if available
+        if self.config.opencode_api_key:
+            try:
+                catalog_summary = "\n".join(
+                    f"{idx+1}. [{t.test_ref}] ({t.tier}/{t.category}) {t.title}"
+                    for idx, t in enumerate(catalog)
+                )
+                prompt = (
+                    f"Catalog of framework tests:\n{catalog_summary}\n\n"
+                    f"User request: \"{text}\"\n\n"
+                    "Match the user's natural language request to matching WSTG test references from the catalog, "
+                    "or a limit count, and any tactical testing guidance."
+                )
+
+                class _SliceResolution(BaseModel):
+                    test_refs: list[str] = Field(default_factory=list, description="Matching WSTG test_ref strings from catalog")
+                    limit: int | None = Field(default=None, description="Max count of tests if requested")
+                    summary: str = Field(description="Short human explanation of what was matched")
+                    guidance: str | None = Field(default=None, description="Testing guidance extracted from request")
+
+                resolver_agent = build_agent(
+                    self.config.default_model,
+                    self.config.opencode_api_key,
+                    "You are a penetration test planner. Match the user's natural language request to specific framework tests.",
+                    _SliceResolution,
+                    deps_type=type(None),
+                )
+                self.ui.activity("resolving test selection…")
+                try:
+                    result = await run_agent_streamed(
+                        resolver_agent,
+                        prompt,
+                        deps=None,
+                        settings=self._settings(),
+                    )
+                    res: _SliceResolution = result.output
+                    valid_refs = [r for r in res.test_refs if any(t.test_ref.upper() == r.upper() for t in catalog)]
+                    if valid_refs or res.limit:
+                        self.ui.write(Text(f"Selection resolved: {res.summary}", style=palette.SUCCESS), target="discuss")
+                        return res.limit, (valid_refs if valid_refs else None), res.guidance
+                finally:
+                    self.ui.activity(None)
+            except Exception:
+                logger.exception("Agentic test slice resolution failed, falling back to heuristic")
+
+        # 5. Heuristic fallback (keywords & acronyms)
+        parsed_limit, parsed_refs = parse_execution_slice(text, catalog)
+        if parsed_limit is not None or parsed_refs is not None:
+            return parsed_limit, parsed_refs, None
+
+        keywords = [w.lower() for w in text.split() if len(w) > 2 and w.lower() not in {"the", "and", "for", "only", "test", "tests"}]
+        matched_by_kw: list[str] = []
+        for t in catalog:
+            combined = f"{t.test_ref} {t.title} {t.category} {t.objective}".lower()
+            if "idor" in text.lower() and "insecure direct object" in combined:
+                matched_by_kw.append(t.test_ref)
+                continue
+            if any(kw in combined for kw in keywords):
+                matched_by_kw.append(t.test_ref)
+
+        if matched_by_kw:
+            self.ui.write(Text(f"Matched {len(matched_by_kw)} test(s) by keyword: {', '.join(matched_by_kw[:5])}{'...' if len(matched_by_kw) > 5 else ''}", style=palette.SUCCESS), target="discuss")
+            return None, matched_by_kw, f"Focus on user request: {text}"
+
+        self.ui.write(Text(f"Could not match specific tests for '{text}'. Defaulting to next 5 tests.", style=palette.WARNING), target="discuss")
+        return 5, None, None
 
     async def _resolve_unique_engagement_name(self, base_name: str) -> str:
         """Resolve a non-colliding engagement name by incrementing suffix if taken."""
@@ -695,38 +1170,78 @@ class EngagementFlow:
 
     # -- research ------------------------------------------------------------
 
-    async def run_research(self, guidance: str | None = None) -> bool:
-        """Generate, review, persist, and execute the research plan."""
+    async def run_research(
+        self,
+        guidance: str | None = None,
+        *,
+        plan_row: PlanRow | None = None,
+        force_replan: bool = False,
+    ) -> bool:
+        """Generate (or load draft), review, persist, and execute the research plan."""
         assert self.scope_document is not None
         self._set_phase("research")
-        self.ui.activity("planning research…")
-        try:
-            with llm_call_context(agent="research_planner", purpose="research plan"):
-                plan = await self._run_agent(
-                    generate_research_plan(
-                        agent=build_research_agent(self.config.default_model, self.config.opencode_api_key),
-                        deps=self._deps(),
-                        settings=self._settings(),
-                        entries=self.scope_document.allowed_entries(),
-                        default_criticality=self.scope_document.default_criticality,
-                        guidance=guidance,
-                        thinking=self.ui,
+
+        if plan_row is None and not force_replan:
+            existing = await self.repositories.plans.latest(self.session_id, "research")
+            if existing is not None and existing.status == "draft":
+                plan_row = existing
+
+        plan: ResearchPlan | None = None
+        if plan_row is not None and plan_row.status == "draft":
+            try:
+                plan = ResearchPlan.model_validate(plan_row.body_json)
+            except Exception:
+                logger.exception("Failed to parse stored draft research plan; regenerating")
+                plan_row = None
+                plan = None
+
+        if plan_row is None or plan is None:
+            self.ui.activity("planning research…")
+            try:
+                with llm_call_context(agent="research_planner", purpose="research plan"):
+                    plan = await self._run_agent(
+                        generate_research_plan(
+                            agent=build_research_agent(self.config.default_model, self.config.opencode_api_key),
+                            deps=self._deps(),
+                            settings=self._settings(),
+                            entries=self.scope_document.allowed_entries(),
+                            default_criticality=self.scope_document.default_criticality,
+                            guidance=guidance,
+                            thinking=self.ui,
+                        )
                     )
-                )
-        except Exception:
-            logger.exception("Research planning failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
-            return False
-        finally:
-            self.ui.activity(None)
+            except Exception:
+                logger.exception("Research planning failed")
+                self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+                return False
+            finally:
+                self.ui.activity(None)
+
+            # Persist draft immediately so continuity is preserved if user exits during review
+            plan_row = await self._persist_plan_draft(plan, kind="research")
+
+        # Mount/update progress tracker for the draft research plan
+        steps_before_review = await self.repositories.plans.steps(plan_row.id)
+        steps_data = [
+            {
+                "ordinal": s.ordinal,
+                "ref": f"STEP-{s.ordinal}",
+                "title": s.title,
+                "execution": s.status,
+                "outcome": s.status,
+                "status": s.status,
+                "duration_ms": 0,
+            }
+            for s in steps_before_review
+        ]
+        self.ui.update_plan_progress(phase="research", total_steps=len(steps_before_review), steps_data=steps_data)
 
         reviewed = await self._review_plan(plan, ResearchPlan)
         if reviewed is None:
-            await self._record_plan_decision(kind="research", decision="rejected")
+            await self._reject_plan(plan_row.id, kind="research")
             return False
 
-        plan_row = await self._persist_plan(reviewed, kind="research")
-        await self._record_plan_decision(kind="research", decision="approved", plan_id=plan_row.id)
+        await self._approve_plan(plan_row.id, reviewed, kind="research")
         steps = await self.repositories.plans.steps(plan_row.id)
         self.ui.set_split_mode(True)
         self.ui.activity("executing research…")
@@ -742,49 +1257,108 @@ class EngagementFlow:
         finally:
             self.ui.activity(None)
         if summary.stopped_early:
-            target = self.scope_document.targets[0].value if self.scope_document.targets else "the target"
-            self.ui.write(Text(f"Target {target} did not respond. No test plan until it does.", style=palette.ERROR), target="discuss")
             return False
         self.research_observations = summary.observations
         return True
 
     # -- testing -------------------------------------------------------------
 
-    async def run_testing(self, guidance: str | None = None) -> bool:
+    async def run_testing(
+        self,
+        guidance: str | None = None,
+        *,
+        limit: int | None = None,
+        test_refs: Sequence[str] | None = None,
+        force_replan: bool = False,
+        plan_row: PlanRow | None = None,
+    ) -> bool:
         """Plan the tiered framework commitment, then execute the catalog."""
         assert self.scope_document is not None
         self._set_phase("testing")
-        self.ui.activity("planning tests…")
-        try:
-            with llm_call_context(agent="test_planner", purpose="testing plan"):
-                plan = await self._run_agent(
-                    generate_testing_plan(
-                        agent=build_test_agent(self.config.default_model, self.config.opencode_api_key),
-                        deps=self._deps(),
-                        settings=self._settings(),
-                        entries=self.scope_document.allowed_entries(),
-                        default_criticality=self.scope_document.default_criticality,
-                        observations=await self._research_observations(),
-                        guidance=guidance,
-                        thinking=self.ui,
+
+        if plan_row is None and not force_replan:
+            plan_row = await self.repositories.plans.latest(self.session_id, "testing")
+
+        if plan_row is not None and plan_row.status == "approved" and not force_replan:
+            reviewed = TestingPlan.model_validate(plan_row.body_json)
+        elif plan_row is not None and plan_row.status == "draft" and not force_replan:
+            plan = TestingPlan.model_validate(plan_row.body_json)
+            reviewed = await self._review_plan(plan, TestingPlan)
+            if reviewed is None:
+                await self._reject_plan(plan_row.id, kind="testing")
+                return False
+            await self._approve_plan(plan_row.id, reviewed, kind="testing")
+        else:
+            self.ui.activity("planning tests…")
+            try:
+                with llm_call_context(agent="test_planner", purpose="testing plan"):
+                    plan = await self._run_agent(
+                        generate_testing_plan(
+                            agent=build_test_agent(self.config.default_model, self.config.opencode_api_key),
+                            deps=self._deps(),
+                            settings=self._settings(),
+                            entries=self.scope_document.allowed_entries(),
+                            default_criticality=self.scope_document.default_criticality,
+                            observations=await self._research_observations(),
+                            guidance=guidance,
+                            thinking=self.ui,
+                        )
                     )
-                )
-        except Exception:
-            logger.exception("Test planning failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
-            return False
-        finally:
-            self.ui.activity(None)
+            except Exception:
+                logger.exception("Test planning failed")
+                self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+                return False
+            finally:
+                self.ui.activity(None)
 
-        reviewed = await self._review_plan(plan, TestingPlan)
-        if reviewed is None:
-            await self._record_plan_decision(kind="testing", decision="rejected")
-            return False
+            # Persist draft immediately
+            plan_row = await self._persist_plan_draft(plan, kind="testing")
 
-        plan_row = await self._persist_plan(reviewed, kind="testing")
-        await self._record_plan_decision(kind="testing", decision="approved", plan_id=plan_row.id)
+            reviewed = await self._review_plan(plan, TestingPlan)
+            if reviewed is None:
+                await self._reject_plan(plan_row.id, kind="testing")
+                return False
+
+            await self._approve_plan(plan_row.id, reviewed, kind="testing")
+
         self.ui.set_split_mode(True)
-        await self._run_testing_matrix(reviewed, await self._research_observations())
+        run_limit = limit
+        run_test_refs = list(test_refs) if test_refs else None
+
+        if run_limit is None and run_test_refs is None:
+            all_tests = await self.repositories.framework_tests.list_for_version(reviewed.framework, reviewed.framework_version)
+            in_scope = [t for t in all_tests if t.tier in reviewed.tiers_in_scope]
+            choice = await self._choose(
+                "How would you like to run the testing phase?",
+                [
+                    ("slice", "Run a quick slice (5 tests)"),
+                    ("single", "Run the first test (1 test)"),
+                    ("full", f"Run full catalog ({len(in_scope)} tests)"),
+                    ("custom", "Custom selection / Natural language (e.g. 'do IDOR only', 'tests 4, 8, 92')"),
+                ],
+                default="slice",
+            )
+            if choice == "slice":
+                run_limit = 5
+            elif choice == "single":
+                run_limit = 1
+            elif choice == "full":
+                run_limit = None
+            elif choice == "custom":
+                user_req = (await self.ui.ask(
+                    "What would you like to test?",
+                    placeholder="e.g. 'do IDOR only', 'tests 4, 8, 92', 'check injection', '10 tests'",
+                )).strip()
+                run_limit, run_test_refs, custom_guidance = await self.resolve_test_slice(user_req, in_scope)
+                if custom_guidance and not guidance:
+                    guidance = custom_guidance
+
+        await self._run_testing_matrix(
+            reviewed,
+            await self._research_observations(),
+            limit=run_limit,
+            test_refs=run_test_refs,
+        )
         return True
 
     # -- plan review ---------------------------------------------------------
@@ -792,9 +1366,13 @@ class EngagementFlow:
     async def _review_plan(self, plan: Plan, model_cls: type[Plan]) -> Plan | None:
         """Show a plan in an accordion and return the approved/edited plan, or None if rejected."""
         self.ui.set_composer_enabled(False)
+        catalog = None
+        if isinstance(plan, TestingPlan):
+            all_tests = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
+            catalog = [t for t in all_tests if t.tier in plan.tiers_in_scope]
         try:
             while True:
-                accordion = self.ui.mount_collapsible_plan(f"📋 {plan.title}", _plan_document(plan))
+                accordion = self.ui.mount_collapsible_plan(f"📋 {plan.title}", _plan_document(plan, catalog=catalog))
                 choice = await self._choose(
                     "Review plan",
                     [("approve", "Approve"), ("edit", "Edit"), ("reject", "Reject"), ("quit", "Quit")],
@@ -957,12 +1535,17 @@ class EngagementFlow:
 
         observations = await self._research_observations()
         findings = await self.repositories.findings.list_for_session(self.session_id)
+        outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
+        resolved_count = len([r for r in outcomes if r.status != "pending"])
+        findings_count = len(findings)
+        tests_summary = f"{resolved_count} tests resolved, {findings_count} findings recorded" if resolved_count else None
         context = render_discuss_context(
             entries=self.scope_document.allowed_entries(),
             default_criticality=self.scope_document.default_criticality,
             phase=self.phase,
             observations=observations,
-            findings_count=len(findings),
+            findings_count=findings_count,
+            tests_summary=tests_summary,
         )
         prompt = f"{context}\n\nUser message:\n{user_message}"
 
@@ -999,8 +1582,36 @@ class EngagementFlow:
             self.ui.write(Text("Initiating testing matrix…", style=palette.ACCENT), target="discuss")
             self._set_phase("testing")
             self._refresh_status()
-            await self.run_testing(guidance=turn.guidance)
-            self._set_phase("done")
+            await self.run_testing(
+                guidance=turn.guidance,
+                limit=turn.test_limit,
+                test_refs=turn.test_refs,
+            )
+            if not self._paused_test_queue:
+                self._set_phase("done")
+            self._refresh_status()
+        elif turn.action_trigger == "repeat":
+            recent_outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
+            target_ref = turn.test_refs[0] if turn.test_refs else (recent_outcomes[-1].test_ref if recent_outcomes else None)
+            if target_ref:
+                self.ui.write(Text(f"Repeating test {target_ref}…", style=palette.ACCENT), target="discuss")
+                self._set_phase("testing")
+                self._refresh_status()
+                await self.run_testing(
+                    guidance=turn.guidance,
+                    limit=1,
+                    test_refs=[target_ref],
+                )
+                if not self._paused_test_queue:
+                    self._set_phase("done")
+                self._refresh_status()
+            else:
+                self.ui.write(Text("No previous test to repeat.", style=palette.WARNING), target="discuss")
+        elif turn.action_trigger == "stop":
+            self.ui.write(Text("Testing pass called off by supervisor / operator.", style=palette.WARNING), target="discuss")
+            self.ui.request_pause()
+            if not self._paused_test_queue:
+                self._set_phase("done")
             self._refresh_status()
         elif turn.action_trigger == "rerun":
             self.ui.write(Text("Restarting engagement from the beginning…", style=palette.ACCENT), target="discuss")
@@ -1010,13 +1621,55 @@ class EngagementFlow:
             if await self.run_research(guidance=turn.guidance):
                 self._set_phase("testing")
                 self._refresh_status()
-                await self.run_testing(guidance=turn.guidance)
-            self._set_phase("done")
+                await self.run_testing(
+                    guidance=turn.guidance,
+                    limit=turn.test_limit,
+                    test_refs=turn.test_refs,
+                    force_replan=True,
+                )
+            if not self._paused_test_queue:
+                self._set_phase("done")
             self._refresh_status()
         elif turn.action_trigger == "status":
             await self.render_status()
         elif turn.action_trigger == "scope":
             self.ui.write(_scope_panel(self.scope_document), target="discuss")
+
+    async def handle_live_message(self, text: str) -> None:
+        """Handle a live message from the user during execution."""
+        cleaned = text.strip()
+        if not cleaned:
+            return
+        cleaned_lower = cleaned.lower()
+        if cleaned_lower in {"stop", "/stop"}:
+            self.ui.request_stop()
+            self._paused_test_queue = None
+            self.ui.set_execution_state("idle")
+            return
+        if cleaned_lower in {"pause", "/pause"}:
+            self.ui.request_pause()
+            return
+        if cleaned_lower in {"continue", "/continue"}:
+            if self._paused_test_queue:
+                await self.resume_testing()
+            else:
+                self.ui.write(Text("No paused testing pass to resume.", style=palette.WARNING), target="discuss")
+            return
+        if cleaned_lower in {"resume", "/resume"} or cleaned_lower.startswith(("/resume ", "resume ")):
+            if self._paused_test_queue and cleaned_lower in {"resume", "/resume"}:
+                await self.resume_testing()
+                return
+            arg = cleaned.split(None, 1)[1] if " " in cleaned else ""
+            await self._handle_resume(arg)
+            return
+        if self.config.opencode_api_key and self.scope_document is not None:
+            try:
+                await self._discuss_turn(cleaned)
+            except Exception:
+                logger.exception("Live discuss turn failed")
+                self.ui.write(Text("Discussion assistant encountered an error.", style=palette.ERROR), target="discuss")
+        else:
+            self.ui.write(Text(f"Received: {cleaned}", style=palette.DIM), target="discuss")
 
     async def handle_command(self, text: str) -> bool:
         """Run a slash command; return False to exit."""
@@ -1026,6 +1679,26 @@ class EngagementFlow:
 
         if command == "/exit":
             return False
+        if command in ("/stop", "stop"):
+            self.ui.request_stop()
+            self._paused_test_queue = None
+            self.ui.set_execution_state("idle")
+            return True
+        if command in ("/pause", "pause"):
+            self.ui.request_pause()
+            return True
+        if command in ("/continue", "continue"):
+            if self._paused_test_queue:
+                await self.resume_testing()
+            else:
+                self.ui.write(Text("No paused testing pass to resume.", style=palette.WARNING), target="discuss")
+            return True
+        if command in ("/resume", "resume"):
+            if self._paused_test_queue and not arg:
+                await self.resume_testing()
+            else:
+                await self._handle_resume(arg)
+            return True
         if command == "/help":
             self.ui.write(_help_table())
             return True
@@ -1053,8 +1726,15 @@ class EngagementFlow:
                 self.dispatcher = self._build_dispatcher()
             self._set_phase("testing")
             self._refresh_status()
-            await self.run_testing()
-            self._set_phase("done")
+            limit = None
+            test_refs = None
+            guidance = None
+            if arg:
+                all_tests = await self.repositories.framework_tests.list_for_version("WSTG", "4.2")
+                limit, test_refs, guidance = await self.resolve_test_slice(arg, all_tests)
+            await self.run_testing(limit=limit, test_refs=test_refs, guidance=guidance)
+            if not self._paused_test_queue:
+                self._set_phase("done")
             self._refresh_status()
             return True
         if command == "/rerun":
@@ -1069,7 +1749,8 @@ class EngagementFlow:
             self._refresh_status()
             if await self.run_research():
                 await self.run_testing()
-            self._set_phase("done")
+            if not self._paused_test_queue:
+                self._set_phase("done")
             self._refresh_status()
             return True
         if command == "/usage":
@@ -1080,9 +1761,6 @@ class EngagementFlow:
             return True
         if command == "/sessions":
             await self._handle_sessions(arg)
-            return True
-        if command == "/resume":
-            await self._handle_resume(arg)
             return True
         if command == "/status":
             await self.render_status()
@@ -1252,9 +1930,6 @@ class EngagementFlow:
             return
         if target.engagement_id is None:
             self.ui.write(Text("That session never completed onboarding, so there is nothing to resume.", style=palette.WARNING))
-            return
-        if target.id == self.session_id:
-            self.ui.write(Text("Already in that session.", style=palette.DIM))
             return
         self.ui.write(Text(f"Resuming session {target.id}…", style=palette.ACCENT))
         raise ResumeRequest(target.id)
@@ -1435,7 +2110,8 @@ class EngagementFlow:
         self._refresh_status()
         return plan
 
-    async def _persist_plan(self, plan: Plan, *, kind: str) -> PlanRow:
+    async def _persist_plan_draft(self, plan: Plan, *, kind: str) -> PlanRow:
+        """Persist a newly generated plan as draft with its initial steps."""
         version = await self.repositories.plans.next_version(self.session_id, kind)
         plan_row = await self.repositories.plans.create(
             session_id=self.session_id,
@@ -1443,11 +2119,114 @@ class EngagementFlow:
             version=version,
             body=plan.model_dump(mode="json"),
             source="model",
+            status="draft",
         )
         if isinstance(plan, ResearchPlan):
             await self.repositories.plans.add_steps(plan_row.id, shell_step_rows(plan))
-        await self.repositories.plans.set_status(plan_row.id, "approved", approved_at=datetime.now(timezone.utc))
         return plan_row
+
+    async def _approve_plan(self, plan_id: int, plan: Plan, *, kind: str) -> None:
+        """Mark a plan approved, update any edits made during review, and record approval."""
+        steps = shell_step_rows(plan) if isinstance(plan, ResearchPlan) else None
+        await self.repositories.plans.update_body_and_steps(
+            plan_id, plan.model_dump(mode="json"), steps=steps
+        )
+        await self.repositories.plans.set_status(plan_id, "approved", approved_at=datetime.now(timezone.utc))
+        await self._record_plan_decision(kind=kind, decision="approved", plan_id=plan_id)
+
+    async def _reject_plan(self, plan_id: int, *, kind: str) -> None:
+        """Mark a plan rejected and record the decision."""
+        await self.repositories.plans.set_status(plan_id, "rejected")
+        await self._record_plan_decision(kind=kind, decision="rejected", plan_id=plan_id)
+
+    async def _persist_plan(self, plan: Plan, *, kind: str) -> PlanRow:
+        """Persist an approved plan directly."""
+        plan_row = await self._persist_plan_draft(plan, kind=kind)
+        await self._approve_plan(plan_row.id, plan, kind=kind)
+        return plan_row
+
+    async def _post_research_debrief_and_prompt(self) -> None:
+        """Present reconnaissance debrief synthesized by the Lead Security Specialist and prompt how to proceed with testing."""
+        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance complete.", palette.FOREGROUND)), target="discuss")
+        obs = await self._research_observations()
+        if obs:
+            if self._cached_discuss_agent is None:
+                self._cached_discuss_agent = build_discuss_agent(self.config.default_model, self.config.opencode_api_key)
+
+            context = render_discuss_context(
+                entries=self.scope_document.allowed_entries() if self.scope_document else [],
+                default_criticality=self.scope_document.default_criticality if self.scope_document else "medium",
+                phase="research",
+                observations=obs,
+                findings_count=0,
+                tests_summary=None,
+            )
+            debrief_prompt = (
+                f"{context}\n\n"
+                "All reconnaissance steps have concluded. As the Leading Cyber Security Specialist, "
+                "synthesize the collected observations into an articulate, comprehensive, and structured Reconnaissance Debrief "
+                "for the user in Discuss.\n\n"
+                "Cover these technical aspects thoroughly:\n"
+                "- **Host & Infrastructure Profile**: Web server software, DNS/CDN infrastructure (e.g. Vercel, Cloudflare), IP addressing, OS/platform indicators.\n"
+                "- **Technology Stack & Runtimes**: Detected backend languages, frameworks, runtime versions, client-side libraries, API architectures.\n"
+                "- **Security Posture & Controls**: Observed security headers (CSP directives, HSTS, CORS configuration, X-Frame-Options, Cache-Control), cookie security attributes, and information leakages.\n"
+                "- **Identified Attack Surface**: Exposed routes, high-signal API endpoints, parameters, authentication surfaces, and potential risk vectors.\n"
+                "- **Recommended Testing Strategy**: Strategic guidance on which OWASP WSTG categories and specific test areas should be prioritized next based on the evidence.\n\n"
+                "Format your debrief clearly using Markdown with distinct headings, bulleted points, and bold technical terms so it is easy to read and understand."
+            )
+
+            self.ui.activity("synthesizing reconnaissance debrief…")
+            try:
+                with llm_call_context(agent="discuss", purpose="reconnaissance debrief"):
+                    result = await run_agent_streamed(
+                        self._cached_discuss_agent,
+                        debrief_prompt,
+                        deps=None,
+                        settings=self._settings(),
+                        message_history=self._discuss_history,
+                        thinking=self.ui,
+                    )
+                self._discuss_history = result.all_messages()
+                self.usage.record(result.usage)
+                self._refresh_status()
+                turn: DiscussTurnOutput = result.output
+                if turn.say:
+                    self.ui.write_markdown(turn.say, target="discuss")
+            except Exception:
+                logger.exception("Failed to generate dynamic reconnaissance debrief; providing fallback summary")
+                fallback_md = ["### 🔎 Reconnaissance Summary\n"]
+                for item in obs:
+                    lines = item.strip().split("\n", 1)
+                    title = lines[0].strip("[]")
+                    fallback_md.append(f"- **{title}**: Observation recorded.")
+                self.ui.write_markdown("\n".join(fallback_md), target="discuss")
+            finally:
+                self.ui.activity(None)
+
+        choice = await self._choose(
+            "How would you like to proceed with testing?",
+            [
+                ("plan", "Proceed to Test Planning (Generate full WSTG plan)"),
+                ("slice", "Targeted Slice / Custom Focus (e.g. 'authentication only', 'IDOR')"),
+                ("discuss", "Hold & Discuss with Mentor (ask questions or explore)"),
+            ],
+            default="plan",
+        )
+        if choice == "plan":
+            await self.run_testing()
+        elif choice == "slice":
+            user_req = (await self.ui.ask(
+                "What would you like to test?",
+                placeholder="e.g. 'do IDOR only', 'authentication and login', '5 tests'",
+            )).strip()
+            all_tests = await self.repositories.framework_tests.list_for_version("WSTG", "4.2")
+            limit, test_refs, custom_guidance = await self.resolve_test_slice(user_req, all_tests)
+            await self.run_testing(limit=limit, test_refs=test_refs, guidance=custom_guidance)
+        elif choice == "discuss":
+            self.ui.write(
+                Text("Holding in Discuss. Type your questions or describe what you'd like to test next.", style=palette.ACCENT),
+                target="discuss",
+            )
 
     async def _record_plan_decision(self, *, kind: str, decision: str, plan_id: int | None = None) -> None:
         await self.repositories.approvals.add(
@@ -1483,7 +2262,7 @@ class EngagementFlow:
 # -- Rich renderables --------------------------------------------------------
 
 
-def _plan_document(plan: Plan) -> str:
+def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -> str:
     """Render a plan as a beautifully formatted Markdown document for operator review."""
     kind = "Research" if isinstance(plan, ResearchPlan) else "Testing"
     lines = [
@@ -1502,24 +2281,62 @@ def _plan_document(plan: Plan) -> str:
         "",
     ]
     if isinstance(plan, TestingPlan):
+        framework_label = f"{plan.framework} v{plan.framework_version}"
+        if plan.framework.upper() == "WSTG":
+            framework_label = f"OWASP Web Security Testing Guide ({plan.framework} v{plan.framework_version})"
+
         lines += [
-            "## Framework Matrix Commitment",
+            "## Testing Framework & Category Coverage",
             "",
-            f"This plan commits to executing the full **{plan.framework} v{plan.framework_version}** test document tier by tier.",
-            "",
-            "| Scope Tier | Description | Resolution Commitment |",
-            "|:---|:---|:---|",
-        ]
-        for tier in plan.tiers_in_scope:
-            lines.append(f"| `{tier}` | Prioritized {tier}-severity test procedures | 100% matrix execution & evidence capture |")
-        lines += [
-            "",
-            "> [!IMPORTANT]",
-            "> Every applicable test is resolved with concrete notes and linked evidence (pass / fail / na / skipped / blocked / error).",
-            "",
-            "---",
+            f"This plan commits to testing against **{framework_label}**.",
             "",
         ]
+        if catalog:
+            category_counts: dict[tuple[str, str, str], int] = {}
+            for test in catalog:
+                key = (test.framework, test.category_code, test.category)
+                category_counts[key] = category_counts.get(key, 0) + 1
+
+            lines += [
+                "| Framework | Code | Category | Test Items |",
+                "|:---|:---|:---|:---|",
+            ]
+            total_items = 0
+            for (fw, code, cat_name), count in category_counts.items():
+                fw_name = f"{fw} v{plan.framework_version}" if fw == plan.framework else fw
+                lines.append(f"| {fw_name} | `{code}` | {cat_name} | {count} |")
+                total_items += count
+
+            lines += [
+                f"| **Total** | | | **{total_items}** |",
+                "",
+                "> [!IMPORTANT]",
+                "> Every applicable test item is resolved with concrete observations and linked evidence (pass / fail / na / skipped / blocked / error).",
+                "",
+                "---",
+                "",
+                f"### Framework Test Inventory ({len(catalog)} items)",
+                "",
+                "| Ref | Category | Test Title |",
+                "|:---|:---|:---|",
+            ]
+            for test in catalog:
+                lines.append(f"| `{test.test_ref}` | {test.category} | {test.title} |")
+            lines += [
+                "",
+                "---",
+                "",
+            ]
+        else:
+            lines += [
+                f"- **Framework:** {framework_label}",
+                "",
+                "> [!IMPORTANT]",
+                "> Every applicable test item is resolved with concrete observations and linked evidence.",
+                "",
+                "---",
+                "",
+            ]
     else:
         lines += [
             "## Planned Steps Index",
@@ -1583,7 +2400,8 @@ def _bullet_list(items: list[str]) -> str:
 def _session_label(session, name: str | None) -> str:
     """One-line session summary for the resume picker."""
     engagement = name or "(onboarding)"
-    return f"{session.id}  ·  {engagement}  ·  {session.model}  ·  {session.started_at:%m-%d %H:%M}"
+    started = session.started_at.strftime("%Y-%m-%d %H:%M")
+    return f"{engagement:<32}  ·  {started}  ·  {session.model:<20}  ·  ({session.id[:10]})"
 
 
 def _plan_progress(kind: str, plan_row, steps) -> str:
@@ -1641,6 +2459,7 @@ def _help_table() -> Table:
     table.add_column("Purpose")
     table.add_row("/research", "Plan and execute target reconnaissance")
     table.add_row("/test", "Plan and run the framework testing matrix")
+    table.add_row("/stop", "Call off the active testing or research pass")
     table.add_row("/rerun", "Rerun research and testing from the beginning")
     table.add_row("/status", "Coverage, scope, action/denial counts, phase")
     table.add_row("/scope", "Show authorized targets")
@@ -1655,3 +2474,96 @@ def _help_table() -> Table:
     table.add_row("/help", "Show this help")
     table.add_row("/exit", "Exit")
     return table
+
+
+def _extract_user_message_from_audit(request_payload: str) -> str | None:
+    """Extract human user prompt text from audited LLM request messages."""
+    if not request_payload:
+        return None
+    system_prefixes = (
+        "Authorized scope",
+        "Active engagement",
+        "All reconnaissance",
+        "Produce a research plan",
+        "Produce a testing plan",
+        "Confirmed findings",
+    )
+    try:
+        data = json.loads(request_payload)
+        if isinstance(data, list):
+            for msg in reversed(data):
+                if isinstance(msg, dict):
+                    parts = msg.get("parts", [])
+                    for p in reversed(parts):
+                        if isinstance(p, dict) and p.get("part_kind") == "user-prompt":
+                            content = p.get("content", "")
+                            if isinstance(content, str):
+                                if "User message:\n" in content:
+                                    return content.split("User message:\n", 1)[1].strip()
+                                trimmed = content.strip()
+                                if not any(trimmed.startswith(prefix) for prefix in system_prefixes):
+                                    return trimmed
+                                return None
+        elif isinstance(data, dict):
+            parts = data.get("parts", [])
+            for p in reversed(parts):
+                if isinstance(p, dict) and p.get("part_kind") == "user-prompt":
+                    content = p.get("content", "")
+                    if isinstance(content, str):
+                        if "User message:\n" in content:
+                            return content.split("User message:\n", 1)[1].strip()
+                        trimmed = content.strip()
+                        if not any(trimmed.startswith(prefix) for prefix in system_prefixes):
+                            return trimmed
+                        return None
+    except Exception:
+        pass
+    if "User message:\n" in request_payload:
+        try:
+            extracted = request_payload.split("User message:\n", 1)[1]
+            for delim in ('"}', '",', '"', '\n\n'):
+                if delim in extracted:
+                    extracted = extracted.split(delim, 1)[0]
+            return extracted.replace("\\n", "\n").replace('\\"', '"').strip()
+        except Exception:
+            pass
+    return None
+
+
+def _extract_say_from_audit(response_payload: str | None) -> str | None:
+    """Extract assistant reply text from audited LLM response payload."""
+    if not response_payload:
+        return None
+    try:
+        data = json.loads(response_payload)
+        if isinstance(data, dict):
+            parts = data.get("parts", [])
+            for p in parts:
+                if isinstance(p, dict):
+                    content = p.get("content")
+                    if isinstance(content, str):
+                        try:
+                            nested = json.loads(content)
+                            if isinstance(nested, dict) and "say" in nested and nested["say"]:
+                                return nested["say"]
+                        except Exception:
+                            if content.strip():
+                                return content
+                    elif isinstance(content, dict) and "say" in content and content["say"]:
+                        return content["say"]
+                    args = p.get("args") or p.get("arguments")
+                    if isinstance(args, str):
+                        try:
+                            nested_args = json.loads(args)
+                            if isinstance(nested_args, dict) and "say" in nested_args and nested_args["say"]:
+                                return nested_args["say"]
+                        except Exception:
+                            pass
+                    elif isinstance(args, dict) and "say" in args and args["say"]:
+                        return args["say"]
+            if "say" in data and data["say"]:
+                return data["say"]
+    except Exception:
+        pass
+    return None
+

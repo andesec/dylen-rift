@@ -179,9 +179,17 @@ class DiscussTurnOutput(BaseModel):
     say: str = Field(description="Conversational narrative, explanations, rationale, answers to questions, or debrief.")
     intent: Literal["chat", "instruction", "debrief", "plan_review"] = "chat"
     guidance: str | None = Field(default=None, description="Optional direction or guidance promoted to the agent or planner.")
-    action_trigger: Literal["none", "research", "test", "rerun", "status", "scope"] = Field(
+    action_trigger: Literal["none", "research", "test", "stop", "repeat", "rerun", "status", "scope"] = Field(
         default="none",
-        description="Action trigger requested by the user: 'research', 'test', 'rerun', 'status', 'scope', or 'none'.",
+        description="Action trigger requested by the user: 'research', 'test', 'stop', 'repeat', 'rerun', 'status', 'scope', or 'none'.",
+    )
+    test_limit: int | None = Field(
+        default=None,
+        description="When action_trigger is 'test', number of tests to execute in this slice (e.g. 1, 5, 10). None means full matrix.",
+    )
+    test_refs: list[str] | None = Field(
+        default=None,
+        description="When action_trigger is 'test' or 'repeat', specific test IDs or categories to run (e.g. ['WSTG-INPV-01', 'INPV']). None means all in scope.",
     )
 
 

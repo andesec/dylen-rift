@@ -8,7 +8,8 @@ impact.
 
 - **Title** — specific and class-named: "Authentication bypass via SQL injection
   in `POST /rest/user/login`", not "SQL injection".
-- **Severity** — from real impact, not from the class name (rubric below).
+- **Severity** — grounded in the **CVSS v4.0 specification** (`critical`, `high`, `medium`, `low`, `info`). Evaluated dynamically from technical exploitability and impact, not inherited from target asset criticality.
+- **CVSS Vector** — the exact `CVSS:4.0/...` vector string capturing Base metrics (`AV/AC/AT/PR/UI/VC/VI/VA/SC/SI/SA`).
 - **Target** — the exact endpoint/asset.
 - **Description** — what the issue is, and **the exact request and the observable
   response that prove it**. Include the baseline and the malicious variant so the
@@ -35,28 +36,28 @@ impact.
 - One issue per finding. Chains may reference each other but each link is its own
   defensible finding.
 
-## Severity rubric
+## Severity calibration with CVSS v4.0
 
-Severity reflects **impact** given the demonstrated proof, tempered by
-exploitability and exposure.
+Severity reflects **technical exploitability and impact** given the demonstrated proof,
+evaluated using the FIRST CVSS v4.0 standard.
 
-| Severity | Meaning | Typical confirmed examples |
-|---|---|---|
-| Critical | Direct, broad compromise or mass data access | Auth bypass to admin; RCE; SQLi returning other users' data at scale |
-| High | Serious access or integrity loss, limited breadth | IDOR exposing another user's PII; privilege escalation; stored XSS on a sensitive page |
-| Medium | Meaningful but constrained impact | Reflected XSS requiring interaction; CSRF on a sensitive action; SSRF with limited reach |
-| Low | Weak impact or defence-in-depth | Missing security headers; verbose errors without secrets; cookie flags |
-| Info | Observation, no direct impact | Version disclosure, technology fingerprint |
+| Qualitative Tier | CVSS v4.0 Score | Impact & Exploitability Profile | Typical Confirmed Examples |
+|---|---|---|---|
+| **Critical** | `9.0 – 10.0` | Direct, unauthenticated broad compromise, RCE, or mass data access | Unauthenticated auth bypass to admin; RCE (`10.0`); SQLi exfiltrating entire DB (`9.3`) |
+| **High** | `7.0 – 8.9` | Serious access/integrity loss, high impact with low privileges | IDOR exposing other users' PII (`7.1`); privilege escalation (`8.7`); stored XSS on admin (`7.1`) |
+| **Medium** | `4.0 – 6.9` | Constrained impact or requiring user interaction/preconditions | Reflected XSS (`5.1`); CSRF on sensitive actions (`5.1`); SSRF with limited reach |
+| **Low** | `0.1 – 3.9` | Weak impact, defense-in-depth gaps, or low information leakage | Missing security headers (`2.6`); verbose errors without secrets; cookie security flags |
+| **Info / None** | `0.0` | Informational observation with no exploitable impact | Version disclosures, technology fingerprinting, public security.txt |
 
-Adjust with context:
+### Target Asset Criticality vs Finding Severity
 
-- **Exposure:** internet-facing and unauthenticated raises it; internal and
-  authenticated lowers it.
-- **Exploitability:** no preconditions raises it; needs a rare state or heavy
-  user interaction lowers it.
-- **Data sensitivity:** credentials/PII/PCI raises it; public data lowers it.
-- **Chains:** a low issue that enables a high one is reported with the chain's
-  impact, clearly attributed.
+- **Target Asset Criticality** (from engagement scope: `critical`, `high`, `medium`, `low`):
+  Defines the business criticality of the host/environment (e.g. production core vs dev sandbox).
+  In CVSS v4.0, this maps to the Environmental Security Requirements (`CR`, `IR`, `AR`).
+- **Finding Severity**:
+  Evaluated dynamically per vulnerability based on the technical vector. A low-impact finding
+  on a critical host remains a Low severity finding; an RCE on a low-criticality test server
+  is still intrinsically a Critical finding.
 
 Do not inflate: an open redirect is not account takeover; a missing header is not
 a breach. A well-calibrated medium is more credible than an inflated critical.

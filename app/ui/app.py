@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from rich.table import Table
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -162,17 +163,31 @@ class PlanProgressTracker(Collapsible):
     def __init__(self, **kwargs) -> None:
         self._content = Static("", markup=False, classes="progress-body")
         self._scroll = VerticalScroll(self._content, id="progress-scroll")
-        super().__init__(self._scroll, title="📋 Plan Progress", collapsed=True, **kwargs)
+        super().__init__(self._scroll, title="📋 Plan Progress", collapsed=False, **kwargs)
 
     def update_progress(self, phase: str, total_steps: int, steps_data: Sequence[dict[str, Any]]) -> None:
         if not steps_data or total_steps == 0:
             self.display = False
             return
         self.display = True
-        done_count = sum(1 for s in steps_data if s.get("status") in ("done", "ok", "recorded", "pass", "na"))
-        skipped_count = sum(1 for s in steps_data if s.get("status") == "skipped")
-        error_count = sum(1 for s in steps_data if s.get("status") in ("error", "denied", "fail"))
-        running_step = next((s for s in steps_data if s.get("status") == "running"), None)
+
+        done_count = sum(
+            1 for s in steps_data
+            if s.get("execution") == "completed" or s.get("status") in ("done", "ok", "recorded", "pass", "na", "fail")
+        )
+        skipped_count = sum(
+            1 for s in steps_data
+            if s.get("execution") == "skipped" or s.get("status") == "skipped"
+        )
+        error_count = sum(
+            1 for s in steps_data
+            if s.get("execution") == "error" or (s.get("status") in ("error", "denied") and s.get("outcome") != "fail")
+        )
+        findings_count = sum(
+            1 for s in steps_data
+            if s.get("outcome") == "fail" or (s.get("status") == "fail" and s.get("execution") != "error")
+        )
+        running_step = next((s for s in steps_data if s.get("execution") == "running" or s.get("status") == "running"), None)
         pct = int((done_count / total_steps) * 100) if total_steps > 0 else 0
 
         if running_step:
@@ -182,33 +197,63 @@ class PlanProgressTracker(Collapsible):
         else:
             remaining = total_steps - done_count - skipped_count - error_count
             running_info = f"{remaining} remaining"
-        self.title = f"📋 {phase.capitalize()} Progress: {done_count}/{total_steps} ({pct}%) · {running_info}"
 
-        body = Text()
-        body.append(f"{phase.capitalize()} Execution Steps ({done_count}/{total_steps} completed):\n\n", style=palette.MUTED)
+        findings_info = f" · {findings_count} finding{'s' if findings_count != 1 else ''}" if phase == "testing" and findings_count > 0 else ""
+        self.title = f"📋 {phase.capitalize()} Progress: {done_count}/{total_steps} ({pct}%){findings_info} · {running_info}"
+
+        table = Table.grid(expand=True, padding=(0, 1))
+        table.add_column("icon", no_wrap=True, width=2)
+        table.add_column("title", ratio=1, overflow="ellipsis")
+        table.add_column("status", no_wrap=True, width=16)
+        table.add_column("duration", no_wrap=True, justify="right", width=8)
+
         for s in steps_data:
+            exec_state = s.get("execution")
             st = s.get("status", "pending")
+            outcome = s.get("outcome")
             dur = s.get("duration_ms", 0)
-            dur_str = f" ({dur/1000:.1f}s)" if dur > 0 else ""
-            if st in ("done", "ok", "recorded", "pass", "na"):
-                icon, style = "✔ ", palette.SUCCESS
-                badge = f" [{st}{dur_str}]"
-            elif st == "running":
-                icon, style = "▶ ", palette.ACCENT
-                badge = " [running...]"
-            elif st == "skipped":
-                icon, style = "⊘ ", palette.WARNING
-                badge = " [skipped]"
-            elif st in ("error", "denied", "fail"):
-                icon, style = "✖ ", palette.ERROR
-                badge = f" [{st}{dur_str}]"
+            dur_str = f"{dur/1000:.1f}s" if dur > 0 else ""
+
+            # 1. Execution indicator icon
+            if exec_state == "completed" or (exec_state is None and st in ("done", "ok", "recorded", "pass", "na", "fail")):
+                icon, icon_style = "✔ ", palette.SUCCESS
+            elif exec_state == "running" or st == "running":
+                icon, icon_style = "▶ ", palette.ACCENT
+            elif exec_state == "skipped" or st == "skipped":
+                icon, icon_style = "⊘ ", palette.WARNING
+            elif exec_state == "error" or st in ("error", "denied"):
+                icon, icon_style = "✖ ", palette.ERROR
             else:
-                icon, style = "○ ", palette.DIM
-                badge = " [pending]"
-            body.append(f"  {icon}", style=style)
-            body.append(f"{s.get('ordinal')}. {s.get('title')}", style=style)
-            body.append(f"{badge}\n", style=palette.MUTED)
-        self._content.update(body)
+                icon, icon_style = "○ ", palette.DIM
+
+            # 2. Step title
+            title_text = Text(f"{s.get('ordinal')}. {s.get('title')}", style=icon_style)
+
+            # 3. Status column (security outcome or phase outcome)
+            status_text = Text()
+            if exec_state == "running" or st == "running":
+                status_text.append("[running...]", style=palette.ACCENT)
+            elif outcome == "fail" or (outcome is None and st == "fail"):
+                status_text.append("[fail]", style=palette.ERROR)
+            elif outcome == "pass" or (outcome is None and st == "pass"):
+                status_text.append("[pass]", style=palette.SUCCESS)
+            elif outcome == "na" or (outcome is None and st == "na"):
+                status_text.append("[na]", style=palette.DIM)
+            elif exec_state == "skipped" or st == "skipped":
+                status_text.append("[skipped]", style=palette.WARNING)
+            elif exec_state == "error" or st in ("error", "denied"):
+                status_text.append(f"[{st}]", style=palette.ERROR)
+            elif exec_state == "completed" or st in ("done", "ok", "recorded"):
+                status_text.append("[done]", style=palette.SUCCESS)
+            else:
+                status_text.append("[pending]", style=palette.DIM)
+
+            # 4. Duration column
+            duration_text = Text(dur_str, style=palette.MUTED)
+
+            table.add_row(Text(icon, style=icon_style), title_text, status_text, duration_text)
+
+        self._content.update(table)
         if running_step:
             try:
                 idx = steps_data.index(running_step)
@@ -298,51 +343,6 @@ class LiveStreamControllerImpl:
         self._box.finish(status, exit_code, duration_ms)
 
 
-class ModeBadge(Static):
-    """Clickable badge for toggling mode between interactive and auto."""
-
-    def on_click(self, event: events.Click) -> None:
-        event.stop()
-        if self.app is not None and hasattr(self.app, "action_toggle_mode"):
-            self.app.action_toggle_mode()
-
-
-class PermissionBadge(Static):
-    """Clickable badge for cycling permissions presets."""
-
-    def on_click(self, event: events.Click) -> None:
-        event.stop()
-        if self.app is not None and hasattr(self.app, "action_cycle_permissions"):
-            self.app.action_cycle_permissions()
-
-
-class ModePermissionBar(Horizontal):
-    """Dedicated interactive controls for Mode and Permissions beneath Composer."""
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(**kwargs)
-        self._mode_badge = ModeBadge("Mode: [interactive]", id="mode-badge", classes="control-badge")
-        self._perm_badge = PermissionBadge("Permissions: [ask]", id="permission-badge", classes="control-badge")
-
-    def compose(self) -> ComposeResult:
-        yield self._mode_badge
-        yield Static("·", classes="control-separator")
-        yield self._perm_badge
-
-    def update_settings(self, mode: str, permissions: str) -> None:
-        mode_color = palette.ACCENT if mode == "interactive" else palette.SECONDARY
-        perm_color = palette.WARNING if permissions == "ask" else (palette.SUCCESS if permissions == "configured" else palette.ERROR)
-        mode_text = Text()
-        mode_text.append("Mode: ", style=palette.MUTED)
-        mode_text.append(f"[{mode}]", style=mode_color)
-        self._mode_badge.update(mode_text)
-
-        perm_text = Text()
-        perm_text.append("Permissions: ", style=palette.MUTED)
-        perm_text.append(f"[{permissions}]", style=perm_color)
-        self._perm_badge.update(perm_text)
-
-
 class DylenApp(App[None]):
     """The Dylen Pentesting Tool console."""
 
@@ -374,29 +374,30 @@ class DylenApp(App[None]):
     .progress-body { height: auto; }
 
     #control-dock { height: auto; background: #141520; border-top: solid #23283b; }
-    #activity { height: 1; min-height: 1; max-height: 1; padding: 0 1; background: #141520; color: $accent; }
     #choice-bar { height: auto; max-height: 4; margin: 0; padding: 0 1; background: #181928; border: none; border-left: solid $accent; }
     #choice-bar:focus { background: #1d1e30; }
     #suggestions { height: auto; max-height: 8; margin: 0; padding: 0 1; background: #181928; border: none; border-left: solid #3b4261; }
-    #composer { height: 1; min-height: 1; max-height: 8; margin: 0; padding: 0 1; border: none; border-left: solid #3b4261; background: #141520; color: $foreground; }
-    #composer:focus { border: none; border-left: solid $accent; background: #161724; }
-    #composer:disabled { border: none; border-left: solid #23283b; color: #565f89; background: #13141d; }
-    #mode-permission-bar { height: 1; min-height: 1; max-height: 1; margin: 0; padding: 0 1; background: #161726; }
-    .control-badge { color: #a9b1d6; padding: 0 1; background: #1f2032; }
-    .control-badge:hover { color: $accent; background: #282a40; }
-    .control-badge:focus { color: $accent; background: #282a40; }
-    .control-separator { color: #3b4261; }
+    #execution-toolbar { height: 1; min-height: 1; max-height: 1; margin: 0 0 1 0; padding: 0 1; layout: horizontal; background: #141520; }
+    .toolbar-btn { width: auto; height: 1; margin: 0 1 0 0; padding: 0 1; background: rgb(26, 28, 43); border-left: solid #3b4261; }
+    .toolbar-btn:hover { background: rgb(37, 40, 61); color: rgb(240, 240, 245); }
+    #pause-btn { color: rgb(224, 175, 104); }
+    #stop-btn { color: rgb(247, 118, 142); }
+    #resume-btn { color: rgb(158, 206, 106); }
+    #composer { width: 100%; height: 1; min-height: 1; max-height: 8; margin: 0 0 1 0; padding: 0 1; border: none; border-left: solid #3b4261; background: #141520; color: $foreground; }
+    #composer:focus { border: none; border-left: solid $accent; background: #161724; margin: 0 0 1 0; }
+    #composer:disabled { border: none; border-left: solid #23283b; color: #565f89; background: #13141d; margin: 0 0 1 0; }
     #status { height: 1; min-height: 1; max-height: 1; padding: 0 1; background: #141520; }
 
     VerticalScroll { scrollbar-size-vertical: 1; scrollbar-color: #3b4261; scrollbar-color-hover: $accent; scrollbar-color-active: $accent; scrollbar-background: #141520; }
 
     .entry { height: auto; margin: 0 0 1 0; }
-    .assistant { height: auto; margin: 0 0 1 0; }
-    .thinking { height: auto; margin: 0 0 1 0; padding: 0; background: #13141f; border: none; border-left: solid #565f89; }
-    .thinking:focus { border: none; border-left: solid $accent; }
-    .thinking CollapsibleTitle { background: #171827; color: #787c99; padding: 0 1; }
-    .thinking CollapsibleTitle:hover { color: $accent; }
-    .thinking-body { height: auto; color: #787c99; padding: 0 1 1 1; background: #13141f; }
+    .thinking { height: auto; margin: 0 0 1 0; padding: 0; background: #161724; border: none; }
+    .thinking:focus { border: none; background: #161724; }
+    .thinking CollapsibleTitle { background: #161724; color: #565f89; padding: 0; border: none; }
+    .thinking CollapsibleTitle:hover { color: #787c99; background: #161724; }
+    .thinking CollapsibleTitle:focus { color: #787c99; background: #161724; text-style: none; }
+    .thinking Contents { padding: 0 0 0 2; background: #161724; border: none; }
+    .thinking-body { height: auto; color: #565f89; padding: 0; background: #161724; border: none; }
 
     Markdown MarkdownFence { height: auto; margin: 1 0; padding: 0 1; background: rgb(18, 19, 28); border-left: solid #7aa2f7; }
     Markdown MarkdownFence > Label { padding: 0 1; }
@@ -414,14 +415,16 @@ class DylenApp(App[None]):
     .stream-text { color: #798299; height: auto; }
 
     ListPickerScreen { align: center middle; background: rgb(19, 20, 28); }
-    #list-dialog { width: 74; max-height: 18; border: solid #3b4261; background: #181928; padding: 1 2; }
+    #list-dialog { width: 85%; max-width: 120; height: auto; max-height: 80%; border: solid #3b4261; background: #181928; padding: 1 2; }
     #list-title { color: $accent; padding-bottom: 1; }
     #list-filter { height: 3; margin-bottom: 1; border: solid #3b4261; background: #141520; }
-    #list-options { height: auto; max-height: 10; background: #181928; }
+    #list-options { height: auto; max-height: 22; background: #181928; }
     #list-hints { color: #565f89; padding-top: 1; text-align: center; }
     """
 
     BINDINGS = [
+        Binding("escape", "pause_testing", "Pause", show=True, priority=True),
+        Binding("ctrl+x", "pause_testing", "Pause", show=False, priority=True),
         Binding("ctrl+c", "request_quit", "Quit", show=False, priority=True),
         Binding("ctrl+q", "request_quit", "Quit", show=False),
         Binding("ctrl+m", "toggle_mode", "Toggle Mode", show=False, priority=True),
@@ -437,6 +440,7 @@ class DylenApp(App[None]):
         super().__init__()
         self.runtime = runtime
         self._pending: asyncio.Future[str] | None = None
+        self._pause_requested: bool = False
         self._error_count = 0
         self._status: dict[str, str] = {}
         self._activity: str | None = None
@@ -455,19 +459,24 @@ class DylenApp(App[None]):
         self._agent_percent: int = 50
         self._split_presets: list[int] = [50, 70, 30]
         self._split_preset_idx: int = 0
-        self._activity_widget: Static | None = None
         self._choice_widget: ChoiceBar | None = None
-        self._mode_permission_bar: ModePermissionBar | None = None
         self._status_widget: Static | None = None
         self._suggestions_widget: Static | None = None
         self._suggestions: list[str] = []
         self._suggestion_index: int = 0
         self._composer: Composer | None = None
+        self._execution_toolbar: Horizontal | None = None
+        self._pause_btn: Static | None = None
+        self._stop_btn: Static | None = None
+        self._resume_btn: Static | None = None
+        self._execution_state: str = "idle"
         self._thinking_body: Static | None = None
         self._thinking_buffer: str = ""
         self._current_thinking_collapsible: Collapsible | None = None
         self._scroll_pending_panels: set[int] = set()
         self._flow: Any = None
+        self._pause_requested: bool = False
+        self._stop_requested: bool = False
         # Interactive inline choice state
         self._choice_future: asyncio.Future[str] | None = None
         self._choice_command_handler: Any = None
@@ -492,11 +501,15 @@ class DylenApp(App[None]):
             id="workspace",
         )
         yield Vertical(
-            Static("", id="activity"),
             ChoiceBar(id="choice-bar"),
             Static("", id="suggestions"),
+            Horizontal(
+                Static("⏸ Pause [Esc]", id="pause-btn", classes="toolbar-btn"),
+                Static("⏹ Stop", id="stop-btn", classes="toolbar-btn"),
+                Static("⏵ Resume", id="resume-btn", classes="toolbar-btn"),
+                id="execution-toolbar",
+            ),
             Composer(placeholder=PLACEHOLDER, id="composer", history_path=history_path()),
-            ModePermissionBar(id="mode-permission-bar"),
             id="control-dock",
         )
         yield Static("", id="status")
@@ -511,22 +524,24 @@ class DylenApp(App[None]):
         self._discuss_header = self.query_one("#discuss-header", Static)
         self._discuss_scroll = self.query_one("#discuss-scroll", VerticalScroll)
         self._plan_progress = self.query_one("#plan-progress", PlanProgressTracker)
-        self._activity_widget = self.query_one("#activity", Static)
         self._choice_widget = self.query_one("#choice-bar", ChoiceBar)
-        self._mode_permission_bar = self.query_one("#mode-permission-bar", ModePermissionBar)
         self._suggestions_widget = self.query_one("#suggestions", Static)
+        self._execution_toolbar = self.query_one("#execution-toolbar", Horizontal)
+        self._pause_btn = self.query_one("#pause-btn", Static)
+        self._stop_btn = self.query_one("#stop-btn", Static)
+        self._resume_btn = self.query_one("#resume-btn", Static)
         self._composer = self.query_one("#composer", Composer)
         self._status_widget = self.query_one("#status", Static)
         self._choice_widget.display = False
         self._plan_progress.display = False
         self._suggestions_widget.display = False
+        self.set_execution_state("idle")
         self.register_theme(DYLEN_THEME)
         self.theme = "dylen"
         self._detach_console_handlers()
-        self._composer.disabled = True
+        self._composer.disabled = False
         self._render_topbar()
         self._render_status()
-        self._render_mode_permission_bar()
         self.set_split_mode(False)
         self._write_intro()
         self.run_worker(self._run_flow(), exclusive=True, name="flow")
@@ -563,6 +578,13 @@ class DylenApp(App[None]):
     def write_discuss(self, content: object) -> None:
         """Append directly to the discuss panel."""
         self.write(content, target="discuss")
+
+    def clear(self, target: str = "all") -> None:
+        """Clear messages from agent, discuss, or all panels."""
+        if target in ("discuss", "all") and self._discuss_scroll is not None:
+            self._discuss_scroll.remove_children()
+        if target in ("agent", "all") and self._agent_scroll is not None:
+            self._agent_scroll.remove_children()
 
     def set_split_mode(self, enabled: bool) -> None:
         """Toggle between single-panel (discuss only) and dual-panel split mode."""
@@ -633,6 +655,8 @@ class DylenApp(App[None]):
         """Mount an expandable plan accordion in the discuss panel and return its controller."""
         if self._discuss_scroll is None:
             raise RuntimeError("Discuss scroll panel not mounted")
+        self._collapse_pending_thinking()
+        self.activity(None)
         body = Markdown(markdown_text, classes="plan-markdown")
         accordion = PlanAccordion(body, title=title, collapsed=False)
         self._discuss_scroll.mount(accordion)
@@ -644,6 +668,19 @@ class DylenApp(App[None]):
         if self._plan_progress is not None:
             self._plan_progress.update_progress(phase, total_steps, steps_data)
 
+    @staticmethod
+    def _split_thinking(raw: str) -> tuple[str, str]:
+        """Split raw reasoning into the first line (title) and the rest (body)."""
+        stripped = raw.strip()
+        if not stripped:
+            return "thinking…", ""
+        if "\n" in stripped:
+            first_line, rest = stripped.split("\n", 1)
+            first_line = first_line.strip()
+            rest = rest.strip()
+            return first_line or "thinking…", rest
+        return stripped, ""
+
     def begin_thinking(self) -> None:
         """Start a collapsible reasoning block in the discuss panel."""
         if self._discuss_scroll is None:
@@ -651,9 +688,10 @@ class DylenApp(App[None]):
         self._collapse_pending_thinking()
         self.activity("thinking…")
         body = Static("", markup=False, classes="thinking-body")
+        body.display = False
         self._thinking_body = body
         self._thinking_buffer = ""
-        collapsible = Collapsible(body, title="✻ Thinking…", collapsed=False, classes="thinking")
+        collapsible = Collapsible(body, title="thinking…", collapsed=False, classes="thinking")
         self._current_thinking_collapsible = collapsible
         self._discuss_scroll.mount(collapsible)
         self._scroll_end(self._discuss_scroll)
@@ -663,24 +701,45 @@ class DylenApp(App[None]):
         if self._thinking_body is None:
             self.begin_thinking()
         self._thinking_buffer += text
+        title, body_text = self._split_thinking(self._thinking_buffer)
+        if self._current_thinking_collapsible is not None:
+            self._current_thinking_collapsible.title = title
         if self._thinking_body is not None:
-            self._thinking_body.update(self._thinking_buffer)
+            if body_text:
+                self._thinking_body.update(body_text)
+                self._thinking_body.display = True
+            else:
+                self._thinking_body.display = False
         if self._discuss_scroll is not None:
             self._scroll_end(self._discuss_scroll)
 
     def end_thinking(self) -> None:
-        """Finish streaming reasoning deltas; keep the block open until output is pasted."""
-        if self._current_thinking_collapsible is not None:
-            self._current_thinking_collapsible.title = "✻ Reasoning"
-        self._thinking_body = None
-        self._thinking_buffer = ""
+        """Finish streaming reasoning deltas; collapse the block and clear activity."""
+        self._collapse_pending_thinking()
+        self.activity(None)
 
     def _collapse_pending_thinking(self) -> None:
-        """Collapse the reasoning block now that output is being pasted."""
+        """Collapse and finalize the reasoning block now that output or next stage is starting."""
         if self._current_thinking_collapsible is not None:
-            self._current_thinking_collapsible.title = ""
-            self._current_thinking_collapsible.collapsed = True
+            raw = self._thinking_buffer.strip()
+            if not raw:
+                try:
+                    self._current_thinking_collapsible.remove()
+                except Exception:
+                    pass
+            else:
+                title, body_text = self._split_thinking(raw)
+                self._current_thinking_collapsible.title = title
+                self._current_thinking_collapsible.collapsed = True
+                if self._thinking_body is not None:
+                    if body_text:
+                        self._thinking_body.update(body_text)
+                        self._thinking_body.display = True
+                    else:
+                        self._thinking_body.display = False
             self._current_thinking_collapsible = None
+            self._thinking_body = None
+            self._thinking_buffer = ""
 
     def _scroll_end(self, panel: VerticalScroll | None = None) -> None:
         """Follow the newest entry in the target panel."""
@@ -705,18 +764,14 @@ class DylenApp(App[None]):
             self._scroll_end(self._agent_scroll)
 
     def activity(self, message: str | None) -> None:
-        """Show or clear the activity indicator."""
+        """Show or clear the activity indicator in the status bar."""
         self._activity = message
         if message is None:
             if self._spinner_timer is not None:
                 self._spinner_timer.stop()
                 self._spinner_timer = None
-            if self._activity_widget is not None:
-                self._activity_widget.update("")
             self._render_status()
             return
-        if self._activity_widget is not None:
-            self._activity_widget.update(Text.assemble((f"{SPINNER[self._frame]} ", palette.ACCENT), (self._activity, palette.FOREGROUND)))
         if self._spinner_timer is None:
             self._spinner_timer = self.set_interval(0.12, self._tick_spinner)
         self._tick_spinner()
@@ -726,7 +781,6 @@ class DylenApp(App[None]):
         self._status.update({key: value for key, value in fields.items() if value is not None})
         self._render_topbar()
         self._render_status()
-        self._render_mode_permission_bar()
 
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
         """Read composed text from the composer (multi-line allowed)."""
@@ -742,7 +796,8 @@ class DylenApp(App[None]):
         try:
             value = await self._pending
         finally:
-            composer.disabled = True
+            composer.load_text("")
+            composer.placeholder = ""
             self._pending = None
         if value.strip():
             self.write(Text.assemble(("❯ ", palette.ACCENT), (value, palette.FOREGROUND)))
@@ -850,13 +905,20 @@ class DylenApp(App[None]):
         if model:
             text.append(f"● {model}", style=palette.ACCENT)
             text.append("   ")
+        mode = self._status.get("mode", "interactive")
+        mode_style = palette.ACCENT if mode == "interactive" else palette.SECONDARY
+        text.append("mode: ", style=palette.MUTED)
+        text.append(f"[{mode}]", style=mode_style)
+        text.append("   ")
         phase = self._status.get("phase")
         if phase:
+            text.append("phase: ", style=palette.MUTED)
             text.append(f"[{phase}]", style=palette.SECONDARY)
             text.append("   ")
         perm = self._status.get("permissions")
         if perm:
             perm_style = palette.WARNING if perm == "ask" else (palette.SUCCESS if perm == "configured" else palette.ERROR)
+            text.append("permissions: ", style=palette.MUTED)
             text.append(f"[{perm}]", style=perm_style)
             text.append("   ")
         cov = self._status.get("coverage")
@@ -868,19 +930,10 @@ class DylenApp(App[None]):
             text.append(usage, style=palette.MUTED)
         self._status_widget.update(text)
 
-    def _render_mode_permission_bar(self) -> None:
-        if self._mode_permission_bar is None:
-            return
-        mode = self._status.get("mode", "interactive")
-        perm = self._status.get("permissions", "ask")
-        self._mode_permission_bar.update_settings(mode, perm)
-
     def _tick_spinner(self) -> None:
         if not self._activity:
             return
         self._frame = (self._frame + 1) % len(SPINNER)
-        if self._activity_widget is not None:
-            self._activity_widget.update(Text.assemble((f"{SPINNER[self._frame]} ", palette.ACCENT), (self._activity, palette.FOREGROUND)))
         self._render_status()
 
     def action_toggle_mode(self) -> None:
@@ -890,7 +943,6 @@ class DylenApp(App[None]):
         self._status["mode"] = nxt
         if self._flow is not None and hasattr(self._flow, "set_mode"):
             self._flow.set_mode(nxt)
-        self._render_mode_permission_bar()
         self._render_status()
         self.notify(f"Mode switched to {nxt}", timeout=2)
 
@@ -903,7 +955,6 @@ class DylenApp(App[None]):
         self._status["permissions"] = nxt
         if self._flow is not None and hasattr(self._flow, "set_permissions_preset"):
             self.run_worker(self._flow.set_permissions_preset(nxt), name="set_perm")
-        self._render_mode_permission_bar()
         self._render_status()
         self.notify(f"Permissions preset switched to {nxt}", timeout=2)
 
@@ -920,8 +971,32 @@ class DylenApp(App[None]):
                 if self._choice_command_handler:
                     self.run_worker(self._run_choice_command(text), name="choice_cmd")
                     return
+            if self._composer is not None:
+                self._composer.load_text("")
+                self._composer.placeholder = ""
             if self._pending is not None and not self._pending.done():
                 self._pending.set_result(text)
+                return
+
+            if not text:
+                return
+
+            if text.lower() in ("/pause", "pause"):
+                self.action_pause_testing()
+                return
+            if text.lower() in ("/stop", "stop"):
+                self.action_stop_testing()
+                return
+            if text.lower() in ("/resume", "resume", "/continue", "continue"):
+                self.action_resume_testing()
+                return
+
+            if self._flow is not None:
+                self.write(Text.assemble(("❯ ", palette.ACCENT), (text, palette.FOREGROUND)), target="discuss")
+                if text.startswith("/"):
+                    self.run_worker(self._flow.handle_command(text), name="live_cmd")
+                else:
+                    self.run_worker(self._flow.handle_live_message(text), name="live_discuss")
         except Exception:
             logger.exception("Composer submit handler failed")
 
@@ -994,11 +1069,21 @@ class DylenApp(App[None]):
             if widget:
                 widget.display = False
             return
+        total = len(self._suggestions)
+        max_visible = 8
+        if total <= max_visible:
+            start_idx = 0
+            visible = self._suggestions
+        else:
+            start_idx = max(0, min(self._suggestion_index - max_visible // 2, total - max_visible))
+            visible = self._suggestions[start_idx : start_idx + max_visible]
+
         lines = Text()
-        for index, command in enumerate(self._suggestions[:8]):
-            if index:
+        for idx, command in enumerate(visible):
+            actual_idx = start_idx + idx
+            if idx:
                 lines.append("\n")
-            is_active = (index == self._suggestion_index)
+            is_active = (actual_idx == self._suggestion_index)
             prefix = "❯ " if is_active else "  "
             cmd_style = palette.ACCENT if is_active else palette.FOREGROUND
             lines.append(f"{prefix}{command:<16}", style=cmd_style)
@@ -1024,6 +1109,104 @@ class DylenApp(App[None]):
                     self._composer.disabled = True
                 if self._choice_widget:
                     self._choice_widget.focus()
+
+    def set_execution_state(self, state: str) -> None:
+        """Update the execution state: 'idle' (hidden), 'running' (pause/stop), or 'paused' (resume/stop)."""
+        self._execution_state = state
+        self._update_execution_toolbar()
+
+    def _update_execution_toolbar(self) -> None:
+        """Render the toolbar buttons to match the current execution lifecycle state."""
+        if self._execution_toolbar is None:
+            return
+        if self._execution_state == "running":
+            self._execution_toolbar.display = True
+            if self._pause_btn:
+                self._pause_btn.display = True
+                self._pause_btn.update("⏸ Pause [Esc]")
+            if self._stop_btn:
+                self._stop_btn.display = True
+                self._stop_btn.update("⏹ Stop")
+            if self._resume_btn:
+                self._resume_btn.display = False
+        elif self._execution_state == "paused":
+            self._execution_toolbar.display = True
+            if self._pause_btn:
+                self._pause_btn.display = False
+            if self._resume_btn:
+                self._resume_btn.display = True
+                self._resume_btn.update("⏵ Resume")
+            if self._stop_btn:
+                self._stop_btn.display = True
+                self._stop_btn.update("⏹ Stop")
+        else:
+            self._execution_toolbar.display = False
+            if self._pause_btn:
+                self._pause_btn.display = False
+            if self._stop_btn:
+                self._stop_btn.display = False
+            if self._resume_btn:
+                self._resume_btn.display = False
+
+    def is_pause_requested(self) -> bool:
+        return self._pause_requested
+
+    def request_pause(self) -> None:
+        self._pause_requested = True
+        self.notify("Pausing execution after current step…", severity="warning", timeout=3)
+        self.write(Text("⏸ Pause requested; stopping after current step…", style=palette.WARNING), target="discuss")
+
+    def clear_pause_request(self) -> None:
+        self._pause_requested = False
+
+    def is_stop_requested(self) -> bool:
+        return self._stop_requested
+
+    def request_stop(self) -> None:
+        self._stop_requested = True
+        self.notify("Stopping execution…", severity="error", timeout=3)
+        self.write(Text("⏹ Stop requested; canceling active pass…", style=palette.ERROR), target="discuss")
+
+    def clear_stop_request(self) -> None:
+        self._stop_requested = False
+
+    def action_pause_testing(self) -> None:
+        if self._execution_state == "running":
+            self.request_pause()
+            if self._pause_btn:
+                self._pause_btn.update("⏸ Pausing…")
+
+    def action_stop_testing(self) -> None:
+        if self._execution_state == "running":
+            self.request_stop()
+            if self._stop_btn:
+                self._stop_btn.update("⏹ Stopping…")
+        elif self._execution_state == "paused":
+            self.clear_pause_request()
+            self.clear_stop_request()
+            if self._flow is not None and hasattr(self._flow, "_paused_test_queue"):
+                self._flow._paused_test_queue = None
+            self.set_execution_state("idle")
+            self.notify("Paused execution canceled.", severity="information", timeout=3)
+            self.write(Text("⏹ Paused execution canceled.", style=palette.ERROR), target="discuss")
+
+    def action_resume_testing(self) -> None:
+        if self._execution_state == "paused":
+            if self._resume_btn:
+                self._resume_btn.update("⏵ Resuming…")
+            if self._flow is not None:
+                self.run_worker(self._flow.handle_command("/resume"), name="resume_cmd")
+        elif self._flow is not None:
+            self.run_worker(self._flow.handle_command("/resume"), name="resume_cmd")
+
+    def on_click(self, event: events.Click) -> None:
+        widget_id = getattr(event.widget, "id", None)
+        if widget_id == "pause-btn":
+            self.action_pause_testing()
+        elif widget_id == "stop-btn":
+            self.action_stop_testing()
+        elif widget_id == "resume-btn":
+            self.action_resume_testing()
 
     def action_request_quit(self) -> None:
         self.exit()

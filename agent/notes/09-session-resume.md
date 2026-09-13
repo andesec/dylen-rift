@@ -27,17 +27,20 @@ is now implemented, so a restart no longer strands a run.
 - Model and thinking level come from the session row; the permission preset
   resets to `ask` (the preset is not persisted per session).
 
-## Continuing a run
+## Continuing a run & Universal Continuity
 
-`_resume()` inspects the newest research and testing plans and their step statuses:
+`_resume()` inspects the newest research and testing plans and their exact lifecycle status:
 
-- research steps pending → execute them, then offer to generate and run testing;
-- testing steps pending → execute them, then resume the executor loop;
-- research complete, no testing → offer to generate and run testing;
-- testing complete → offer the executor loop to finish findings.
+- **Research draft pending review** (`status == "draft"`) → mounts the plan review accordion (`[approve, edit, reject, quit]`); upon approval, executes steps, debriefs, and prompts for testing choices.
+- **Research approved with pending steps** (`status == "approved"`) → executes remaining pending steps, debriefs, and prompts for testing choices.
+- **Research complete, no testing plan** → presents the Reconnaissance Debrief and prompts testing options (Full WSTG / Custom Slice / Discuss).
+- **Testing draft pending review** (`status == "draft"`) → mounts the testing plan review accordion; upon approval, presents testing run options (slice / single / full / custom) and executes the matrix.
+- **Testing approved with unresolved tests** → computes remaining tests from `test_outcomes` and prompts to continue testing.
+- **Target authorized, no plans yet** → prompts to generate and execute the research reconnaissance plan.
 
-Observations for the executor loop are reconstructed from `plan_steps.result_summary`.
-`_run_executor()` is shared by `run_testing()` and the resume path.
+Observations are reconstructed from `plan_steps.result_summary`.
+Testing progress and remaining queue are computed deterministically from `test_outcomes`.
+Dual-panel activity and conversational history (actions, findings, outcomes, messages) are replayed in full on resume.
 
 ## Session created at first input (2026-09-12 update)
 

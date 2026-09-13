@@ -20,7 +20,14 @@ from rich.text import Text
 
 from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.prompts import EXECUTOR_SYSTEM, matching_skill_material
-from app.agent.schemas import AgentDecision, FindingAction, FinishAction, RecordTestAction, ShellAction, action_from_json
+from app.agent.schemas import (
+    AgentDecision,
+    FindingAction,
+    FinishAction,
+    RecordTestAction,
+    ShellAction,
+    action_from_json,
+)
 from app.agent.streaming import run_agent_streamed
 from app.storage.models import FrameworkTest, PlanStep
 from app.storage.repositories import Repositories
@@ -72,57 +79,101 @@ async def execute_plan(
         for s in sorted_steps
     ]
     ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+    ui.set_execution_state("running")
 
-    for position, step in enumerate(sorted_steps):
-        steps_data[position]["status"] = "running"
-        ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
-        started_step = time.monotonic()
+    try:
+        for position, step in enumerate(sorted_steps):
+            if ui.is_pause_requested() or ui.is_stop_requested():
+                summary.stopped_early = True
+                if ui.is_pause_requested():
+                    ui.clear_pause_request()
+                    ui.set_execution_state("paused")
+                    ui.write(Text("Research paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_markdown("**Research Paused**: Execution paused at your request.", target="discuss")
+                if ui.is_stop_requested():
+                    ui.clear_stop_request()
+                    ui.set_execution_state("idle")
+                    ui.write(Text("Research stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_markdown("**Research Stopped**: Execution stopped at your request.", target="discuss")
+                return summary
 
-        ui.write(Text.assemble((f"{phase} {step.ordinal}  ", palette.MUTED), (step.title, palette.ACCENT)), target="agent")
-        ui.write_markdown(f"**Step {step.ordinal}**: {step.title}", target="discuss")
-        try:
-            action = action_from_json(step.action_json)
-        except Exception:
-            logger.exception("Stored plan step action could not be parsed")
-            await repositories.plans.set_step_status(step.id, "error", "invalid stored action")
-            steps_data[position]["status"] = "error"
+            steps_data[position]["status"] = "running"
             ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
-            continue
+            started_step = time.monotonic()
 
-        if isinstance(action, ShellAction):
-            stream = ui.start_live_command(action.command)
-            observation = await dispatcher.dispatch(
-                action,
-                plan_step_id=step.id,
-                phase=phase,
-                target=step.target,
-                on_chunk=stream.append_chunk,
-            )
-            step_duration_ms = int((time.monotonic() - started_step) * 1000)
-            stream.finish(observation.status, observation.exit_code, step_duration_ms)
-        else:
-            observation = await dispatcher.dispatch(
-                action,
-                plan_step_id=step.id,
-                phase=phase,
-                target=step.target,
-            )
-            step_duration_ms = int((time.monotonic() - started_step) * 1000)
+            ui.write(Text.assemble((f"{phase} {step.ordinal}  ", palette.MUTED), (step.title, palette.ACCENT)), target="agent")
+            step_md = f"**Step {step.ordinal}**: {step.title}"
+            if step.purpose:
+                step_md += f"\n\n*Objective*: {step.purpose}"
+            if step.expected_info:
+                step_md += f"\n\n*Signal to observe*: {step.expected_info}"
+            ui.write_markdown(step_md, target="discuss")
+            try:
+                action = action_from_json(step.action_json)
+            except Exception:
+                logger.exception("Stored plan step action could not be parsed")
+                await repositories.plans.set_step_status(step.id, "error", "invalid stored action")
+                steps_data[position]["status"] = "error"
+                ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+                continue
+
+            if ui.is_pause_requested() or ui.is_stop_requested():
+                summary.stopped_early = True
+                if ui.is_pause_requested():
+                    ui.clear_pause_request()
+                    ui.set_execution_state("paused")
+                    ui.write(Text("Research paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_markdown("**Research Paused**: Execution paused at your request.", target="discuss")
+                if ui.is_stop_requested():
+                    ui.clear_stop_request()
+                    ui.set_execution_state("idle")
+                    ui.write(Text("Research stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_markdown("**Research Stopped**: Execution stopped at your request.", target="discuss")
+                return summary
+
+            if isinstance(action, ShellAction):
+                stream = ui.start_live_command(action.command)
+                observation = await dispatcher.dispatch(
+                    action,
+                    plan_step_id=step.id,
+                    phase=phase,
+                    target=step.target,
+                    on_chunk=stream.append_chunk,
+                )
+                step_duration_ms = int((time.monotonic() - started_step) * 1000)
+                stream.finish(observation.status, observation.exit_code, step_duration_ms)
+            else:
+                observation = await dispatcher.dispatch(
+                    action,
+                    plan_step_id=step.id,
+                    phase=phase,
+                    target=step.target,
+                )
+                step_duration_ms = int((time.monotonic() - started_step) * 1000)
+
             ui.write(_observation_text(observation), target="agent")
+            if observation.status in ("ok", "recorded"):
+                ui.write_markdown(f"✓ **Step {step.ordinal} Complete**: Observation recorded.", target="discuss")
+            elif observation.status == "denied":
+                ui.write_markdown(f"⚠️ **Step {step.ordinal} Scope Notice**: Action was denied by ScopeGate (out of scope).", target="discuss")
+            elif observation.status in FAILURE_STATUSES:
+                ui.write_markdown(f"⚠️ **Step {step.ordinal} Notice**: Step concluded with `{observation.status}`.", target="discuss")
+            saved = observation.persisted or observation.summary
+            status_mapped = "done" if observation.status in ("recorded", "ok") else observation.status
+            await repositories.plans.set_step_status(step.id, status_mapped, saved)
+            summary.observations.append(f"[{step.title}]\n{observation.summary}")
+            summary.action_count += 1
 
-        saved = observation.persisted or observation.summary
-        status_mapped = _step_status(observation.status)
-        await repositories.plans.set_step_status(step.id, status_mapped, saved)
-        summary.observations.append(f"[{step.title}]\n{observation.summary}")
-        summary.action_count += 1
+            steps_data[position]["status"] = status_mapped
+            steps_data[position]["duration_ms"] = step_duration_ms
+            ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
 
-        steps_data[position]["status"] = status_mapped
-        steps_data[position]["duration_ms"] = step_duration_ms
-        ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
-
-        if stop_on_failure and position == 0 and observation.status in (FAILURE_STATUSES - {"denied", "skipped"}):
-            summary.stopped_early = True
-            return summary
+            if stop_on_failure and position == 0 and observation.status in (FAILURE_STATUSES - {"denied", "skipped"}):
+                summary.stopped_early = True
+                return summary
+    finally:
+        if not summary.stopped_early:
+            ui.set_execution_state("idle")
     return summary
 
 
@@ -138,6 +189,7 @@ class MatrixSummary:
     resolved: int = 0
     failed: int = 0
     finished_early: bool = False
+    remaining_queue: list[FrameworkTest] = field(default_factory=list)
 
 
 async def run_test_matrix(
@@ -154,51 +206,118 @@ async def run_test_matrix(
     observations: Sequence[str],
     scope_text: str,
     max_turns_per_test: int = TEST_TURNS,
+    limit: int | None = None,
+    test_refs: Sequence[str] | None = None,
 ) -> MatrixSummary:
-    """Run the framework catalog tier by tier, resolving every test.
+    """Run the framework catalog tier by tier, resolving tests in the requested slice.
 
-    Tiers always execute critical → high → medium → low. Tests already resolved
-    by an earlier run are skipped, so the matrix is resumable; a test that reaches
-    no conclusion inside its turn budget is recorded ``skipped`` with a reason so
-    nothing is silently dropped.
+    Tiers execute critical → high → medium → low. Tests already resolved
+    by an earlier run are skipped during full runs, but if specific test_refs
+    or an un-run slice are requested, tests execute directly.
     """
     summary = MatrixSummary()
     everything = await repositories.framework_tests.list_for_version(framework, version)
-    catalog = [test for test in everything if test.tier in tiers]
+    outcomes = {
+        row.test_ref: row.status
+        for row in await repositories.test_outcomes.list_for_session(dispatcher.session_id)
+    }
+
+    if test_refs:
+        ref_set = {ref.strip().upper() for ref in test_refs}
+        catalog = [
+            test for test in everything
+            if test.test_ref.upper() in ref_set
+            or any(test.test_ref.upper().endswith(f"-{ref}") for ref in ref_set)
+            or any(test.category_code.upper() == ref for ref in ref_set)
+        ]
+    else:
+        tier_weights = {tier: idx for idx, tier in enumerate(TIER_ORDER)}
+        catalog = [test for test in everything if test.tier in tiers]
+        catalog.sort(key=lambda t: (tier_weights.get(t.tier, 99), t.ordinal))
+        if limit is not None and limit > 0:
+            unresolved = [t for t in catalog if outcomes.get(t.test_ref) in (None, "pending")]
+            if unresolved:
+                catalog = unresolved[:limit]
+            else:
+                catalog = catalog[:limit]
+
     summary.total = len(catalog)
 
+    if not catalog:
+        ui.write(Text("No framework tests match the requested selection.", style=palette.WARNING), target="agent")
+        ui.write_markdown("No framework tests matched the selected slice or tiers.", target="discuss")
+        return summary
+
+    queue = list(catalog)
     steps_data = [
         {
             "ordinal": idx + 1,
             "ref": test.test_ref,
             "title": f"[{test.test_ref}] {test.title}",
+            "execution": "pending",
+            "outcome": None,
             "status": "pending",
             "duration_ms": 0,
         }
-        for idx, test in enumerate(catalog)
+        for idx, test in enumerate(queue)
     ]
-    for idx, test in enumerate(catalog):
-        existing = await repositories.test_outcomes.get(dispatcher.session_id, test.test_ref)
-        if existing is not None and existing.status != "pending":
-            steps_data[idx]["status"] = "done" if existing.status in ("pass", "na") else ("fail" if existing.status == "fail" else existing.status)
-    ui.update_plan_progress(phase="testing", total_steps=len(catalog), steps_data=steps_data)
+    for idx, test in enumerate(queue):
+        existing_status = outcomes.get(test.test_ref)
+        if existing_status and existing_status != "pending" and not test_refs:
+            steps_data[idx]["execution"] = "completed" if existing_status in ("pass", "na", "fail") else existing_status
+            steps_data[idx]["outcome"] = existing_status
+            steps_data[idx]["status"] = "done" if existing_status in ("pass", "na") else existing_status
+    ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
+    ui.set_execution_state("running")
 
-    for tier in [tier for tier in TIER_ORDER if tier in tiers]:
-        tests = [test for test in catalog if test.tier == tier]
-        if not tests:
-            continue
-        ui.write(Text.assemble((f"tier {tier}  ", palette.SECONDARY), (f"{len(tests)} framework tests", palette.ACCENT)), target="agent")
-        ui.write_markdown(f"**Starting Tier {tier.capitalize()}** — {len(tests)} framework tests", target="discuss")
-        for test in tests:
-            existing = await repositories.test_outcomes.get(dispatcher.session_id, test.test_ref)
-            if existing is not None and existing.status != "pending":
+    current_tier: str | None = None
+
+    try:
+        for queue_idx, test in enumerate(queue):
+            if ui.is_pause_requested() or ui.is_stop_requested():
+                summary.finished_early = True
+                summary.remaining_queue = queue[queue_idx:]
+                if ui.is_pause_requested():
+                    ui.clear_pause_request()
+                    ui.set_execution_state("paused")
+                    ui.write(Text("Testing paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_markdown(f"**Testing Paused**: Paused before `{test.test_ref}`. {len(summary.remaining_queue)} tests remaining in queue.", target="discuss")
+                if ui.is_stop_requested():
+                    ui.clear_stop_request()
+                    ui.set_execution_state("idle")
+                    ui.write(Text("Testing stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user before `{test.test_ref}`.", target="discuss")
+                return summary
+
+            if test.tier != current_tier:
+                current_tier = test.tier
+                ui.write(Text.assemble((f"tier {test.tier}  ", palette.SECONDARY), (f"{test.test_ref} — {test.title}", palette.ACCENT)), target="agent")
+                ui.write_markdown(f"**Starting Tier {test.tier.capitalize()}** — {test.test_ref}", target="discuss")
+
+            existing_status = outcomes.get(test.test_ref)
+            if not test_refs and existing_status and existing_status != "pending":
                 summary.resolved += 1
-                if existing.status == "fail":
+                if existing_status == "fail":
                     summary.failed += 1
                 continue
-            step_idx = catalog.index(test)
-            steps_data[step_idx]["status"] = "running"
-            ui.update_plan_progress(phase="testing", total_steps=len(catalog), steps_data=steps_data)
+
+            steps_data[queue_idx]["execution"] = "running"
+            steps_data[queue_idx]["status"] = "running"
+            ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
+
+            completed_outcomes = [
+                f"- {s.get('ref')}: {s.get('outcome') or s.get('status')}"
+                for s in steps_data[:queue_idx]
+                if s.get("outcome") or s.get("status") not in ("pending", "running")
+            ]
+            completed_summary = "\n".join(completed_outcomes) if completed_outcomes else "(none yet)"
+            upcoming_summary = ", ".join(t.test_ref for t in queue[queue_idx + 1:queue_idx + 4]) or "(none)"
+            plan_context = (
+                f"Testing Plan Progress: Test {queue_idx + 1} of {len(queue)} in this execution pass.\n"
+                f"Prior Test Outcomes in Session:\n{completed_summary}\n"
+                f"Upcoming Tests in Queue: {upcoming_summary}"
+            )
+
             started_test = time.monotonic()
             status = await _run_single_test(
                 agent=agent,
@@ -211,19 +330,68 @@ async def run_test_matrix(
                 observations=observations,
                 scope_text=scope_text,
                 max_turns=max_turns_per_test,
+                plan_context=plan_context,
             )
             duration_ms = int((time.monotonic() - started_test) * 1000)
+
+            if status in ("paused", "stopped"):
+                summary.finished_early = True
+                summary.remaining_queue = queue[queue_idx:]
+                steps_data[queue_idx]["execution"] = "pending"
+                steps_data[queue_idx]["status"] = "pending"
+                ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
+                if ui.is_pause_requested() or status == "paused":
+                    ui.clear_pause_request()
+                    ui.set_execution_state("paused")
+                    ui.write(Text("Testing paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_markdown(f"**Testing Paused**: Paused during `{test.test_ref}`. {len(summary.remaining_queue)} test(s) remaining in queue.", target="discuss")
+                if ui.is_stop_requested() or status == "stopped":
+                    ui.clear_stop_request()
+                    ui.set_execution_state("idle")
+                    ui.write(Text("Testing stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user during `{test.test_ref}`.", target="discuss")
+                return summary
+
             summary.resolved += 1
             if status == "fail":
                 summary.failed += 1
-            mapped = "done" if status in ("pass", "na", "finish") else ("fail" if status == "fail" else status)
-            steps_data[step_idx]["status"] = mapped
-            steps_data[step_idx]["duration_ms"] = duration_ms
-            ui.update_plan_progress(phase="testing", total_steps=len(catalog), steps_data=steps_data)
+            mapped_exec = "completed" if status in ("pass", "na", "fail", "finish") else status
+            mapped_status = "done" if status in ("pass", "na", "finish") else status
+            steps_data[queue_idx]["execution"] = mapped_exec
+            steps_data[queue_idx]["outcome"] = status
+            steps_data[queue_idx]["status"] = mapped_status
+            steps_data[queue_idx]["duration_ms"] = duration_ms
+            ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
+
             if status == "finish":
                 summary.finished_early = True
                 return summary
+
+            if ui.is_pause_requested() or ui.is_stop_requested():
+                summary.finished_early = True
+                summary.remaining_queue = queue[queue_idx + 1:]
+                if ui.is_pause_requested():
+                    ui.clear_pause_request()
+                    ui.set_execution_state("paused")
+                    ui.write(Text("Testing paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_markdown(f"**Testing Paused**: Paused after `{test.test_ref}`. {len(summary.remaining_queue)} test(s) remaining in queue.", target="discuss")
+                if ui.is_stop_requested():
+                    ui.clear_stop_request()
+                    ui.set_execution_state("idle")
+                    ui.write(Text("Testing stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user after `{test.test_ref}`.", target="discuss")
+                return summary
+
+            if limit is not None and summary.resolved >= limit:
+                ui.write(Text(f"Targeted slice of {limit} test(s) complete.", style=palette.SUCCESS), target="agent")
+                ui.write_markdown(f"**Slice Complete**: Finished {limit} framework test(s).", target="discuss")
+                return summary
+    finally:
+        if not summary.finished_early:
+            ui.set_execution_state("idle")
+
     return summary
+
 
 
 async def _run_single_test(
@@ -238,13 +406,19 @@ async def _run_single_test(
     observations: Sequence[str],
     scope_text: str,
     max_turns: int,
+    plan_context: str | None = None,
 ) -> str:
     """Run one framework test to a recorded conclusion and return its status."""
     ui.write(Text.assemble((f"  {test.test_ref}  ", palette.MUTED), (test.title, palette.ACCENT)), target="agent")
     ui.write_markdown(f"**Testing {test.test_ref}**: {test.title}\n\n{test.objective}", target="discuss")
     history: list[ModelMessage] = []
-    next_input = _test_prompt(test, observations, scope_text)
+    next_input = _test_prompt(test, observations, scope_text, plan_context=plan_context)
     for _ in range(max_turns):
+        if ui.is_pause_requested():
+            return "paused"
+        if ui.is_stop_requested():
+            return "stopped"
+
         try:
             result = await run_agent_streamed(
                 agent, next_input, deps=deps, settings=settings, message_history=history, thinking=ui
@@ -255,6 +429,12 @@ async def _run_single_test(
             ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR), target="agent")
             ui.write_markdown(f"**{test.test_ref} Encountered an Error**: The executor could not complete the test.", target="discuss")
             return "error"
+
+        if ui.is_pause_requested():
+            return "paused"
+        if ui.is_stop_requested():
+            return "stopped"
+
         history = result.all_messages()
         await record_usage(repositories, dispatcher.session_id, result.usage)
         decision: AgentDecision = result.output
@@ -277,6 +457,12 @@ async def _run_single_test(
             ui.write_markdown(action.summary, target="discuss")
             await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", f"run stopped: {action.summary}")
             return "finish"
+
+        if ui.is_pause_requested():
+            return "paused"
+        if ui.is_stop_requested():
+            return "stopped"
+
         if isinstance(action, ShellAction):
             stream = ui.start_live_command(action.command)
             started_cmd = time.monotonic()
@@ -286,7 +472,14 @@ async def _run_single_test(
         else:
             observation = await dispatcher.dispatch(action, phase="testing", target=None)
             ui.write(_observation_text(observation), target="agent")
+
+        if ui.is_pause_requested():
+            return "paused"
+        if ui.is_stop_requested():
+            return "stopped"
+
         next_input = observation.to_prompt()
+
     await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", "turn budget exhausted without a conclusion")
     ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING), target="agent")
     ui.write_markdown(f"**{test.test_ref} Skipped**: Turn budget exhausted without a conclusion.", target="discuss")
@@ -298,25 +491,34 @@ async def _conclude(repositories: Repositories, session_id: str, test_ref: str, 
     await repositories.test_outcomes.set(session_id=session_id, test_ref=test_ref, status=status, notes=notes)
 
 
-def _test_prompt(test: FrameworkTest, observations: Sequence[str], scope_text: str) -> str:
+def _test_prompt(
+    test: FrameworkTest,
+    observations: Sequence[str],
+    scope_text: str,
+    plan_context: str | None = None,
+) -> str:
     """Build the prompt that frames one framework test for the executor."""
     body = "\n\n".join(observations) or "(none)"
     skill_guidance = matching_skill_material(test.test_ref)
     parts = [
         scope_text,
+    ]
+    if plan_context:
+        parts.append(f"Engagement & Plan Context:\n{plan_context}")
+    parts.extend([
         f"Framework test: {test.test_ref} — {test.title}\nCategory: {test.category}\nTier: {test.tier}\nReference: {test.url}",
         f"Objective:\n{test.objective}",
-    ]
+    ])
     if skill_guidance:
         parts.append(skill_guidance)
     parts.append(f"Framework Procedure Reference:\n{test.procedure}")
     parts.append(f"Research observations:\n{body}")
     parts.append(
-        "Thinking & Decision Protocol (Plan in thoughts before acting):\n"
-        "1. Assess applicability: Check the target's verified technology and architecture from reconnaissance. If the attack surface or technology is absent (e.g. LDAP, XPath, or WebSockets on a standard REST app), conclude immediately with record_test (status: 'na') and explain why in notes. Do not run junk probes.\n"
-        "2. Reconnaissance evaluation: If existing evidence from reconnaissance already satisfies the test objective, conclude immediately with record_test or record_finding.\n"
-        "3. Hypothesis and decisive probe: If active testing is needed, formulate your hypothesis, establish a baseline, and run a single decisive probe. Conclude as soon as the signal confirms or clears the hypothesis.\n\n"
-        "Conclude with record_test (pass/na/skipped/blocked/error) or record_finding when evidence confirms a vulnerability."
+        "Multi-Vector Hypothesis & Decision Protocol:\n"
+        "1. Applicability Gate: Check target technology stack. If the technology is absent (e.g. XPath on Postgres or LDAP on Node.js), conclude immediately with record_test (status: 'na') and technical notes.\n"
+        "2. Multi-Vector Hypothesis Plan: Plan 1 to 5 concrete testing vectors (Vector 1: Primary decisive probe against verified surface; Vector 2: Fallback / alternate route or method; Vector 3: In-depth / token / header analysis).\n"
+        "3. Pedagogical Mentorship in 'say': In your 'say' field, explain the threat model, provide practical manual test curl/browser instructions for the user, and explain what response signals mean.\n"
+        "4. Conclude Decisively: Once vectors are evaluated, record_test (pass/na/skipped/blocked/error) or record_finding with complete evidence notes."
     )
     return "\n\n".join(parts)
 

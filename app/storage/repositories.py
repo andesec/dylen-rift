@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -236,18 +236,30 @@ class PlanRepository:
             current = result.scalar_one_or_none()
             return (current or 0) + 1
 
-    async def create(self, *, session_id: str, kind: str, version: int, body: dict, source: str) -> Plan:
-        """Insert a plan version."""
+    async def create(self, *, session_id: str, kind: str, version: int, body: dict, source: str, status: str = "draft") -> Plan:
+        """Insert a plan version with a specified status (default: draft)."""
         async with self._session_factory() as session:
             plan = (
                 await session.execute(
                     insert(Plan)
-                    .values(session_id=session_id, kind=kind, version=version, body_json=body, source=source)
+                    .values(session_id=session_id, kind=kind, version=version, body_json=body, source=source, status=status)
                     .returning(Plan)
                 )
             ).scalar_one()
             await session.commit()
             return plan
+
+    async def update_body_and_steps(self, plan_id: int, body: dict, steps: list[dict] | None = None) -> None:
+        """Update a plan's body_json and optionally replace its structured steps."""
+        async with self._session_factory() as session:
+            await session.execute(update(Plan).where(Plan.id == plan_id).values(body_json=body))
+            if steps is not None:
+                await session.execute(delete(PlanStep).where(PlanStep.plan_id == plan_id))
+                if steps:
+                    await session.execute(
+                        insert(PlanStep).values([{"plan_id": plan_id, **step} for step in steps])
+                    )
+            await session.commit()
 
     async def add_steps(self, plan_id: int, steps: list[dict]) -> list[PlanStep]:
         """Insert the structured steps for a plan."""
@@ -281,15 +293,14 @@ class PlanRepository:
             )
             return list(result.scalars().all())
 
-    async def latest(self, session_id: str, kind: str) -> Plan | None:
-        """Return the newest plan of one kind, or None."""
+    async def latest(self, session_id: str, kind: str, *, status: str | None = None) -> Plan | None:
+        """Return the newest plan of one kind (optionally filtered by status), or None."""
         async with self._session_factory() as session:
-            result = await session.execute(
-                select(Plan)
-                .where(Plan.session_id == session_id, Plan.kind == kind)
-                .order_by(Plan.version.desc())
-                .limit(1)
-            )
+            query = select(Plan).where(Plan.session_id == session_id, Plan.kind == kind)
+            if status is not None:
+                query = query.where(Plan.status == status)
+            query = query.order_by(Plan.version.desc()).limit(1)
+            result = await session.execute(query)
             return result.scalar_one_or_none()
 
     async def set_step_status(self, step_id: int, status: str, result_summary: str | None = None) -> None:
@@ -357,6 +368,14 @@ class ActionRepository:
                 select(Action.status, func.count()).where(Action.session_id == session_id).group_by(Action.status)
             )
             return {status: int(count) for status, count in result.all()}
+
+    async def list_for_session(self, session_id: str) -> list[Action]:
+        """Return all actions for a session in sequence order."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Action).where(Action.session_id == session_id).order_by(Action.seq)
+            )
+            return list(result.scalars().all())
 
 
 class ScopeDecisionRepository:
@@ -807,14 +826,15 @@ class LlmCallAuditRepository:
             )
             await session.commit()
 
-    async def list_for_session(self, session_id: str, *, limit: int = 20) -> list[LlmCallAudit]:
-        """Return the most recent audit rows for one session."""
+    async def list_for_session(self, session_id: str, *, limit: int = 20, ascending: bool = False) -> list[LlmCallAudit]:
+        """Return audit rows for one session."""
         async with self._session_factory() as session:
+            order = (LlmCallAudit.started_at.asc(), LlmCallAudit.id.asc()) if ascending else (LlmCallAudit.started_at.desc(), LlmCallAudit.id.desc())
             rows = (
                 await session.execute(
                     select(LlmCallAudit)
                     .where(LlmCallAudit.session_id == session_id)
-                    .order_by(LlmCallAudit.started_at.desc(), LlmCallAudit.id.desc())
+                    .order_by(*order)
                     .limit(limit)
                 )
             ).scalars().all()

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container
@@ -49,7 +50,7 @@ class ListPickerScreen(ModalScreen[str | None]):
         self._highlight_first()
 
     def _build_options(self, items: Sequence[tuple[str, str]]) -> list[Option]:
-        return [Option(label, id=key) for key, label in items]
+        return [Option(Text(label), id=key) for key, label in items]
 
     def _highlight_first(self) -> None:
         options = self.query_one("#list-options", OptionList)
@@ -65,7 +66,7 @@ class ListPickerScreen(ModalScreen[str | None]):
         options = self.query_one("#list-options", OptionList)
         options.clear_options()
         for key, label in self._filtered:
-            options.add_option(Option(label, id=key))
+            options.add_option(Option(Text(label), id=key))
         self._highlight_first()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -74,6 +75,8 @@ class ListPickerScreen(ModalScreen[str | None]):
             self.dismiss(self._filtered[options.highlighted][0])
         elif self._filtered:
             self.dismiss(self._filtered[0][0])
+        else:
+            self.dismiss(None)
 
     def action_nav_up(self) -> None:
         options = self.query_one("#list-options", OptionList)
@@ -87,7 +90,12 @@ class ListPickerScreen(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        self.dismiss(event.option.id)
+        if event.option_index is not None and 0 <= event.option_index < len(self._filtered):
+            self.dismiss(self._filtered[event.option_index][0])
+        elif event.option and event.option.id:
+            self.dismiss(event.option.id)
+        else:
+            self.dismiss(None)
 
     def action_dismiss_none(self) -> None:
         self.dismiss(None)

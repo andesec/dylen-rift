@@ -49,6 +49,9 @@ class UI(Protocol):
     def write_discuss(self, content: Any) -> None:
         """Append a Rich renderable or plain text directly to the discuss panel."""
 
+    def clear(self, target: str = "all") -> None:
+        """Clear messages from agent, discuss, or all panels."""
+
     def set_split_mode(self, enabled: bool) -> None:
         """Toggle between single-panel (discuss only) and dual-panel split mode."""
 
@@ -100,4 +103,27 @@ class UI(Protocol):
 
     async def edit_text(self, initial: str, suffix: str) -> str:
         """Open ``initial`` in ``$EDITOR`` and return the edited text."""
+
+    def is_pause_requested(self) -> bool:
+        """Return True if a user requested pausing the running execution pass."""
+
+    def request_pause(self) -> None:
+        """Signal that the running execution pass should pause gracefully."""
+
+    def clear_pause_request(self) -> None:
+        """Clear any pending pause signal."""
+
+    def is_stop_requested(self) -> bool:
+        """Return True if a user requested stopping and aborting the running execution pass."""
+
+    def request_stop(self) -> None:
+        """Signal that the running execution pass should stop and abort."""
+
+    def clear_stop_request(self) -> None:
+        """Clear any pending stop signal."""
+
+    def set_execution_state(self, state: str) -> None:
+        """Update the execution state: 'idle' (hidden), 'running' (pause/stop), or 'paused' (resume/stop)."""
+
+
 

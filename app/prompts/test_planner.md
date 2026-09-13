@@ -18,8 +18,8 @@ A plan document with:
 - **title** — the engagement/application name and the document type, e.g.
   "Testing Plan — OWASP Juice Shop".
 - **summary** — two to four sentences: what is assessed, that the plan commits to
-  the full framework in tiers, and what that guarantees (every applicable test
-  resolved, every exclusion recorded).
+  comprehensive framework testing across all applicable categories (e.g. WSTG v4.2),
+  and what that guarantees (every applicable test resolved, every exclusion recorded).
 - **objective** — the security questions the engagement answers, in business
   terms. State plainly that coverage is the goal: a test is only "clean" once it
   has been executed and cleared.
@@ -30,7 +30,7 @@ A plan document with:
   document, PTES phases for engagement structure, NIST SP 800-115 for assessment
   structure, OWASP API Security Top 10 and MITRE ATT&CK where relevant. State the
   stance: black-box or grey-box, authenticated or not, non-destructive,
-  evidence-first, tiered critical → high → medium → low.
+  evidence-first, organized across framework categories.
 - **assumptions** — what must hold: reachability, credentials provided or
   withheld, environment stability, rate limits, scope entries. Each testable.
 - **out_of_scope** — explicit exclusions and deferred classes, each with a
