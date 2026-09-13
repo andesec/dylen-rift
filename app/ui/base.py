@@ -37,7 +37,7 @@ class PlanAccordionController(Protocol):
 class UI(Protocol):
     """Presentation surface used by the engagement flow."""
 
-    def write(self, content: Any, *, target: str = "discuss") -> None:
+    def write(self, content: Any, *, target: str = "discuss") -> Any:
         """Append a Rich renderable or plain text to a panel (default: discuss)."""
 
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:

@@ -376,6 +376,10 @@ class EngagementFlow:
             rate_limit_rps=orm.rate_limit_rps,
         )
         self.scope_gate = build_gate(self.scope_document)
+        rules: list[PermissionRuleSpec] = []
+        for row in await self.repositories.permission_rules.list_for_engagement(self.engagement.id):
+            rules.append(PermissionRuleSpec(tool=row.tool, pattern=row.pattern, effect=row.effect, id=row.id, source=row.source))
+        self.permission_engine = PermissionEngine(self.permission_engine.preset, rules)
         self.config.default_model = session.model
         self.config.thinking_level = session.thinking_level
 
@@ -412,20 +416,19 @@ class EngagementFlow:
     async def approve_action(self, *, command: str, purpose: str, target: str | None, reason: str) -> str:
         """Approver protocol: show one action and ask how to proceed."""
         self.ui.set_composer_enabled(False)
+        card = None
         try:
             body = Text()
             body.append(f"{purpose}\n", style=palette.FOREGROUND)
             if target:
                 body.append(f"target   {target}\n", style=palette.MUTED)
-            body.append(f"$ {command}\n", style=palette.ACCENT)
-            if reason:
-                body.append(f"reason   {reason}", style=palette.DIM)
-            self.ui.write(Panel(body, title="● Action Needs Approval", box=box.SIMPLE, border_style=palette.WARNING), target="agent")
+            body.append(f"$ {command}", style=palette.ACCENT)
+            card = self.ui.write(Panel(body, title="Action Needs Approval", box=box.SIMPLE, border_style=palette.WARNING), target="agent")
             choice = await self._choose(
                 "Permission decision",
                 [
                     ("once", "Allow once"),
-                    ("engagement", "Always allow for this engagement"),
+                    ("engagement", "Always allow"),
                     ("skip", "Skip this step"),
                     ("deny", "Deny & pause"),
                 ],
@@ -447,6 +450,11 @@ class EngagementFlow:
                 return "deny"
             return choice
         finally:
+            if card is not None and hasattr(card, "remove"):
+                try:
+                    card.remove()
+                except Exception:
+                    pass
             self.ui.set_composer_enabled(True)
 
     async def _step_observations(self, plan_id: int) -> list[str]:
@@ -555,11 +563,21 @@ class EngagementFlow:
         remaining = len(await self._unresolved_tests(plan))
         return f"testing plan: v{testing.version} · {total - remaining}/{total} framework tests resolved\n"
 
+    async def _resolve_unique_engagement_name(self, base_name: str) -> str:
+        """Resolve a non-colliding engagement name by incrementing suffix if taken."""
+        name = base_name
+        counter = 2
+        while await self.repositories.engagements.get_by_name(name) is not None:
+            name = f"{base_name}-{counter}"
+            counter += 1
+        return name
+
     # -- onboarding ----------------------------------------------------------
 
     async def onboard(self) -> None:
         """Gather scope (LLM chat when configured), authorize, then persist."""
         document = await self._gather_scope()
+        document.name = await self._resolve_unique_engagement_name(document.name)
         if not self._scope_shown:
             self.ui.write(_scope_panel(document))
         authorization = await confirm_authorization(self._read_input, document, write=self.ui.write)
@@ -587,6 +605,10 @@ class EngagementFlow:
         self.engagement = engagement
         self.scope_document = document
         self.scope_gate = build_gate(document)
+        rules: list[PermissionRuleSpec] = []
+        for row in await self.repositories.permission_rules.list_for_engagement(engagement.id):
+            rules.append(PermissionRuleSpec(tool=row.tool, pattern=row.pattern, effect=row.effect, id=row.id, source=row.source))
+        self.permission_engine = PermissionEngine(self.permission_engine.preset, rules)
         await self.audit.append(
             engagement_id=engagement.id,
             event_type="engagement_authorized",
@@ -643,6 +665,7 @@ class EngagementFlow:
             if turn.ready:
                 try:
                     document = draft_to_document(turn.draft)
+                    document.name = await self._resolve_unique_engagement_name(document.name)
                 except EngagementError as exc:
                     self.ui.write(Text(str(exc), style=palette.ERROR))
                 else:
@@ -668,8 +691,7 @@ class EngagementFlow:
         if loaded.document is not None:
             return loaded.document
         name = path.stem
-        operator = system_user()
-        return ScopeDocument(name=name, operator=operator, targets=loaded.targets, excluded=loaded.excluded)
+        return ScopeDocument(name=name, targets=loaded.targets, excluded=loaded.excluded)
 
     # -- research ------------------------------------------------------------
 
@@ -1071,7 +1093,7 @@ class EngagementFlow:
             else:
                 self.ui.write(_scope_panel(self.scope_document))
             return True
-        if command == "/permissions":
+        if command in ("/permissions", "/whitelist", "/rules"):
             await self._handle_permissions(arg)
             return True
         if command == "/mode":
@@ -1109,16 +1131,29 @@ class EngagementFlow:
         await self._handle_permissions(preset)
 
     async def _handle_permissions(self, arg: str) -> None:
-        """Show or set the permission preset, loading rules for configured."""
+        """Show or set the permission preset, and display whitelisted commands."""
         if not arg:
-            self.ui.write(Text(f"Permission preset: {self.permission_engine.preset}"))
+            preset = self.permission_engine.preset
+            rules = self.permission_engine.rules
+            text = Text()
+            text.append("Permission preset: ", style=palette.FOREGROUND)
+            text.append(f"[{preset}]", style=palette.ACCENT)
+            text.append(" · Mode: ", style=palette.MUTED)
+            text.append(f"[{self.mode}]\n", style=palette.ACCENT)
+            if rules:
+                text.append(f"\nWhitelisted commands for this engagement ({len(rules)}):\n", style=palette.SUCCESS)
+                for r in rules:
+                    text.append(f"  • {r.tool}: {r.pattern}\n", style=palette.FOREGROUND)
+            else:
+                text.append("\nNo commands whitelisted yet. (Select 'Always allow' on an approval prompt to whitelist).", style=palette.DIM)
+            self.ui.write(Panel(text, title="Permissions & Whitelist", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE))
             return
         preset = arg.strip().lower()
         if preset not in {"ask", "auto", "configured"}:
             self.ui.write(Text("Use ask, auto, or configured.", style=palette.WARNING))
             return
         rules: list[PermissionRuleSpec] = []
-        if preset == "configured" and self.engagement is not None:
+        if self.engagement is not None:
             for row in await self.repositories.permission_rules.list_for_engagement(self.engagement.id):
                 rules.append(PermissionRuleSpec(tool=row.tool, pattern=row.pattern, effect=row.effect, id=row.id, source=row.source))
         self.permission_engine = PermissionEngine(preset, rules)
@@ -1562,7 +1597,7 @@ def _plan_progress(kind: str, plan_row, steps) -> str:
 def _resume_panel(session, engagement, research_row, research_steps, testing_progress: str) -> Panel:
     """Summarize a resumed session and where it left off."""
     body = Text()
-    body.append(f"engagement {engagement.name} · user {engagement.operator}\n", style=palette.FOREGROUND)
+    body.append(f"engagement {engagement.name}\n", style=palette.FOREGROUND)
     body.append(f"session {session.id} · model {session.model}\n", style=palette.DIM)
     body.append(
         f"started {session.started_at:%Y-%m-%d %H:%M} · last seen {session.last_seen_at:%Y-%m-%d %H:%M}\n",
@@ -1570,12 +1605,12 @@ def _resume_panel(session, engagement, research_row, research_steps, testing_pro
     )
     body.append(_plan_progress("research", research_row, research_steps))
     body.append(testing_progress)
-    return Panel(body, title="● Resumed Session", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
+    return Panel(body, title="Resumed Session", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
 
 
 def _scope_panel(document: ScopeDocument) -> Panel:
     body = Text()
-    body.append(f"engagement {document.name} · user {document.operator}\n", style=palette.FOREGROUND)
+    body.append(f"engagement {document.name}\n", style=palette.FOREGROUND)
     body.append(f"default criticality {document.default_criticality}\n", style="dim")
     for target in document.targets:
         body.append(f"  + {target.kind}: {target.value}", style="")
@@ -1584,7 +1619,7 @@ def _scope_panel(document: ScopeDocument) -> Panel:
         body.append("\n")
     for target in document.excluded:
         body.append(f"  - {target.kind}: {target.value}  excluded\n", style=palette.WARNING)
-    return Panel(body, title="● Target Scope", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
+    return Panel(body, title="Target Scope", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
 
 
 def _usage_table(usage: UsageTracker) -> Table:

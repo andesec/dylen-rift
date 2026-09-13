@@ -139,8 +139,9 @@ class ChoiceBar(Static):
             self.post_message(self.Selected(key, label))
             return
         if event.character:
+            char = event.character.lower()
             for k, label in self.options:
-                if event.character.lower() == k.lower():
+                if char == k.lower() or (len(char) == 1 and k.lower().startswith(char)):
                     event.stop()
                     self.post_message(self.Selected(k, label))
                     return
@@ -160,7 +161,8 @@ class PlanProgressTracker(Collapsible):
 
     def __init__(self, **kwargs) -> None:
         self._content = Static("", markup=False, classes="progress-body")
-        super().__init__(self._content, title="📋 Plan Progress", collapsed=True, **kwargs)
+        self._scroll = VerticalScroll(self._content, id="progress-scroll")
+        super().__init__(self._scroll, title="📋 Plan Progress", collapsed=True, **kwargs)
 
     def update_progress(self, phase: str, total_steps: int, steps_data: Sequence[dict[str, Any]]) -> None:
         if not steps_data or total_steps == 0:
@@ -207,6 +209,12 @@ class PlanProgressTracker(Collapsible):
             body.append(f"{s.get('ordinal')}. {s.get('title')}", style=style)
             body.append(f"{badge}\n", style=palette.MUTED)
         self._content.update(body)
+        if running_step:
+            try:
+                idx = steps_data.index(running_step)
+                self._scroll.scroll_to(y=max(0, idx - 2), animate=False)
+            except Exception:
+                pass
 
 
 class PlanAccordion(Collapsible):
@@ -239,7 +247,7 @@ class LiveStreamBox(Vertical):
     def __init__(self, command: str, **kwargs) -> None:
         super().__init__(**kwargs)
         self.command = command
-        self._header = Static(f"● $ {command} [running]", classes="stream-header")
+        self._header = Static(f"$ {command} [running]", classes="stream-header")
         self._text_widget = Static("", markup=False, classes="stream-text")
         self._scroll = VerticalScroll(self._text_widget, classes="stream-box")
         self._buffer = ""
@@ -259,19 +267,15 @@ class LiveStreamBox(Vertical):
         dur_str = f" · {duration_ms/1000:.1f}s" if duration_ms is not None else ""
         text = Text()
         if status in ("ok", "done", "recorded"):
-            text.append("● ", style=palette.SUCCESS)
             text.append(f"$ {self.command} ", style=palette.FOREGROUND)
             text.append(f"[exit {exit_code or 0}{dur_str}]", style=palette.SUCCESS)
         elif status == "skipped":
-            text.append("⊘ ", style=palette.WARNING)
             text.append(f"$ {self.command} ", style=palette.MUTED)
             text.append("[skipped]", style=palette.WARNING)
         elif status in ("denied", "permission_denied", "scope_denied"):
-            text.append("✖ ", style=palette.ERROR)
             text.append(f"$ {self.command} ", style=palette.MUTED)
             text.append("[denied]", style=palette.ERROR)
         else:
-            text.append("✖ ", style=palette.ERROR)
             text.append(f"$ {self.command} ", style=palette.FOREGROUND)
             text.append(f"[{status} exit {exit_code}{dur_str}]", style=palette.ERROR)
         self._header.update(text)
@@ -362,11 +366,12 @@ class DylenApp(App[None]):
     #discuss-header.hidden { display: none; }
     #discuss-scroll { height: 1fr; padding: 1 1; scrollbar-size-vertical: 1; }
 
-    #plan-progress { height: auto; margin: 0; padding: 0; background: #13141e; border: none; border-bottom: solid #23283b; }
+    #plan-progress { height: auto; max-height: 16; margin: 0; padding: 0; background: #13141e; border: none; border-bottom: solid #23283b; }
     #plan-progress:focus { border: none; border-bottom: solid $accent; }
     #plan-progress CollapsibleTitle { background: #181928; color: $accent; padding: 0 1; }
     #plan-progress CollapsibleTitle:hover { color: $foreground; }
-    .progress-body { height: auto; padding: 0 1 1 1; background: #13141e; }
+    #progress-scroll { height: auto; max-height: 14; padding: 0 1 1 1; background: #13141e; scrollbar-size-vertical: 1; }
+    .progress-body { height: auto; }
 
     #control-dock { height: auto; background: #141520; border-top: solid #23283b; }
     #activity { height: 1; min-height: 1; max-height: 1; padding: 0 1; background: #141520; color: $accent; }
@@ -376,11 +381,12 @@ class DylenApp(App[None]):
     #composer { height: 1; min-height: 1; max-height: 8; margin: 0; padding: 0 1; border: none; border-left: solid #3b4261; background: #141520; color: $foreground; }
     #composer:focus { border: none; border-left: solid $accent; background: #161724; }
     #composer:disabled { border: none; border-left: solid #23283b; color: #565f89; background: #13141d; }
-    #mode-permission-bar { height: 1; margin: 0; padding: 0 1; background: #12131b; border-top: solid #1c1d2b; }
-    .control-badge { color: #798299; padding: 0 1; }
-    .control-badge:hover { color: $accent; background: #181928; }
+    #mode-permission-bar { height: 1; min-height: 1; max-height: 1; margin: 0; padding: 0 1; background: #161726; }
+    .control-badge { color: #a9b1d6; padding: 0 1; background: #1f2032; }
+    .control-badge:hover { color: $accent; background: #282a40; }
+    .control-badge:focus { color: $accent; background: #282a40; }
     .control-separator { color: #3b4261; }
-    #status { height: 1; padding: 0 1; background: #161724; border-top: solid #23283b; }
+    #status { height: 1; min-height: 1; max-height: 1; padding: 0 1; background: #141520; }
 
     VerticalScroll { scrollbar-size-vertical: 1; scrollbar-color: #3b4261; scrollbar-color-hover: $accent; scrollbar-color-active: $accent; scrollbar-background: #141520; }
 
@@ -472,7 +478,7 @@ class DylenApp(App[None]):
         yield Static("", id="topbar")
         yield Horizontal(
             Vertical(
-                Static("● Activity", id="agent-header"),
+                Static("Activity", id="agent-header"),
                 VerticalScroll(id="agent-scroll"),
                 id="agent-panel",
             ),
@@ -527,15 +533,17 @@ class DylenApp(App[None]):
 
     # -- UI protocol ---------------------------------------------------------
 
-    def write(self, content: object, *, target: str = "discuss") -> None:
+    def write(self, content: object, *, target: str = "discuss") -> Any:
         """Append a Rich renderable or text to the target panel (default: discuss)."""
         panel = self._agent_scroll if target == "agent" else self._discuss_scroll
         if panel is None:
-            return
+            return None
         if target == "discuss":
             self._collapse_pending_thinking()
-        panel.mount(Static(content, markup=False, classes="entry"))
+        widget = Static(content, markup=False, classes="entry")
+        panel.mount(widget)
         self._scroll_end(panel)
+        return widget
 
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:
         """Append assistant text rendered as Markdown to target panel (default: discuss)."""
@@ -670,7 +678,7 @@ class DylenApp(App[None]):
     def _collapse_pending_thinking(self) -> None:
         """Collapse the reasoning block now that output is being pasted."""
         if self._current_thinking_collapsible is not None:
-            self._current_thinking_collapsible.title = "✻ Reasoning (collapsed)"
+            self._current_thinking_collapsible.title = ""
             self._current_thinking_collapsible.collapsed = True
             self._current_thinking_collapsible = None
 
@@ -759,6 +767,8 @@ class DylenApp(App[None]):
         if composer:
             composer.display = False
         choice_bar.display = True
+        choice_bar.focus()
+        self.set_focus(choice_bar)
         self.call_after_refresh(choice_bar.focus)
         try:
             return await self._choice_future

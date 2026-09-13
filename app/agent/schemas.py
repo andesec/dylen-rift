@@ -2,7 +2,7 @@
 
 The model never calls a function: every turn returns one validated
 :class:`AgentDecision`, and plans are structured step lists serialized to YAML
-for operator editing.
+for user editing.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ class FindingAction(BaseModel):
 
 
 class AskUserAction(BaseModel):
-    """Ask the operator a question and wait for the answer."""
+    """Ask the user a question and wait for the answer."""
 
     kind: Literal["ask_user"] = "ask_user"
     question: str
@@ -159,7 +159,6 @@ class ScopeDraft(BaseModel):
     """The onboarding agent's running understanding of the engagement scope."""
 
     name: str | None = None
-    operator: str | None = None
     default_criticality: str = "medium"
     rate_limit_rps: float | None = None
     targets: list[ScopeDraftTarget] = Field(default_factory=list)
@@ -182,7 +181,7 @@ class DiscussTurnOutput(BaseModel):
     guidance: str | None = Field(default=None, description="Optional direction or guidance promoted to the agent or planner.")
     action_trigger: Literal["none", "research", "test", "rerun", "status", "scope"] = Field(
         default="none",
-        description="Action trigger requested by the operator: 'research', 'test', 'rerun', 'status', 'scope', or 'none'.",
+        description="Action trigger requested by the user: 'research', 'test', 'rerun', 'status', 'scope', or 'none'.",
     )
 
 

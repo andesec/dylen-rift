@@ -19,7 +19,7 @@ from pydantic_ai.settings import ModelSettings
 from rich.text import Text
 
 from app.agent.deps import AgentDeps, build_agent, record_usage
-from app.agent.prompts import EXECUTOR_SYSTEM
+from app.agent.prompts import EXECUTOR_SYSTEM, matching_skill_material
 from app.agent.schemas import AgentDecision, FindingAction, FinishAction, RecordTestAction, ShellAction, action_from_json
 from app.agent.streaming import run_agent_streamed
 from app.storage.models import FrameworkTest, PlanStep
@@ -301,20 +301,24 @@ async def _conclude(repositories: Repositories, session_id: str, test_ref: str, 
 def _test_prompt(test: FrameworkTest, observations: Sequence[str], scope_text: str) -> str:
     """Build the prompt that frames one framework test for the executor."""
     body = "\n\n".join(observations) or "(none)"
-    return (
-        f"{scope_text}\n\n"
-        f"Framework test: {test.test_ref} — {test.title}\n"
-        f"Category: {test.category}\n"
-        f"Tier: {test.tier}\n"
-        f"Reference: {test.url}\n\n"
-        f"Objective:\n{test.objective}\n\n"
-        f"Procedure:\n{test.procedure}\n\n"
-        f"Research observations:\n{body}\n\n"
-        "Execute this test against the target with shell actions, then conclude it with exactly one:\n"
-        "- record_test: pass (executed and cleared), na (class does not apply), skipped, blocked, or error — notes explain the conclusion;\n"
-        "- record_finding: evidence already confirms a vulnerability (this fails the test).\n"
-        "One action per turn. Produce evidence before concluding."
+    skill_guidance = matching_skill_material(test.test_ref)
+    parts = [
+        scope_text,
+        f"Framework test: {test.test_ref} — {test.title}\nCategory: {test.category}\nTier: {test.tier}\nReference: {test.url}",
+        f"Objective:\n{test.objective}",
+    ]
+    if skill_guidance:
+        parts.append(skill_guidance)
+    parts.append(f"Framework Procedure Reference:\n{test.procedure}")
+    parts.append(f"Research observations:\n{body}")
+    parts.append(
+        "Thinking & Decision Protocol (Plan in thoughts before acting):\n"
+        "1. Assess applicability: Check the target's verified technology and architecture from reconnaissance. If the attack surface or technology is absent (e.g. LDAP, XPath, or WebSockets on a standard REST app), conclude immediately with record_test (status: 'na') and explain why in notes. Do not run junk probes.\n"
+        "2. Reconnaissance evaluation: If existing evidence from reconnaissance already satisfies the test objective, conclude immediately with record_test or record_finding.\n"
+        "3. Hypothesis and decisive probe: If active testing is needed, formulate your hypothesis, establish a baseline, and run a single decisive probe. Conclude as soon as the signal confirms or clears the hypothesis.\n\n"
+        "Conclude with record_test (pass/na/skipped/blocked/error) or record_finding when evidence confirms a vulnerability."
     )
+    return "\n\n".join(parts)
 
 
 def _step_status(status: str) -> str:
@@ -343,8 +347,8 @@ def _observation_text(observation: Observation) -> Text:
     if lines[0].startswith("command: "):
         cmd = lines[0][len("command: "):]
         status_line = lines[1] if len(lines) > 1 else observation.status
-        text.append("● ", style=dot_style)
-        text.append(f"{cmd} ", style=palette.FOREGROUND)
+        prefix = "$ " if not cmd.startswith("$ ") else ""
+        text.append(f"{prefix}{cmd} ", style=palette.FOREGROUND)
         text.append(f"[{status_line}]", style=dot_style)
         output_start = 3 if len(lines) > 2 and lines[2].startswith("output:") else 2
         body_lines = lines[output_start:]
@@ -353,7 +357,6 @@ def _observation_text(observation: Observation) -> Text:
             for bline in body_lines:
                 text.append(f"  {bline}\n", style=palette.MUTED)
     else:
-        text.append("● ", style=dot_style)
         for index, line in enumerate(lines):
             if index:
                 text.append("\n  ")

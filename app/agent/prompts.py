@@ -85,10 +85,46 @@ def _compose(role: str, skill: str) -> str:
     return "\n\n".join(parts)
 
 
+def _build_executor_system() -> str:
+    """Compose base + executor role prompt + universal pentester craft."""
+    parts = [SYSTEM_PROMPT, load_prompt("executor")]
+    try:
+        craft = _skill_registry().read_resource("test-planning", "references/pentester-craft.md")
+        if craft:
+            parts.append(f"# Universal Pentesting Craft & Discipline\n\n{craft}")
+    except Exception:
+        logger.warning("Pentester craft reference unavailable; prompt will omit it")
+    return "\n\n".join(parts)
+
+
+@lru_cache(maxsize=None)
+def matching_skill_material(test_ref: str) -> str:
+    """Find and return material for any registered domain skill targeting this test.
+
+    Matches by exact test reference (e.g. 'WSTG-INPV-05') or category (e.g. 'WSTG-INPV').
+    Excludes planning meta-skills so only domain testing packs are matched.
+    """
+    registry = _skill_registry()
+    matched_parts: list[str] = []
+    category = test_ref.rsplit("-", 1)[0] if "-" in test_ref else ""
+    for skill in registry.list():
+        if skill.name in ("research-planning", "test-planning"):
+            continue
+        meta = skill.metadata or {}
+        refs = meta.get("refs") or meta.get("wstg_refs") or []
+        if isinstance(refs, str):
+            refs = [refs]
+        if test_ref in refs or (category and category in refs):
+            material = skill_material(skill.name)
+            if material:
+                matched_parts.append(f"# Domain Skill Guidance — {skill.name}\n\n{material}")
+    return "\n\n".join(matched_parts)
+
+
 SYSTEM_PROMPT = load_prompt("system")
 RESEARCH_PLAN_SYSTEM = _compose("research_planner", "research-planning")
 TEST_PLAN_SYSTEM = _compose("test_planner", "test-planning")
-EXECUTOR_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('executor')}"
+EXECUTOR_SYSTEM = _build_executor_system()
 ONBOARDING_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('onboarding')}"
 DISCUSS_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('discuss')}"
 

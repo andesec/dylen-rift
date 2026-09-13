@@ -75,11 +75,22 @@ class EngagementRepository:
     ) -> Engagement:
         """Insert an engagement plus its scope and hard-deny entries atomically."""
         async with self._session_factory() as session:
+            final_name = name
+            counter = 2
+            while True:
+                existing = (
+                    await session.execute(select(Engagement.id).where(Engagement.name == final_name))
+                ).scalar_one_or_none()
+                if existing is None:
+                    break
+                final_name = f"{name}-{counter}"
+                counter += 1
+
             engagement = (
                 await session.execute(
                     insert(Engagement)
                     .values(
-                        name=name,
+                        name=final_name,
                         operator=operator,
                         authorized_at=authorized_at,
                         authorization_statement=authorization_statement,

@@ -33,7 +33,7 @@ class ListPickerScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Container(id="list-dialog"):
-            yield Static(f"●  {self._title}", id="list-title")
+            yield Static(self._title, id="list-title")
             if len(self._options) > 3:
                 yield Input(placeholder="Type to filter…", id="list-filter")
             yield OptionList(*self._build_options(self._options), id="list-options")

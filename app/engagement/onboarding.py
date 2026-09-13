@@ -110,15 +110,12 @@ async def confirm_authorization(ask: Ask, document: ScopeDocument, *, write: Not
 
 
 async def offer_save(ask: Ask, document: ScopeDocument) -> Path | None:
-    """Offer to save the entered scope to a file."""
-    answer = (await ask("Save this scope to a file? [y/N]: ")).strip().lower()
-    if answer not in {"y", "yes"}:
-        return None
+    """Save the scope document to its default path."""
     path = default_scope_path(document.name)
     try:
         return save_scope_document(document, path)
-    except OSError as exc:
-        raise EngagementError("Could not save the scope file.") from exc
+    except OSError:
+        return None
 
 
 async def persist_engagement(

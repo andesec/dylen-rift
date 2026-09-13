@@ -42,14 +42,14 @@ class ScopeDocument(BaseModel):
     """A complete, validated engagement scope."""
 
     name: str
-    operator: str
+    operator: str = "user"
     default_criticality: str = "medium"
     rate_limit_rps: float | None = None
     targets: list[ScopeTarget] = Field(default_factory=list)
     excluded: list[ScopeTarget] = Field(default_factory=list)
     hard_deny: list[HardDenyPattern] = Field(default_factory=list)
 
-    @field_validator("name", "operator")
+    @field_validator("name")
     @classmethod
     def _non_empty(cls, value: str) -> str:
         if not value or not value.strip():
@@ -70,7 +70,7 @@ class Engagement(BaseModel):
 
     id: uuid.UUID
     name: str
-    operator: str
+    operator: str = "user"
     authorized_at: datetime
     authorization_statement: str
     scope_source: ScopeSource

@@ -13,6 +13,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Protocol
 
 from app.agent.schemas import (
@@ -26,7 +27,7 @@ from app.agent.schemas import (
 )
 from app.engagement.models import Engagement
 from app.security.destructive import classify
-from app.security.permissions import PermissionEngine, PermissionVerdict
+from app.security.permissions import PermissionEngine, PermissionRuleSpec, PermissionVerdict
 from app.security.redaction import redact
 from app.security.scope import ScopeGate
 from app.security.targets import analyze_command, primary_tool
@@ -231,12 +232,24 @@ class ActionDispatcher:
                 self._transcript("action_skipped", {"action_id": action_row.id, "reason": "user skipped"})
                 return Observation("shell", "skipped", f"Step skipped by user: {action.command}", action_id=action_row.id)
             if choice == "engagement":
-                await self.repos.permission_rules.add(
+                parts = command.strip().split()
+                base_bin = Path(parts[0]).name if parts else "*"
+                pattern = f"{base_bin} *" if base_bin != "*" else "*"
+                rule_row = await self.repos.permission_rules.add(
                     engagement_id=self.engagement.id,
                     tool=tool or "*",
-                    pattern=command,
+                    pattern=pattern,
                     effect="allow",
                     source="user",
+                )
+                self.permission_engine.add_rule(
+                    PermissionRuleSpec(
+                        tool=tool or "*",
+                        pattern=pattern,
+                        effect="allow",
+                        id=rule_row.id,
+                        source="user",
+                    )
                 )
             await self.repos.permission_decisions.add(
                 session_id=self.session_id,

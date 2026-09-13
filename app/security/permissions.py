@@ -56,6 +56,15 @@ class PermissionEngine:
         """Return the active preset."""
         return self._preset
 
+    @property
+    def rules(self) -> list[PermissionRuleSpec]:
+        """Return a copy of the active rules."""
+        return list(self._rules)
+
+    def add_rule(self, rule: PermissionRuleSpec) -> None:
+        """Add a rule to the active permission rules in memory."""
+        self._rules.append(rule)
+
     def resolve(
         self,
         *,
@@ -76,24 +85,29 @@ class PermissionEngine:
         if not scope_allowed:
             return PermissionVerdict("deny", "scope", "action target is outside the authorized scope")
 
+        matched = self._match_rule(tool, command)
+        if matched is not None:
+            if matched.effect == "allow":
+                return PermissionVerdict("allow", "rule", f"allow rule matched: {matched.tool} {matched.pattern}", matched.id)
+            return PermissionVerdict("deny", "rule", f"deny rule matched: {matched.tool} {matched.pattern}", matched.id)
+
         if self._preset == "auto":
             return PermissionVerdict("allow", "preset", "auto preset allows in-scope, non-destructive actions")
 
         if self._preset == "ask":
             return PermissionVerdict("ask", "preset", "ask preset requires approval for every action")
 
-        matched = self._match_rule(tool, command)
-        if matched is None:
-            return PermissionVerdict("ask", "preset", "no configured rule matched; approval required")
-        if matched.effect == "allow":
-            return PermissionVerdict("allow", "rule", f"allow rule matched: {matched.tool} {matched.pattern}", matched.id)
-        return PermissionVerdict("deny", "rule", f"deny rule matched: {matched.tool} {matched.pattern}", matched.id)
+        return PermissionVerdict("ask", "preset", "no configured rule matched; approval required")
 
     def _match_rule(self, tool: str | None, command: str) -> PermissionRuleSpec | None:
         """Return the first rule matching the tool and command, if any."""
         for rule in self._rules:
             tool_ok = rule.tool in {"", "*"} or (tool is not None and fnmatch.fnmatch(tool, rule.tool))
-            pattern_ok = rule.pattern in {"", "*"} or fnmatch.fnmatch(command, rule.pattern)
+            pattern_ok = (
+                rule.pattern in {"", "*"}
+                or fnmatch.fnmatch(command, rule.pattern)
+                or command.startswith(rule.pattern.rstrip("*").strip())
+            )
             if tool_ok and pattern_ok:
                 return rule
         return None
