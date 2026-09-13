@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from app.security.targets import analyze_command, classify_target
+from app.security.targets import analyze_command, classify_target, strip_host_port
 
 ScopeKind = Literal["domain", "wildcard", "cidr", "ip", "url"]
 Decision = Literal["allow", "deny"]
@@ -250,7 +250,7 @@ def _host_of(target: str, kind: str) -> str:
         return _url_host(target)
     if kind == "cidr":
         return target.split("/")[0]
-    return target.lower().rstrip(".")
+    return strip_host_port(target).lower().rstrip(".")
 
 
 def _url_host(value: str) -> str:

@@ -86,3 +86,16 @@ async def test_check_command_denies_opaque_target():
     gate = make_gate([ScopeEntry(kind="url", value="http://localhost:3000")])
     decision = await gate.check_command("curl -s http://$HOST/")
     assert not decision.allowed
+
+
+async def test_check_command_allows_host_port_for_url_scope():
+    gate = make_gate([ScopeEntry(kind="url", value="https://stage.dylen.app")], mapping={"stage.dylen.app": ["10.0.0.1"]})
+    decision = await gate.check_command("openssl s_client -connect stage.dylen.app:443 -servername stage.dylen.app")
+    assert decision.allowed
+
+
+async def test_check_host_port_target_matches_domain_and_url():
+    gate = make_gate([ScopeEntry(kind="url", value="https://stage.dylen.app")], mapping={"stage.dylen.app": ["10.0.0.1"]})
+    decision = await gate.check("stage.dylen.app:443")
+    assert decision.allowed
+

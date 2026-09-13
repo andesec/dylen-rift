@@ -6,7 +6,13 @@ from app.security.destructive import DestructiveVerdict, classify
 from app.security.permissions import PermissionEngine, PermissionRuleSpec, PermissionVerdict
 from app.security.redaction import REDACTED, redact, redact_headers
 from app.security.scope import HardDenyPattern, ScopeDecision, ScopeEntry, ScopeGate
-from app.security.targets import TargetAnalysis, analyze_command, classify_target, primary_tool
+from app.security.targets import (
+    TargetAnalysis,
+    analyze_command,
+    classify_target,
+    primary_tool,
+    strip_host_port,
+)
 
 __all__ = [
     "HardDenyPattern",
@@ -25,4 +31,5 @@ __all__ = [
     "primary_tool",
     "redact",
     "redact_headers",
+    "strip_host_port",
 ]

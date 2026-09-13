@@ -226,7 +226,7 @@ def _has_wildcard_redirect(tokens: list[str]) -> bool:
     return False
 
 
-def _strip_host_port(token: str) -> str:
+def strip_host_port(token: str) -> str:
     """Remove a host:port suffix, handling bracketed IPv6."""
     if token.startswith("["):
         end = token.find("]")
@@ -237,6 +237,9 @@ def _strip_host_port(token: str) -> str:
         if port.isdigit():
             return host
     return token
+
+
+_strip_host_port = strip_host_port
 
 
 def _basename(token: str) -> str:
