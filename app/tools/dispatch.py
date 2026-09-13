@@ -10,6 +10,7 @@ recorded too and must link evidence.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
@@ -67,7 +68,7 @@ class Approver(Protocol):
     """Interactive approvals and questions for the dispatcher."""
 
     async def approve_action(self, *, command: str, purpose: str, target: str | None, reason: str) -> str:
-        """Return one of ``once`` / ``engagement`` / ``deny``."""
+        """Return one of ``once`` / ``engagement`` / ``skip`` / ``deny``."""
 
     async def ask(self, question: str) -> str:
         """Return the operator's free-text answer."""
@@ -112,10 +113,18 @@ class ActionDispatcher:
         self.audit = audit
         self.approver = approver
 
-    async def dispatch(self, action: Action, *, plan_step_id: int | None = None, phase: str = "research", target: str | None = None) -> Observation:
+    async def dispatch(
+        self,
+        action: Action,
+        *,
+        plan_step_id: int | None = None,
+        phase: str = "research",
+        target: str | None = None,
+        on_chunk: Callable[[str], None] | None = None,
+    ) -> Observation:
         """Dispatch one action and return its observation."""
         if isinstance(action, ShellAction):
-            return await self._shell(action, plan_step_id=plan_step_id, phase=phase, target=target)
+            return await self._shell(action, plan_step_id=plan_step_id, phase=phase, target=target, on_chunk=on_chunk)
         if isinstance(action, RecordTestAction):
             return await self._record_test(action)
         if isinstance(action, FindingAction):
@@ -126,7 +135,15 @@ class ActionDispatcher:
             return Observation(kind="finish", status="finished", summary=action.summary)
         return Observation(kind=getattr(action, "kind", "unknown"), status="error", summary="unsupported action")
 
-    async def _shell(self, action: ShellAction, *, plan_step_id: int | None, phase: str, target: str | None) -> Observation:
+    async def _shell(
+        self,
+        action: ShellAction,
+        *,
+        plan_step_id: int | None,
+        phase: str,
+        target: str | None,
+        on_chunk: Callable[[str], None] | None = None,
+    ) -> Observation:
         """Run a shell action through the full gate pipeline."""
         command = action.command
         destructive = classify(command)
@@ -191,10 +208,28 @@ class ActionDispatcher:
                     preset=self.permission_engine.preset,
                     matched_rule_id=verdict.matched_rule_id,
                     decision="deny",
-                    decision_source="operator",
+                    decision_source="user",
                 )
-                await self._finish_action(action_row.id, "denied_by_operator", None)
-                return await self._deny_observation(action_row.id, "Operator denied the action", "the operator declined to run it")
+                await self._finish_action(action_row.id, "denied_by_user", None)
+                return await self._deny_observation(action_row.id, "User denied the action", "the user declined to run it")
+            if choice == "skip":
+                await self.repos.permission_decisions.add(
+                    session_id=self.session_id,
+                    action_id=action_row.id,
+                    preset=self.permission_engine.preset,
+                    matched_rule_id=verdict.matched_rule_id,
+                    decision="skip",
+                    decision_source="user",
+                )
+                await self._finish_action(action_row.id, "skipped_by_user", None)
+                await self.audit.append(
+                    engagement_id=self.engagement.id,
+                    event_type="action_skipped",
+                    session_id=self.session_id,
+                    payload={"action_id": action_row.id, "reason": "user skipped"},
+                )
+                self._transcript("action_skipped", {"action_id": action_row.id, "reason": "user skipped"})
+                return Observation("shell", "skipped", f"Step skipped by user: {action.command}", action_id=action_row.id)
             if choice == "engagement":
                 await self.repos.permission_rules.add(
                     engagement_id=self.engagement.id,
@@ -209,17 +244,25 @@ class ActionDispatcher:
                 preset=self.permission_engine.preset,
                 matched_rule_id=verdict.matched_rule_id,
                 decision="allow",
-                decision_source="operator" if choice == "once" else "user-rule",
+                decision_source="user" if choice == "once" else "user-rule",
             )
         else:
             await self._record_permission(action_row.id, verdict, destructive_level=destructive.level)
 
-        return await self._execute(action_row.id, action, phase=phase, target=resolved_target)
+        return await self._execute(action_row.id, action, phase=phase, target=resolved_target, on_chunk=on_chunk)
 
-    async def _execute(self, action_id: int, action: ShellAction, *, phase: str, target: str | None) -> Observation:
+    async def _execute(
+        self,
+        action_id: int,
+        action: ShellAction,
+        *,
+        phase: str,
+        target: str | None,
+        on_chunk: Callable[[str], None] | None = None,
+    ) -> Observation:
         """Execute an allowed shell action, capture evidence, and record coverage."""
         started = _now()
-        result = await run_shell(action.command, timeout_seconds=action.timeout_seconds)
+        result = await run_shell(action.command, timeout_seconds=action.timeout_seconds, on_chunk=on_chunk)
         status = "timeout" if result.timed_out else ("ok" if result.exit_code == 0 else "error")
         await self.repos.actions.finish(
             action_id,
@@ -370,7 +413,7 @@ class ActionDispatcher:
             options=[],
             decision=answer[:200],
         )
-        return Observation("ask_user", "answered", f"operator answered: {answer}")
+        return Observation("ask_user", "answered", f"user answered: {answer}")
 
     async def _approve(self, action_id: int, action: ShellAction, target: str | None, reason: str) -> str:
         """Prompt for an action approval and record it."""
@@ -387,7 +430,7 @@ class ActionDispatcher:
             subject_kind="action",
             subject_id=str(action_id),
             prompt=redact(action.command),
-            options=["once", "engagement", "deny"],
+            options=["once", "engagement", "skip", "deny"],
             decision=choice,
         )
         await self.audit.append(

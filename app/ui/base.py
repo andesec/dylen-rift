@@ -12,6 +12,28 @@ from typing import Any, Protocol, runtime_checkable
 
 
 @runtime_checkable
+class LiveStreamController(Protocol):
+    """Controls a live streaming command output widget."""
+
+    def append_chunk(self, text: str) -> None:
+        """Append streamed stdout/stderr text chunks to the live box."""
+
+    def finish(self, status: str, exit_code: int | None = None, duration_ms: int | None = None) -> None:
+        """Finalize the command execution box with its final status."""
+
+
+@runtime_checkable
+class PlanAccordionController(Protocol):
+    """Controls a collapsible plan accordion in the Discuss panel."""
+
+    def collapse(self, title: str | None = None) -> None:
+        """Collapse the plan accordion with an optional updated title."""
+
+    def expand(self, title: str | None = None) -> None:
+        """Expand the plan accordion with an optional updated title."""
+
+
+@runtime_checkable
 class UI(Protocol):
     """Presentation surface used by the engagement flow."""
 
@@ -51,6 +73,15 @@ class UI(Protocol):
     def set_status(self, **fields: str) -> None:
         """Update named status fields (phase, model, permissions, coverage...)."""
 
+    def start_live_command(self, command: str) -> LiveStreamController:
+        """Mount a live streaming output box in the agent panel and return its controller."""
+
+    def mount_collapsible_plan(self, title: str, markdown_text: str) -> PlanAccordionController:
+        """Mount an expandable plan accordion in the discuss panel and return its controller."""
+
+    def update_plan_progress(self, *, phase: str, total_steps: int, steps_data: Sequence[dict[str, Any]]) -> None:
+        """Update the fixed collapsible progress tracker in the discuss panel."""
+
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
         """Read one line of text from the composer."""
 
@@ -69,3 +100,4 @@ class UI(Protocol):
 
     async def edit_text(self, initial: str, suffix: str) -> str:
         """Open ``initial`` in ``$EDITOR`` and return the edited text."""
+

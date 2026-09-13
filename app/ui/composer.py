@@ -16,8 +16,8 @@ from textual.message import Message
 from textual.widgets import TextArea
 
 NEWLINE_KEYS = {"shift+enter", "alt+enter", "ctrl+j"}
-MIN_HEIGHT = 3
-MAX_HEIGHT = 10
+MIN_HEIGHT = 1
+MAX_HEIGHT = 8
 HISTORY_LIMIT = 500
 
 
@@ -66,6 +66,7 @@ class Composer(TextArea):
         self._draft = ""
         self.has_active_suggestions = False
         self.has_active_choice = False
+        self._resize()
 
     async def _on_key(self, event: events.Key) -> None:
         """Enter submits; Up/Down recall, navigate choices, or navigate suggestions; Tab completes."""
@@ -130,7 +131,7 @@ class Composer(TextArea):
     def _resize(self) -> None:
         """Grow the composer with its content, up to the cap."""
         lines = self.text.count("\n") + 1
-        self.styles.height = max(MIN_HEIGHT, min(lines + 2, MAX_HEIGHT))
+        self.styles.height = max(MIN_HEIGHT, min(lines, MAX_HEIGHT))
 
     # -- history -------------------------------------------------------------
 

@@ -42,7 +42,7 @@ def authorization_statement(name: str, operator: str, targets: list[str]) -> str
     listed = "\n".join(f"  - {target}" for target in targets) or "  (none)"
     return (
         f"Engagement: {name}\n"
-        f"Operator: {operator}\n"
+        f"User: {operator}\n"
         f"Targets:\n{listed}\n"
         f"{AUTHORIZATION_PHRASE}."
     )

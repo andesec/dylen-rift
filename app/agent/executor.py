@@ -9,6 +9,7 @@ Presentation goes through the :class:`~app.ui.base.UI` boundary.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -19,7 +20,7 @@ from rich.text import Text
 
 from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.prompts import EXECUTOR_SYSTEM
-from app.agent.schemas import AgentDecision, FindingAction, FinishAction, RecordTestAction, action_from_json
+from app.agent.schemas import AgentDecision, FindingAction, FinishAction, RecordTestAction, ShellAction, action_from_json
 from app.agent.streaming import run_agent_streamed
 from app.storage.models import FrameworkTest, PlanStep
 from app.storage.repositories import Repositories
@@ -60,21 +61,66 @@ async def execute_plan(
 ) -> ExecutionSummary:
     """Dispatch each approved plan step in order and record its outcome."""
     summary = ExecutionSummary()
-    for position, step in enumerate(sorted(steps, key=lambda item: item.ordinal)):
-        ui.write(Text.assemble((f"{phase} {step.ordinal}  ", "bold"), (step.title, palette.ACCENT)), target="agent")
+    sorted_steps = sorted(steps, key=lambda item: item.ordinal)
+    steps_data = [
+        {
+            "ordinal": s.ordinal,
+            "title": s.title,
+            "status": "pending",
+            "duration_ms": 0,
+        }
+        for s in sorted_steps
+    ]
+    ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+
+    for position, step in enumerate(sorted_steps):
+        steps_data[position]["status"] = "running"
+        ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+        started_step = time.monotonic()
+
+        ui.write(Text.assemble((f"{phase} {step.ordinal}  ", palette.MUTED), (step.title, palette.ACCENT)), target="agent")
+        ui.write_markdown(f"**Step {step.ordinal}**: {step.title}", target="discuss")
         try:
             action = action_from_json(step.action_json)
         except Exception:
             logger.exception("Stored plan step action could not be parsed")
             await repositories.plans.set_step_status(step.id, "error", "invalid stored action")
+            steps_data[position]["status"] = "error"
+            ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
             continue
-        observation = await dispatcher.dispatch(action, plan_step_id=step.id, phase=phase, target=step.target)
+
+        if isinstance(action, ShellAction):
+            stream = ui.start_live_command(action.command)
+            observation = await dispatcher.dispatch(
+                action,
+                plan_step_id=step.id,
+                phase=phase,
+                target=step.target,
+                on_chunk=stream.append_chunk,
+            )
+            step_duration_ms = int((time.monotonic() - started_step) * 1000)
+            stream.finish(observation.status, observation.exit_code, step_duration_ms)
+        else:
+            observation = await dispatcher.dispatch(
+                action,
+                plan_step_id=step.id,
+                phase=phase,
+                target=step.target,
+            )
+            step_duration_ms = int((time.monotonic() - started_step) * 1000)
+            ui.write(_observation_text(observation), target="agent")
+
         saved = observation.persisted or observation.summary
-        await repositories.plans.set_step_status(step.id, _step_status(observation.status), saved)
+        status_mapped = _step_status(observation.status)
+        await repositories.plans.set_step_status(step.id, status_mapped, saved)
         summary.observations.append(f"[{step.title}]\n{observation.summary}")
         summary.action_count += 1
-        ui.write(_observation_text(observation), target="agent")
-        if stop_on_failure and position == 0 and observation.status in FAILURE_STATUSES:
+
+        steps_data[position]["status"] = status_mapped
+        steps_data[position]["duration_ms"] = step_duration_ms
+        ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+
+        if stop_on_failure and position == 0 and observation.status in (FAILURE_STATUSES - {"denied", "skipped"}):
             summary.stopped_early = True
             return summary
     return summary
@@ -120,11 +166,29 @@ async def run_test_matrix(
     everything = await repositories.framework_tests.list_for_version(framework, version)
     catalog = [test for test in everything if test.tier in tiers]
     summary.total = len(catalog)
+
+    steps_data = [
+        {
+            "ordinal": idx + 1,
+            "ref": test.test_ref,
+            "title": f"[{test.test_ref}] {test.title}",
+            "status": "pending",
+            "duration_ms": 0,
+        }
+        for idx, test in enumerate(catalog)
+    ]
+    for idx, test in enumerate(catalog):
+        existing = await repositories.test_outcomes.get(dispatcher.session_id, test.test_ref)
+        if existing is not None and existing.status != "pending":
+            steps_data[idx]["status"] = "done" if existing.status in ("pass", "na") else ("fail" if existing.status == "fail" else existing.status)
+    ui.update_plan_progress(phase="testing", total_steps=len(catalog), steps_data=steps_data)
+
     for tier in [tier for tier in TIER_ORDER if tier in tiers]:
         tests = [test for test in catalog if test.tier == tier]
         if not tests:
             continue
-        ui.write(Text.assemble((f"tier {tier}  ", "bold"), (f"{len(tests)} framework tests", palette.ACCENT)), target="agent")
+        ui.write(Text.assemble((f"tier {tier}  ", palette.SECONDARY), (f"{len(tests)} framework tests", palette.ACCENT)), target="agent")
+        ui.write_markdown(f"**Starting Tier {tier.capitalize()}** — {len(tests)} framework tests", target="discuss")
         for test in tests:
             existing = await repositories.test_outcomes.get(dispatcher.session_id, test.test_ref)
             if existing is not None and existing.status != "pending":
@@ -132,6 +196,10 @@ async def run_test_matrix(
                 if existing.status == "fail":
                     summary.failed += 1
                 continue
+            step_idx = catalog.index(test)
+            steps_data[step_idx]["status"] = "running"
+            ui.update_plan_progress(phase="testing", total_steps=len(catalog), steps_data=steps_data)
+            started_test = time.monotonic()
             status = await _run_single_test(
                 agent=agent,
                 deps=deps,
@@ -144,9 +212,14 @@ async def run_test_matrix(
                 scope_text=scope_text,
                 max_turns=max_turns_per_test,
             )
+            duration_ms = int((time.monotonic() - started_test) * 1000)
             summary.resolved += 1
             if status == "fail":
                 summary.failed += 1
+            mapped = "done" if status in ("pass", "na", "finish") else ("fail" if status == "fail" else status)
+            steps_data[step_idx]["status"] = mapped
+            steps_data[step_idx]["duration_ms"] = duration_ms
+            ui.update_plan_progress(phase="testing", total_steps=len(catalog), steps_data=steps_data)
             if status == "finish":
                 summary.finished_early = True
                 return summary
@@ -167,7 +240,8 @@ async def _run_single_test(
     max_turns: int,
 ) -> str:
     """Run one framework test to a recorded conclusion and return its status."""
-    ui.write(Text.assemble((f"  {test.test_ref}  ", "bold"), (test.title, palette.ACCENT)), target="agent")
+    ui.write(Text.assemble((f"  {test.test_ref}  ", palette.MUTED), (test.title, palette.ACCENT)), target="agent")
+    ui.write_markdown(f"**Testing {test.test_ref}**: {test.title}\n\n{test.objective}", target="discuss")
     history: list[ModelMessage] = []
     next_input = _test_prompt(test, observations, scope_text)
     for _ in range(max_turns):
@@ -179,6 +253,7 @@ async def _run_single_test(
             logger.exception("Executor turn failed for %s", test.test_ref)
             await _conclude(repositories, dispatcher.session_id, test.test_ref, "error", "the executor could not continue")
             ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR), target="agent")
+            ui.write_markdown(f"**{test.test_ref} Encountered an Error**: The executor could not complete the test.", target="discuss")
             return "error"
         history = result.all_messages()
         await record_usage(repositories, dispatcher.session_id, result.usage)
@@ -191,18 +266,30 @@ async def _run_single_test(
             observation = await dispatcher.dispatch(action, phase="testing", target=None)
             ui.write(_observation_text(observation), target="agent")
             if observation.status == "recorded":
-                return "fail" if isinstance(action, FindingAction) else action.status
+                if isinstance(action, FindingAction):
+                    ui.write_markdown(f"**Finding identified for {test.test_ref}**: {action.title} ({action.severity})\n\n{action.description}", target="discuss")
+                    return "fail"
+                ui.write_markdown(f"**{test.test_ref} Concluded**: `{action.status}` — {action.notes}", target="discuss")
+                return action.status
             next_input = f"The conclusion was rejected: {observation.summary}. Provide a corrected conclusion."
             continue
         if isinstance(action, FinishAction):
             ui.write_markdown(action.summary, target="discuss")
             await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", f"run stopped: {action.summary}")
             return "finish"
-        observation = await dispatcher.dispatch(action, phase="testing", target=None)
-        ui.write(_observation_text(observation), target="agent")
+        if isinstance(action, ShellAction):
+            stream = ui.start_live_command(action.command)
+            started_cmd = time.monotonic()
+            observation = await dispatcher.dispatch(action, phase="testing", target=None, on_chunk=stream.append_chunk)
+            cmd_duration_ms = int((time.monotonic() - started_cmd) * 1000)
+            stream.finish(observation.status, observation.exit_code, cmd_duration_ms)
+        else:
+            observation = await dispatcher.dispatch(action, phase="testing", target=None)
+            ui.write(_observation_text(observation), target="agent")
         next_input = observation.to_prompt()
     await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", "turn budget exhausted without a conclusion")
     ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING), target="agent")
+    ui.write_markdown(f"**{test.test_ref} Skipped**: Turn budget exhausted without a conclusion.", target="discuss")
     return "skipped"
 
 
@@ -257,7 +344,7 @@ def _observation_text(observation: Observation) -> Text:
         cmd = lines[0][len("command: "):]
         status_line = lines[1] if len(lines) > 1 else observation.status
         text.append("● ", style=dot_style)
-        text.append(f"{cmd} ", style=f"bold {palette.FOREGROUND}")
+        text.append(f"{cmd} ", style=palette.FOREGROUND)
         text.append(f"[{status_line}]", style=dot_style)
         output_start = 3 if len(lines) > 2 and lines[2].startswith("output:") else 2
         body_lines = lines[output_start:]
@@ -271,7 +358,7 @@ def _observation_text(observation: Observation) -> Text:
             if index:
                 text.append("\n  ")
             if index == 0:
-                text.append(line, style=f"bold {palette.FOREGROUND}")
+                text.append(line, style=palette.FOREGROUND)
             else:
                 text.append(line, style=palette.MUTED)
     return text

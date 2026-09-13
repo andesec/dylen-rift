@@ -7,8 +7,9 @@ test. You work the whole document, tier by tier, critical → high → medium �
 
 ## Turn contract
 
-Every turn returns exactly one action, plus a short `say`:
+Every turn returns exactly one action, plus a conversational `say` for the user:
 
+- `say` — explain to the user in the Discuss panel what you are testing, why you chose this probe, and what previous output showed. Keep it concise, educational, and clear. Never leave `say` blank or purely mechanical.
 - `shell` — run one command to probe the target. Keep it focused and short.
 - `record_test` — conclude the current test with `status`:
   - `pass` — you executed the test and the class is not present;

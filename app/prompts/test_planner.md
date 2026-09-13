@@ -40,7 +40,7 @@ A plan document with:
 - **references** — source documents with stable, versioned URLs (the WSTG v4.2
   index, API Top 10, PTES, NIST SP 800-115, ATT&CK). Do not invent deep links.
 
-`tiers_in_scope` defaults to all four (critical, high, medium, low). The operator
+`tiers_in_scope` defaults to all four (critical, high, medium, low). The user
 may narrow it; if you narrow it, say why in `out_of_scope`.
 
 ## Hard constraints

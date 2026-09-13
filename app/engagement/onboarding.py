@@ -7,6 +7,7 @@ the learner types the authorization phrase.
 from __future__ import annotations
 
 import getpass
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -74,17 +75,17 @@ async def collect_scope(
     When ``choose`` is provided the target kind is picked from a menu; otherwise
     it is typed. ``notify`` receives validation messages (defaults to ``print``).
     """
-    name = (await ask("Engagement name")).strip()
-    if not name:
-        raise EngagementError("An engagement name is required.")
-
-    operator_default = default_operator or system_user()
-    operator = (await ask("Operator", default=operator_default)).strip() or operator_default
-
     targets = await _collect_targets(ask, choose, notify, excluded=False)
     if not targets:
         raise EngagementError("At least one in-scope target is required.")
     excluded = await _collect_targets(ask, choose, notify, excluded=True)
+
+    clean_target = re.sub(r"[^a-zA-Z0-9_-]", "-", targets[0].value).strip("-") or "engagement"
+    default_name = clean_target[:32]
+    name_raw = (await ask("Engagement name", default=default_name)).strip()
+    name = name_raw or default_name
+
+    operator = default_operator or system_user()
 
     rate_raw = (await ask("Rate limit (requests/sec, blank for none)")).strip()
     rate_limit = float(rate_raw) if rate_raw else None
@@ -206,8 +207,8 @@ def _scope_row(target: ScopeTarget, *, excluded: bool) -> dict:
 
 
 def system_user() -> str:
-    """Best-effort default operator name."""
+    """Best-effort default user name."""
     try:
         return getpass.getuser()
     except Exception:
-        return "operator"
+        return "user"

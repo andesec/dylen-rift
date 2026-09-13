@@ -21,9 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from rich.text import Text
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.widgets import Collapsible, Markdown, Static
 
 from app import PRODUCT_NAME, __version__
@@ -32,6 +34,7 @@ from app.flow import COMMAND_SUMMARY, COMMANDS, EngagementFlow, ResumeRequest
 from app.startup import Runtime
 from app.storage.blobs import BlobStore
 from app.ui import palette
+from app.ui.base import LiveStreamController, PlanAccordionController
 from app.ui.composer import Composer
 from app.ui.screens import ListPickerScreen
 from app.ui.theme import DYLEN_THEME
@@ -55,19 +58,285 @@ def _process_diagram(current_phase: str = "scope") -> Text:
     diag.append("  ")
     for i, (key, title, _) in enumerate(phases):
         is_current = (key == current_phase.lower())
-        pill_style = f"bold {palette.ACCENT}" if is_current else palette.DIM
+        pill_style = palette.ACCENT if is_current else palette.DIM
         diag.append(f"[{title}]", style=pill_style)
         if i < len(phases) - 1:
             diag.append(" ──▶ ", style=palette.BORDER_SUBTLE)
     diag.append("\n  ")
     for i, (key, _, subtitle) in enumerate(phases):
         is_current = (key == current_phase.lower())
-        sub_style = f"bold {palette.SUCCESS}" if is_current else palette.DIM
+        sub_style = palette.SUCCESS if is_current else palette.DIM
         dot = "● " if is_current else "○ "
         diag.append(f"{dot}{subtitle:<14}", style=sub_style)
         if i < len(phases) - 1:
             diag.append(" ")
     return diag
+
+
+class ChoiceBar(Static):
+    """Focusable inline choice selector that eliminates visual layout jerks."""
+
+    can_focus = True
+
+    class Selected(Message):
+        def __init__(self, key: str, label: str) -> None:
+            self.key = key
+            self.label = label
+            super().__init__()
+
+    class SlashRequested(Message):
+        pass
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__("", **kwargs)
+        self.options: list[tuple[str, str]] = []
+        self.question: str = ""
+        self.default: str | None = None
+        self.index: int = 0
+
+    def set_choice(self, question: str, options: Sequence[tuple[str, str]], default: str | None = None) -> None:
+        self.question = question
+        self.options = list(options)
+        self.default = default
+        self.index = 0
+        if default:
+            for i, (k, _) in enumerate(self.options):
+                if k == default:
+                    self.index = i
+                    break
+        self._update_lines()
+
+    def _update_lines(self) -> None:
+        if not self.options:
+            self.update("")
+            return
+        lines = Text()
+        lines.append(f"? {self.question}\n", style=palette.ACCENT)
+        for i, (key, label) in enumerate(self.options, start=1):
+            is_active = (i - 1 == self.index)
+            prefix = "❯ " if is_active else "  "
+            style = palette.ACCENT if is_active else palette.FOREGROUND
+            suffix = " (default)" if key == self.default else ""
+            lines.append(f"{prefix}[{i}] {label}{suffix}    ", style=style)
+        self.update(lines)
+
+    async def on_key(self, event: events.Key) -> None:
+        if not self.options:
+            return
+        if event.key in ("up", "left", "k"):
+            event.stop()
+            self.index = (self.index - 1) % len(self.options)
+            self._update_lines()
+            return
+        if event.key in ("down", "right", "j", "tab"):
+            event.stop()
+            self.index = (self.index + 1) % len(self.options)
+            self._update_lines()
+            return
+        if event.key.isdigit() and 1 <= int(event.key) <= len(self.options):
+            event.stop()
+            key, label = self.options[int(event.key) - 1]
+            self.post_message(self.Selected(key, label))
+            return
+        if event.character:
+            for k, label in self.options:
+                if event.character.lower() == k.lower():
+                    event.stop()
+                    self.post_message(self.Selected(k, label))
+                    return
+        if event.key == "enter":
+            event.stop()
+            key, label = self.options[self.index]
+            self.post_message(self.Selected(key, label))
+            return
+        if event.key == "slash":
+            event.stop()
+            self.post_message(self.SlashRequested())
+            return
+
+
+class PlanProgressTracker(Collapsible):
+    """Fixed collapsible plan progress tracker at the top edge of the Discuss panel."""
+
+    def __init__(self, **kwargs) -> None:
+        self._content = Static("", markup=False, classes="progress-body")
+        super().__init__(self._content, title="📋 Plan Progress", collapsed=True, **kwargs)
+
+    def update_progress(self, phase: str, total_steps: int, steps_data: Sequence[dict[str, Any]]) -> None:
+        if not steps_data or total_steps == 0:
+            self.display = False
+            return
+        self.display = True
+        done_count = sum(1 for s in steps_data if s.get("status") in ("done", "ok", "recorded", "pass", "na"))
+        skipped_count = sum(1 for s in steps_data if s.get("status") == "skipped")
+        error_count = sum(1 for s in steps_data if s.get("status") in ("error", "denied", "fail"))
+        running_step = next((s for s in steps_data if s.get("status") == "running"), None)
+        pct = int((done_count / total_steps) * 100) if total_steps > 0 else 0
+
+        if running_step:
+            running_info = f"▶ Step {running_step.get('ordinal')}: {running_step.get('title')}"
+        elif done_count == total_steps:
+            running_info = "✔ Complete"
+        else:
+            remaining = total_steps - done_count - skipped_count - error_count
+            running_info = f"{remaining} remaining"
+        self.title = f"📋 {phase.capitalize()} Progress: {done_count}/{total_steps} ({pct}%) · {running_info}"
+
+        body = Text()
+        body.append(f"{phase.capitalize()} Execution Steps ({done_count}/{total_steps} completed):\n\n", style=palette.MUTED)
+        for s in steps_data:
+            st = s.get("status", "pending")
+            dur = s.get("duration_ms", 0)
+            dur_str = f" ({dur/1000:.1f}s)" if dur > 0 else ""
+            if st in ("done", "ok", "recorded", "pass", "na"):
+                icon, style = "✔ ", palette.SUCCESS
+                badge = f" [{st}{dur_str}]"
+            elif st == "running":
+                icon, style = "▶ ", palette.ACCENT
+                badge = " [running...]"
+            elif st == "skipped":
+                icon, style = "⊘ ", palette.WARNING
+                badge = " [skipped]"
+            elif st in ("error", "denied", "fail"):
+                icon, style = "✖ ", palette.ERROR
+                badge = f" [{st}{dur_str}]"
+            else:
+                icon, style = "○ ", palette.DIM
+                badge = " [pending]"
+            body.append(f"  {icon}", style=style)
+            body.append(f"{s.get('ordinal')}. {s.get('title')}", style=style)
+            body.append(f"{badge}\n", style=palette.MUTED)
+        self._content.update(body)
+
+
+class PlanAccordion(Collapsible):
+    """An accordion for viewing a full plan, collapsible down to a 1-line badge."""
+
+    def __init__(self, content: Markdown, *, title: str, collapsed: bool = False, **kwargs) -> None:
+        super().__init__(content, title=title, collapsed=collapsed, **kwargs)
+
+
+class PlanAccordionControllerImpl:
+    """Controls a collapsible plan accordion in the Discuss panel."""
+
+    def __init__(self, accordion: PlanAccordion) -> None:
+        self._accordion = accordion
+
+    def collapse(self, title: str | None = None) -> None:
+        if title:
+            self._accordion.title = title
+        self._accordion.collapsed = True
+
+    def expand(self, title: str | None = None) -> None:
+        if title:
+            self._accordion.title = title
+        self._accordion.collapsed = False
+
+
+class LiveStreamBox(Vertical):
+    """Bounded, dim, scrollable live output stream beneath a shell command."""
+
+    def __init__(self, command: str, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.command = command
+        self._header = Static(f"● $ {command} [running]", classes="stream-header")
+        self._text_widget = Static("", markup=False, classes="stream-text")
+        self._scroll = VerticalScroll(self._text_widget, classes="stream-box")
+        self._buffer = ""
+
+    def compose(self) -> ComposeResult:
+        yield self._header
+        yield self._scroll
+
+    def append_chunk(self, text: str) -> None:
+        self._buffer += text
+        self._text_widget.update(self._buffer)
+        self._scroll.scroll_end(animate=False)
+        if self.app is not None and hasattr(self.app, "_scroll_end_agent"):
+            self.app._scroll_end_agent()
+
+    def finish(self, status: str, exit_code: int | None = None, duration_ms: int | None = None) -> None:
+        dur_str = f" · {duration_ms/1000:.1f}s" if duration_ms is not None else ""
+        text = Text()
+        if status in ("ok", "done", "recorded"):
+            text.append("● ", style=palette.SUCCESS)
+            text.append(f"$ {self.command} ", style=palette.FOREGROUND)
+            text.append(f"[exit {exit_code or 0}{dur_str}]", style=palette.SUCCESS)
+        elif status == "skipped":
+            text.append("⊘ ", style=palette.WARNING)
+            text.append(f"$ {self.command} ", style=palette.MUTED)
+            text.append("[skipped]", style=palette.WARNING)
+        elif status in ("denied", "permission_denied", "scope_denied"):
+            text.append("✖ ", style=palette.ERROR)
+            text.append(f"$ {self.command} ", style=palette.MUTED)
+            text.append("[denied]", style=palette.ERROR)
+        else:
+            text.append("✖ ", style=palette.ERROR)
+            text.append(f"$ {self.command} ", style=palette.FOREGROUND)
+            text.append(f"[{status} exit {exit_code}{dur_str}]", style=palette.ERROR)
+        self._header.update(text)
+        if not self._buffer.strip():
+            self._text_widget.update("(no output)")
+        if self.app is not None and hasattr(self.app, "_scroll_end_agent"):
+            self.app._scroll_end_agent()
+
+
+class LiveStreamControllerImpl:
+    """Controls a live streaming command output widget."""
+
+    def __init__(self, box: LiveStreamBox) -> None:
+        self._box = box
+
+    def append_chunk(self, text: str) -> None:
+        self._box.append_chunk(text)
+
+    def finish(self, status: str, exit_code: int | None = None, duration_ms: int | None = None) -> None:
+        self._box.finish(status, exit_code, duration_ms)
+
+
+class ModeBadge(Static):
+    """Clickable badge for toggling mode between interactive and auto."""
+
+    def on_click(self, event: events.Click) -> None:
+        event.stop()
+        if self.app is not None and hasattr(self.app, "action_toggle_mode"):
+            self.app.action_toggle_mode()
+
+
+class PermissionBadge(Static):
+    """Clickable badge for cycling permissions presets."""
+
+    def on_click(self, event: events.Click) -> None:
+        event.stop()
+        if self.app is not None and hasattr(self.app, "action_cycle_permissions"):
+            self.app.action_cycle_permissions()
+
+
+class ModePermissionBar(Horizontal):
+    """Dedicated interactive controls for Mode and Permissions beneath Composer."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._mode_badge = ModeBadge("Mode: [interactive]", id="mode-badge", classes="control-badge")
+        self._perm_badge = PermissionBadge("Permissions: [ask]", id="permission-badge", classes="control-badge")
+
+    def compose(self) -> ComposeResult:
+        yield self._mode_badge
+        yield Static("·", classes="control-separator")
+        yield self._perm_badge
+
+    def update_settings(self, mode: str, permissions: str) -> None:
+        mode_color = palette.ACCENT if mode == "interactive" else palette.SECONDARY
+        perm_color = palette.WARNING if permissions == "ask" else (palette.SUCCESS if permissions == "configured" else palette.ERROR)
+        mode_text = Text()
+        mode_text.append("Mode: ", style=palette.MUTED)
+        mode_text.append(f"[{mode}]", style=mode_color)
+        self._mode_badge.update(mode_text)
+
+        perm_text = Text()
+        perm_text.append("Permissions: ", style=palette.MUTED)
+        perm_text.append(f"[{permissions}]", style=perm_color)
+        self._perm_badge.update(perm_text)
 
 
 class DylenApp(App[None]):
@@ -76,40 +345,81 @@ class DylenApp(App[None]):
     CSS = """
     Screen { layout: vertical; background: $background; color: $foreground; }
 
-    #topbar { height: 1; color: $foreground; padding: 0 1; background: $surface; }
-    #workspace { height: 1fr; layout: horizontal; background: $background; }
-    #agent-panel { width: 50%; height: 100%; padding: 1 1; background: $background; border: round #3b4261; border-title-color: $accent; border-title-style: bold; scrollbar-size-vertical: 1; }
-    #agent-panel.hidden { display: none; }
-    #panel-divider { width: 1; height: 100%; color: #3b4261; background: $surface; }
-    #panel-divider.hidden { display: none; }
-    #discuss-panel { width: 50%; height: 100%; padding: 1 1; background: $background; border: round #3b4261; border-title-color: $accent; border-title-style: bold; scrollbar-size-vertical: 1; }
-    #discuss-panel.full-width { width: 100%; }
+    #topbar { height: 1; color: $foreground; padding: 0 1; background: #161724; border-bottom: solid #23283b; }
+    #workspace { height: 1fr; layout: horizontal; background: #13141c; }
 
-    #activity { height: 1; color: $accent; padding: 0 1; }
-    #choice-bar { height: auto; max-height: 8; margin: 0 1 1 1; padding: 0 1; background: $surface; border: round $accent; }
-    #suggestions { height: auto; max-height: 8; margin: 0 1 1 1; padding: 0 1; background: $surface; border: round #3b4261; }
-    #composer { height: 3; margin: 0 1; padding: 0 1; border: round #3b4261; background: $background; color: $foreground; }
-    #composer:focus { border: round $accent; }
-    #composer:disabled { border: round #292e42; color: #565f89; }
-    #status { height: 1; padding: 0 1; background: $surface; }
+    #agent-panel { width: 50%; height: 100%; layout: vertical; background: #141520; border: none; }
+    #agent-panel.hidden { display: none; }
+    #agent-header { height: 1; padding: 0 1; background: #181926; color: $accent; border-bottom: solid #23283b; }
+    #agent-scroll { height: 1fr; padding: 1 1; scrollbar-size-vertical: 1; }
+
+    #panel-divider { width: 1; height: 100%; color: #23283b; background: #23283b; }
+    #panel-divider.hidden { display: none; }
+
+    #discuss-panel { width: 50%; height: 100%; layout: vertical; background: #161724; border: none; }
+    #discuss-panel.full-width { width: 100%; }
+    #discuss-header { height: 1; padding: 0 1; background: #1a1b2a; color: $accent; border-bottom: solid #23283b; }
+    #discuss-header.hidden { display: none; }
+    #discuss-scroll { height: 1fr; padding: 1 1; scrollbar-size-vertical: 1; }
+
+    #plan-progress { height: auto; margin: 0; padding: 0; background: #13141e; border: none; border-bottom: solid #23283b; }
+    #plan-progress:focus { border: none; border-bottom: solid $accent; }
+    #plan-progress CollapsibleTitle { background: #181928; color: $accent; padding: 0 1; }
+    #plan-progress CollapsibleTitle:hover { color: $foreground; }
+    .progress-body { height: auto; padding: 0 1 1 1; background: #13141e; }
+
+    #control-dock { height: auto; background: #141520; border-top: solid #23283b; }
+    #activity { height: 1; min-height: 1; max-height: 1; padding: 0 1; background: #141520; color: $accent; }
+    #choice-bar { height: auto; max-height: 4; margin: 0; padding: 0 1; background: #181928; border: none; border-left: solid $accent; }
+    #choice-bar:focus { background: #1d1e30; }
+    #suggestions { height: auto; max-height: 8; margin: 0; padding: 0 1; background: #181928; border: none; border-left: solid #3b4261; }
+    #composer { height: 1; min-height: 1; max-height: 8; margin: 0; padding: 0 1; border: none; border-left: solid #3b4261; background: #141520; color: $foreground; }
+    #composer:focus { border: none; border-left: solid $accent; background: #161724; }
+    #composer:disabled { border: none; border-left: solid #23283b; color: #565f89; background: #13141d; }
+    #mode-permission-bar { height: 1; margin: 0; padding: 0 1; background: #12131b; border-top: solid #1c1d2b; }
+    .control-badge { color: #798299; padding: 0 1; }
+    .control-badge:hover { color: $accent; background: #181928; }
+    .control-separator { color: #3b4261; }
+    #status { height: 1; padding: 0 1; background: #161724; border-top: solid #23283b; }
+
+    VerticalScroll { scrollbar-size-vertical: 1; scrollbar-color: #3b4261; scrollbar-color-hover: $accent; scrollbar-color-active: $accent; scrollbar-background: #141520; }
 
     .entry { height: auto; margin: 0 0 1 0; }
     .assistant { height: auto; margin: 0 0 1 0; }
-    .thinking { height: auto; margin: 0 0 1 0; background: $panel; border: round #3b4261; }
-    .thinking:focus { border: round $accent; }
-    .thinking-body { height: auto; color: #787c99; padding: 0 1; }
+    .thinking { height: auto; margin: 0 0 1 0; padding: 0; background: #13141f; border: none; border-left: solid #565f89; }
+    .thinking:focus { border: none; border-left: solid $accent; }
+    .thinking CollapsibleTitle { background: #171827; color: #787c99; padding: 0 1; }
+    .thinking CollapsibleTitle:hover { color: $accent; }
+    .thinking-body { height: auto; color: #787c99; padding: 0 1 1 1; background: #13141f; }
 
-    ListPickerScreen { align: center middle; background: rgb(26, 27, 38); }
-    #list-dialog { width: 74; max-height: 18; border: round $accent; background: $surface; padding: 1 2; }
-    #list-title { color: $accent; text-style: bold; padding-bottom: 1; }
-    #list-filter { height: 3; margin-bottom: 1; border: round #3b4261; background: $panel; }
-    #list-options { height: auto; max-height: 10; background: $surface; }
+    Markdown MarkdownFence { height: auto; margin: 1 0; padding: 0 1; background: rgb(18, 19, 28); border-left: solid #7aa2f7; }
+    Markdown MarkdownFence > Label { padding: 0 1; }
+    Markdown MarkdownBlock > .code_inline { background: rgb(28, 30, 44); color: #bb9af7; }
+
+    PlanAccordion { height: auto; margin: 0 0 1 0; padding: 0; background: #141522; border: none; border-left: solid $accent; }
+    PlanAccordion:focus { border: none; border-left: solid #7aa2f7; }
+    PlanAccordion CollapsibleTitle { background: #191a2b; color: $accent; padding: 0 1; }
+    PlanAccordion CollapsibleTitle:hover { color: $foreground; }
+    .plan-markdown { height: auto; padding: 1 1; background: #141522; }
+
+    LiveStreamBox { height: auto; margin: 0 0 1 0; }
+    .stream-header { height: 1; color: $foreground; padding: 0 1; }
+    .stream-box { height: auto; max-height: 8; margin: 1 0 0 0; background: #111219; padding: 0 1; border: none; border-left: solid #2b3045; scrollbar-size-vertical: 1; }
+    .stream-text { color: #798299; height: auto; }
+
+    ListPickerScreen { align: center middle; background: rgb(19, 20, 28); }
+    #list-dialog { width: 74; max-height: 18; border: solid #3b4261; background: #181928; padding: 1 2; }
+    #list-title { color: $accent; padding-bottom: 1; }
+    #list-filter { height: 3; margin-bottom: 1; border: solid #3b4261; background: #141520; }
+    #list-options { height: auto; max-height: 10; background: #181928; }
     #list-hints { color: #565f89; padding-top: 1; text-align: center; }
     """
 
     BINDINGS = [
         Binding("ctrl+c", "request_quit", "Quit", show=False, priority=True),
         Binding("ctrl+q", "request_quit", "Quit", show=False),
+        Binding("ctrl+m", "toggle_mode", "Toggle Mode", show=False, priority=True),
+        Binding("ctrl+p", "cycle_permissions", "Cycle Permissions", show=False, priority=True),
         Binding("pageup", "scroll_transcript_up", "Scroll up", show=False, priority=True),
         Binding("pagedown", "scroll_transcript_down", "Scroll down", show=False, priority=True),
         Binding("ctrl+left_bracket", "shrink_agent", "Shrink Agent", show=False, priority=True),
@@ -127,15 +437,21 @@ class DylenApp(App[None]):
         self._spinner_timer = None
         self._frame = 0
         self._topbar: Static | None = None
-        self._agent_panel: VerticalScroll | None = None
-        self._discuss_panel: VerticalScroll | None = None
+        self._agent_panel: Vertical | None = None
+        self._agent_header: Static | None = None
+        self._agent_scroll: VerticalScroll | None = None
+        self._discuss_panel: Vertical | None = None
+        self._discuss_header: Static | None = None
+        self._discuss_scroll: VerticalScroll | None = None
+        self._plan_progress: PlanProgressTracker | None = None
         self._divider: Static | None = None
         self._split_mode: bool = False
         self._agent_percent: int = 50
         self._split_presets: list[int] = [50, 70, 30]
         self._split_preset_idx: int = 0
         self._activity_widget: Static | None = None
-        self._choice_widget: Static | None = None
+        self._choice_widget: ChoiceBar | None = None
+        self._mode_permission_bar: ModePermissionBar | None = None
         self._status_widget: Static | None = None
         self._suggestions_widget: Static | None = None
         self._suggestions: list[str] = []
@@ -143,13 +459,11 @@ class DylenApp(App[None]):
         self._composer: Composer | None = None
         self._thinking_body: Static | None = None
         self._thinking_buffer: str = ""
-        self._scroll_pending: bool = False
+        self._current_thinking_collapsible: Collapsible | None = None
+        self._scroll_pending_panels: set[int] = set()
+        self._flow: Any = None
         # Interactive inline choice state
         self._choice_future: asyncio.Future[str] | None = None
-        self._choice_question: str = ""
-        self._choice_options: list[tuple[str, str]] = []
-        self._choice_default: str | None = None
-        self._choice_index: int = 0
         self._choice_command_handler: Any = None
 
     # -- composition ---------------------------------------------------------
@@ -157,36 +471,56 @@ class DylenApp(App[None]):
     def compose(self) -> ComposeResult:
         yield Static("", id="topbar")
         yield Horizontal(
-            VerticalScroll(id="agent-panel"),
-            Static("│", id="panel-divider"),
-            VerticalScroll(id="discuss-panel"),
+            Vertical(
+                Static("● Activity", id="agent-header"),
+                VerticalScroll(id="agent-scroll"),
+                id="agent-panel",
+            ),
+            Static("", id="panel-divider"),
+            Vertical(
+                Static("✦ Discuss", id="discuss-header"),
+                PlanProgressTracker(id="plan-progress"),
+                VerticalScroll(id="discuss-scroll"),
+                id="discuss-panel",
+            ),
             id="workspace",
         )
-        yield Static("", id="activity")
-        yield Static("", id="choice-bar")
-        yield Static("", id="suggestions")
-        yield Composer(placeholder=PLACEHOLDER, id="composer", history_path=history_path())
+        yield Vertical(
+            Static("", id="activity"),
+            ChoiceBar(id="choice-bar"),
+            Static("", id="suggestions"),
+            Composer(placeholder=PLACEHOLDER, id="composer", history_path=history_path()),
+            ModePermissionBar(id="mode-permission-bar"),
+            id="control-dock",
+        )
         yield Static("", id="status")
 
     def on_mount(self) -> None:
         self._topbar = self.query_one("#topbar", Static)
-        self._agent_panel = self.query_one("#agent-panel", VerticalScroll)
+        self._agent_panel = self.query_one("#agent-panel", Vertical)
+        self._agent_header = self.query_one("#agent-header", Static)
+        self._agent_scroll = self.query_one("#agent-scroll", VerticalScroll)
         self._divider = self.query_one("#panel-divider", Static)
-        self._discuss_panel = self.query_one("#discuss-panel", VerticalScroll)
+        self._discuss_panel = self.query_one("#discuss-panel", Vertical)
+        self._discuss_header = self.query_one("#discuss-header", Static)
+        self._discuss_scroll = self.query_one("#discuss-scroll", VerticalScroll)
+        self._plan_progress = self.query_one("#plan-progress", PlanProgressTracker)
         self._activity_widget = self.query_one("#activity", Static)
-        self._choice_widget = self.query_one("#choice-bar", Static)
+        self._choice_widget = self.query_one("#choice-bar", ChoiceBar)
+        self._mode_permission_bar = self.query_one("#mode-permission-bar", ModePermissionBar)
         self._suggestions_widget = self.query_one("#suggestions", Static)
         self._composer = self.query_one("#composer", Composer)
         self._status_widget = self.query_one("#status", Static)
         self._choice_widget.display = False
+        self._plan_progress.display = False
         self._suggestions_widget.display = False
-        self._activity_widget.display = False
         self.register_theme(DYLEN_THEME)
         self.theme = "dylen"
         self._detach_console_handlers()
         self._composer.disabled = True
         self._render_topbar()
         self._render_status()
+        self._render_mode_permission_bar()
         self.set_split_mode(False)
         self._write_intro()
         self.run_worker(self._run_flow(), exclusive=True, name="flow")
@@ -195,17 +529,22 @@ class DylenApp(App[None]):
 
     def write(self, content: object, *, target: str = "discuss") -> None:
         """Append a Rich renderable or text to the target panel (default: discuss)."""
-        panel = self._agent_panel if target == "agent" else self._discuss_panel
+        panel = self._agent_scroll if target == "agent" else self._discuss_scroll
         if panel is None:
             return
+        if target == "discuss":
+            self._collapse_pending_thinking()
         panel.mount(Static(content, markup=False, classes="entry"))
         self._scroll_end(panel)
 
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:
         """Append assistant text rendered as Markdown to target panel (default: discuss)."""
-        panel = self._agent_panel if target == "agent" else self._discuss_panel
+        panel = self._agent_scroll if target == "agent" else self._discuss_scroll
         if panel is None:
             return
+        if target == "discuss":
+            self._collapse_pending_thinking()
+            self.activity(None)
         panel.mount(Markdown(text, classes="assistant"))
         self._scroll_end(panel)
 
@@ -226,16 +565,18 @@ class DylenApp(App[None]):
             self._agent_panel.remove_class("hidden")
             if self._divider:
                 self._divider.remove_class("hidden")
+            if self._discuss_header:
+                self._discuss_header.remove_class("hidden")
             self._discuss_panel.remove_class("full-width")
-            self._agent_panel.border_title = "● Activity"
-            self._discuss_panel.border_title = "✦ Discuss"
             self._apply_panel_split()
         else:
             self._agent_panel.add_class("hidden")
             if self._divider:
                 self._divider.add_class("hidden")
+            if self._discuss_header:
+                self._discuss_header.add_class("hidden")
             self._discuss_panel.add_class("full-width")
-            self._discuss_panel.border_title = "✦ Discuss"
+            self._discuss_panel.styles.width = "100%"
 
     def set_composer_enabled(self, enabled: bool) -> None:
         """Enable or disable the composer during pending approvals."""
@@ -243,6 +584,7 @@ class DylenApp(App[None]):
             self._composer.disabled = not enabled
             if enabled:
                 self._composer.focus()
+                self._composer.action_cursor_line_end()
 
     def set_panel_split(self, agent_percent: int) -> None:
         """Set the width percentage of the agent panel."""
@@ -270,15 +612,43 @@ class DylenApp(App[None]):
         self._split_preset_idx = (self._split_preset_idx + 1) % len(self._split_presets)
         self.set_panel_split(self._split_presets[self._split_preset_idx])
 
+    def start_live_command(self, command: str) -> LiveStreamController:
+        """Mount a live streaming output box in the agent panel and return its controller."""
+        if self._agent_scroll is None:
+            raise RuntimeError("Agent scroll panel not mounted")
+        box = LiveStreamBox(command)
+        self._agent_scroll.mount(box)
+        self._scroll_end(self._agent_scroll)
+        return LiveStreamControllerImpl(box)
+
+    def mount_collapsible_plan(self, title: str, markdown_text: str) -> PlanAccordionController:
+        """Mount an expandable plan accordion in the discuss panel and return its controller."""
+        if self._discuss_scroll is None:
+            raise RuntimeError("Discuss scroll panel not mounted")
+        body = Markdown(markdown_text, classes="plan-markdown")
+        accordion = PlanAccordion(body, title=title, collapsed=False)
+        self._discuss_scroll.mount(accordion)
+        self._scroll_end(self._discuss_scroll)
+        return PlanAccordionControllerImpl(accordion)
+
+    def update_plan_progress(self, *, phase: str, total_steps: int, steps_data: Sequence[dict[str, Any]]) -> None:
+        """Update the fixed collapsible progress tracker in the discuss panel."""
+        if self._plan_progress is not None:
+            self._plan_progress.update_progress(phase, total_steps, steps_data)
+
     def begin_thinking(self) -> None:
         """Start a collapsible reasoning block in the discuss panel."""
-        if self._discuss_panel is None:
+        if self._discuss_scroll is None:
             return
+        self._collapse_pending_thinking()
+        self.activity("thinking…")
         body = Static("", markup=False, classes="thinking-body")
         self._thinking_body = body
         self._thinking_buffer = ""
-        self._discuss_panel.mount(Collapsible(body, title="✻ Thinking…", collapsed=False, classes="thinking"))
-        self._scroll_end(self._discuss_panel)
+        collapsible = Collapsible(body, title="✻ Thinking…", collapsed=False, classes="thinking")
+        self._current_thinking_collapsible = collapsible
+        self._discuss_scroll.mount(collapsible)
+        self._scroll_end(self._discuss_scroll)
 
     def append_thinking(self, text: str) -> None:
         """Append a reasoning delta to the active block in the discuss panel."""
@@ -287,32 +657,47 @@ class DylenApp(App[None]):
         self._thinking_buffer += text
         if self._thinking_body is not None:
             self._thinking_body.update(self._thinking_buffer)
-        if self._discuss_panel is not None:
-            self._scroll_end(self._discuss_panel)
+        if self._discuss_scroll is not None:
+            self._scroll_end(self._discuss_scroll)
 
     def end_thinking(self) -> None:
-        """Close the active reasoning block in the discuss panel."""
+        """Finish streaming reasoning deltas; keep the block open until output is pasted."""
+        if self._current_thinking_collapsible is not None:
+            self._current_thinking_collapsible.title = "✻ Reasoning"
         self._thinking_body = None
         self._thinking_buffer = ""
 
+    def _collapse_pending_thinking(self) -> None:
+        """Collapse the reasoning block now that output is being pasted."""
+        if self._current_thinking_collapsible is not None:
+            self._current_thinking_collapsible.title = "✻ Reasoning (collapsed)"
+            self._current_thinking_collapsible.collapsed = True
+            self._current_thinking_collapsible = None
+
     def _scroll_end(self, panel: VerticalScroll | None = None) -> None:
         """Follow the newest entry in the target panel."""
-        target = panel or self._discuss_panel
-        if self._scroll_pending or target is None:
+        target = panel or self._discuss_scroll
+        if target is None:
             return
-        if target.scroll_offset.y < target.max_scroll_y - 2:
+        panel_id = id(target)
+        if panel_id in self._scroll_pending_panels:
             return
-        self._scroll_pending = True
+        self._scroll_pending_panels.add(panel_id)
 
         def _run() -> None:
-            self._scroll_pending = False
+            self._scroll_pending_panels.discard(panel_id)
             if target is not None:
                 target.scroll_end(animate=False)
 
         self.call_after_refresh(_run)
 
+    def _scroll_end_agent(self) -> None:
+        """Specifically scroll the activity/agent panel to the bottom."""
+        if self._agent_scroll is not None:
+            self._scroll_end(self._agent_scroll)
+
     def activity(self, message: str | None) -> None:
-        """Show or clear the spinner with a short message."""
+        """Show or clear the activity indicator."""
         self._activity = message
         if message is None:
             if self._spinner_timer is not None:
@@ -320,19 +705,20 @@ class DylenApp(App[None]):
                 self._spinner_timer = None
             if self._activity_widget is not None:
                 self._activity_widget.update("")
-                self._activity_widget.display = False
+            self._render_status()
             return
         if self._activity_widget is not None:
-            self._activity_widget.display = True
+            self._activity_widget.update(Text.assemble((f"{SPINNER[self._frame]} ", palette.ACCENT), (self._activity, palette.FOREGROUND)))
         if self._spinner_timer is None:
             self._spinner_timer = self.set_interval(0.12, self._tick_spinner)
         self._tick_spinner()
 
     def set_status(self, **fields: str) -> None:
-        """Update named status fields and re-render the footer."""
+        """Update named status fields and re-render the footer and mode controls."""
         self._status.update({key: value for key, value in fields.items() if value is not None})
         self._render_topbar()
         self._render_status()
+        self._render_mode_permission_bar()
 
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
         """Read composed text from the composer (multi-line allowed)."""
@@ -341,10 +727,10 @@ class DylenApp(App[None]):
             return default or ""
         self._pending = asyncio.get_running_loop().create_future()
         composer.load_text(default or "")
-        composer.action_cursor_line_end()
         composer.placeholder = placeholder or prompt or PLACEHOLDER
         composer.disabled = False
         composer.focus()
+        composer.action_cursor_line_end()
         try:
             value = await self._pending
         finally:
@@ -362,32 +748,44 @@ class DylenApp(App[None]):
         default: str | None = None,
         command_handler: Any = None,
     ) -> str:
-        """Present an interactive inline choice and return the selected key."""
+        """Present an interactive inline choice with active focus, substituting for composer."""
+        choice_bar = self._choice_widget
         composer = self._composer
-        if composer is None or not options:
+        if choice_bar is None or not options:
             return default or ""
         self._choice_future = asyncio.get_running_loop().create_future()
-        self._choice_question = question
-        self._choice_options = list(options)
-        self._choice_default = default
         self._choice_command_handler = command_handler
-        default_index = 0
-        if default:
-            for idx, (k, _) in enumerate(self._choice_options):
-                if k == default:
-                    default_index = idx
-                    break
-        self._choice_index = default_index
-        self._render_choice_bar()
-        composer.load_text("")
-        composer.placeholder = f"Use ↑/↓, 1-{len(options)}, Enter to confirm, or / for commands"
-        composer.has_active_choice = True
-        composer.disabled = False
-        composer.focus()
+        choice_bar.set_choice(question, options, default)
+        if composer:
+            composer.display = False
+        choice_bar.display = True
+        self.call_after_refresh(choice_bar.focus)
         try:
             return await self._choice_future
         finally:
             self._clear_choice()
+
+    def on_choice_bar_selected(self, event: ChoiceBar.Selected) -> None:
+        if self._choice_future is not None and not self._choice_future.done():
+            self._choice_future.set_result(event.key)
+
+    def on_choice_bar_slash_requested(self, event: ChoiceBar.SlashRequested) -> None:
+        if self._composer:
+            self._composer.display = True
+            self._composer.disabled = False
+            self._composer.load_text("/")
+            self.call_after_refresh(self._composer.focus)
+            self._composer.action_cursor_line_end()
+
+    def _clear_choice(self) -> None:
+        if self._choice_widget:
+            self._choice_widget.set_choice("", [])
+            self._choice_widget.display = False
+        if self._composer:
+            self._composer.disabled = False
+            self._composer.display = True
+            self.call_after_refresh(self._composer.focus)
+            self._composer.action_cursor_line_end()
 
     async def select_list(self, title: str, options) -> str | None:
         """Show a scrollable modal list and return the chosen key, or None."""
@@ -413,8 +811,8 @@ class DylenApp(App[None]):
     # -- rendering -----------------------------------------------------------
 
     def _write_intro(self) -> None:
-        """Welcome the operator with a warm greeting and visual roadmap."""
-        self.write(Text.assemble(("✻ ", f"bold {palette.ACCENT}"), (f"Welcome to {PRODUCT_NAME}!", "bold")))
+        """Welcome the user with a warm greeting and visual roadmap."""
+        self.write(Text.assemble(("✻ ", palette.ACCENT), (f"Welcome to {PRODUCT_NAME}!", palette.FOREGROUND)))
         self.write(Text("  Your interactive companion for guided security testing and learning.\n", style=palette.FOREGROUND))
         self.write(_process_diagram("scope"))
         self.write(Text("\n  I'll guide you step by step through exploring and testing your application.", style=palette.DIM))
@@ -424,8 +822,8 @@ class DylenApp(App[None]):
         if self._topbar is None:
             return
         line = Text()
-        line.append("✻ ", style=f"bold {palette.ACCENT}")
-        line.append(PRODUCT_NAME, style="bold")
+        line.append("✻ ", style=palette.ACCENT)
+        line.append(PRODUCT_NAME, style=palette.FOREGROUND)
         line.append(f"  v{__version__}", style=palette.DIM)
         if hasattr(self.runtime, "session_id") and self.runtime.session_id:
             line.append(f"   session {self.runtime.session_id[:8]}", style=palette.MUTED)
@@ -435,9 +833,12 @@ class DylenApp(App[None]):
         if self._status_widget is None:
             return
         text = Text()
+        if self._activity:
+            text.append(f"{SPINNER[self._frame]} {self._activity}", style=palette.ACCENT)
+            text.append("   ")
         model = self._status.get("model")
         if model:
-            text.append(f"● {model}", style=f"bold {palette.ACCENT}")
+            text.append(f"● {model}", style=palette.ACCENT)
             text.append("   ")
         phase = self._status.get("phase")
         if phase:
@@ -457,11 +858,44 @@ class DylenApp(App[None]):
             text.append(usage, style=palette.MUTED)
         self._status_widget.update(text)
 
+    def _render_mode_permission_bar(self) -> None:
+        if self._mode_permission_bar is None:
+            return
+        mode = self._status.get("mode", "interactive")
+        perm = self._status.get("permissions", "ask")
+        self._mode_permission_bar.update_settings(mode, perm)
+
     def _tick_spinner(self) -> None:
-        if self._activity_widget is None:
+        if not self._activity:
             return
         self._frame = (self._frame + 1) % len(SPINNER)
-        self._activity_widget.update(f"{SPINNER[self._frame]} {self._activity or ''}")
+        if self._activity_widget is not None:
+            self._activity_widget.update(Text.assemble((f"{SPINNER[self._frame]} ", palette.ACCENT), (self._activity, palette.FOREGROUND)))
+        self._render_status()
+
+    def action_toggle_mode(self) -> None:
+        """Toggle mode between interactive and auto."""
+        current = self._status.get("mode", "interactive")
+        nxt = "auto" if current == "interactive" else "interactive"
+        self._status["mode"] = nxt
+        if self._flow is not None and hasattr(self._flow, "set_mode"):
+            self._flow.set_mode(nxt)
+        self._render_mode_permission_bar()
+        self._render_status()
+        self.notify(f"Mode switched to {nxt}", timeout=2)
+
+    def action_cycle_permissions(self) -> None:
+        """Cycle permissions between ask, auto, and configured."""
+        current = self._status.get("permissions", "ask")
+        order = ["ask", "auto", "configured"]
+        idx = (order.index(current) + 1) % len(order) if current in order else 0
+        nxt = order[idx]
+        self._status["permissions"] = nxt
+        if self._flow is not None and hasattr(self._flow, "set_permissions_preset"):
+            self.run_worker(self._flow.set_permissions_preset(nxt), name="set_perm")
+        self._render_mode_permission_bar()
+        self._render_status()
+        self.notify(f"Permissions preset switched to {nxt}", timeout=2)
 
     # -- behaviour -----------------------------------------------------------
 
@@ -472,9 +906,10 @@ class DylenApp(App[None]):
             if self._suggestions and text.startswith("/") and token not in COMMANDS and " " not in text:
                 self._complete_suggestion()
                 return
-            if self._choice_future is not None and not self._choice_future.done():
-                self._resolve_choice(text)
-                return
+            if text.startswith("/") and self._choice_future is not None and not self._choice_future.done():
+                if self._choice_command_handler:
+                    self.run_worker(self._run_choice_command(text), name="choice_cmd")
+                    return
             if self._pending is not None and not self._pending.done():
                 self._pending.set_result(text)
         except Exception:
@@ -506,13 +941,6 @@ class DylenApp(App[None]):
             self._composer.has_active_suggestions = False
         if self._suggestions_widget:
             self._suggestions_widget.display = False
-
-    def on_composer_choice_navigate(self, event: Composer.ChoiceNavigate) -> None:
-        if not self._choice_options:
-            return
-        delta = -1 if event.direction == "up" else 1
-        self._choice_index = (self._choice_index + delta) % len(self._choice_options)
-        self._render_choice_bar()
 
     def _complete_suggestion(self) -> None:
         """Replace the composer text with the top slash-command match."""
@@ -562,56 +990,13 @@ class DylenApp(App[None]):
                 lines.append("\n")
             is_active = (index == self._suggestion_index)
             prefix = "❯ " if is_active else "  "
-            cmd_style = f"bold {palette.ACCENT}" if is_active else palette.FOREGROUND
+            cmd_style = palette.ACCENT if is_active else palette.FOREGROUND
             lines.append(f"{prefix}{command:<16}", style=cmd_style)
             summary = COMMAND_SUMMARY.get(command, "")
             if summary:
                 lines.append(f" {summary}", style=palette.DIM if not is_active else palette.MUTED)
         widget.update(lines)
         widget.display = True
-
-    def _render_choice_bar(self) -> None:
-        widget = self._choice_widget
-        if widget is None or not self._choice_options:
-            if widget:
-                widget.display = False
-            return
-        lines = Text()
-        lines.append(f"? {self._choice_question}\n", style=f"bold {palette.ACCENT}")
-        for index, (key, label) in enumerate(self._choice_options, start=1):
-            is_active = (index - 1 == self._choice_index)
-            prefix = "❯ " if is_active else "  "
-            style = f"bold {palette.ACCENT}" if is_active else palette.FOREGROUND
-            suffix = " (default)" if key == self._choice_default else ""
-            lines.append(f"{prefix}{index}) {label}{suffix}\n", style=style)
-        lines.rstrip()
-        widget.update(lines)
-        widget.display = True
-
-    def _resolve_choice(self, text: str) -> None:
-        if self._choice_future is None or self._choice_future.done():
-            return
-        if text.startswith("/"):
-            if self._choice_command_handler:
-                self.run_worker(self._run_choice_command(text), name="choice_cmd")
-                return
-        chosen_key = None
-        chosen_label = ""
-        if text.isdigit() and 1 <= int(text) <= len(self._choice_options):
-            chosen_key, chosen_label = self._choice_options[int(text) - 1]
-        elif not text:
-            chosen_key, chosen_label = self._choice_options[self._choice_index]
-        else:
-            for k, lbl in self._choice_options:
-                if text.lower() in (k.lower(), lbl.lower(), k[:1].lower()):
-                    chosen_key = k
-                    chosen_label = lbl
-                    break
-            if chosen_key is None:
-                chosen_key, chosen_label = self._choice_options[self._choice_index]
-        self._clear_choice()
-        self.write(Text.assemble(("✔ ", palette.SUCCESS), (chosen_label, "bold")))
-        self._choice_future.set_result(chosen_key)
 
     async def _run_choice_command(self, text: str) -> None:
         try:
@@ -623,32 +1008,25 @@ class DylenApp(App[None]):
         except Exception:
             logger.exception("Slash command during choice failed")
         finally:
-            if self._composer and self._choice_future is not None and not self._choice_future.done():
-                self._composer.load_text("")
-                self._composer.disabled = False
-                self._composer.focus()
-
-    def _clear_choice(self) -> None:
-        if self._composer:
-            self._composer.has_active_choice = False
-            self._composer.disabled = True
-        if self._choice_widget:
-            self._choice_widget.update("")
-            self._choice_widget.display = False
-        self._choice_options = []
+            if self._choice_future is not None and not self._choice_future.done():
+                if self._composer:
+                    self._composer.load_text("")
+                    self._composer.disabled = True
+                if self._choice_widget:
+                    self._choice_widget.focus()
 
     def action_request_quit(self) -> None:
         self.exit()
 
     def action_scroll_transcript_up(self) -> None:
         """Scroll the active panel up one page."""
-        panel = self._agent_panel if (self._agent_panel and self._agent_panel.has_focus) else self._discuss_panel
+        panel = self._agent_scroll if (self._agent_scroll and self._agent_scroll.has_focus) else self._discuss_scroll
         if panel is not None:
             panel.scroll_page_up(animate=False)
 
     def action_scroll_transcript_down(self) -> None:
         """Scroll the active panel down one page."""
-        panel = self._agent_panel if (self._agent_panel and self._agent_panel.has_focus) else self._discuss_panel
+        panel = self._agent_scroll if (self._agent_scroll and self._agent_scroll.has_focus) else self._discuss_scroll
         if panel is not None:
             panel.scroll_page_down(animate=False)
 
@@ -657,6 +1035,7 @@ class DylenApp(App[None]):
         try:
             while True:
                 flow = EngagementFlow(self.runtime, self)
+                self._flow = flow
                 try:
                     await flow.run()
                     break

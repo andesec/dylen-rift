@@ -30,7 +30,7 @@ def testing_prompt(entries: Sequence[ScopeEntry], default_criticality: str, obse
         "background, method, assumptions, exclusions, and references."
     )
     if guidance:
-        prompt += f"\n\nOperator guidance and requirements:\n{guidance}"
+        prompt += f"\n\nUser guidance and requirements:\n{guidance}"
     return prompt
 
 

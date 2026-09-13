@@ -27,7 +27,7 @@ def research_prompt(entries: Sequence[ScopeEntry], default_criticality: str, gui
         "reachable. Keep steps short and non-destructive."
     )
     if guidance:
-        prompt += f"\n\nOperator guidance and requirements:\n{guidance}"
+        prompt += f"\n\nUser guidance and requirements:\n{guidance}"
     return prompt
 
 

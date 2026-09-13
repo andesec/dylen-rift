@@ -79,6 +79,7 @@ COMMANDS = (
     "/status",
     "/scope",
     "/permissions",
+    "/mode",
     "/help",
     "/exit",
 )
@@ -89,6 +90,7 @@ COMMAND_SUMMARY = {
     "/status": "coverage, scope, counts, phase",
     "/scope": "show authorized targets",
     "/permissions": "show or set ask | auto | configured",
+    "/mode": "show or set interactive | auto",
     "/model": "pick a model or switch",
     "/thinking": "set the thinking level",
     "/usage": "tokens and cache-hit ratio",
@@ -105,7 +107,7 @@ _SCOPE_SUFFIXES = {".json", ".yaml", ".yml", ".csv"}
 
 
 def _existing_scope_file(text: str) -> Path | None:
-    """Return a scope file path if the operator pasted one, else None."""
+    """Return a scope file path if the user pasted one, else None."""
     candidate = Path(text.strip()).expanduser()
     if candidate.suffix.lower() in _SCOPE_SUFFIXES and candidate.is_file():
         return candidate
@@ -161,12 +163,24 @@ class UsageTracker:
         return f"{total / 1000:.1f}k tok · {self.cache_hit_ratio:.0%} cache"
 
 
+class PlanRejected(Exception):
+    """Raised when the user denies a whole plan at review."""
+
+
+class StepDenied(Exception):
+    """Raised when the user denies a single step interactively."""
+
+
+class StepSkipped(Exception):
+    """Raised when the user chooses to skip a single step."""
+
+
 class QuitRun(Exception):
-    """Raised when the operator quits a plan and drops to the command loop."""
+    """Raised when the user quits a plan and drops to the command loop."""
 
 
 class QuitApp(Exception):
-    """Raised when the operator exits from any prompt."""
+    """Raised when the user exits from any prompt."""
 
 
 class ResumeRequest(Exception):
@@ -193,6 +207,7 @@ class EngagementFlow:
         self.scope_document: ScopeDocument | None = None
         self.scope_gate: ScopeGate | None = None
         self.permission_engine = PermissionEngine("ask")
+        self.mode = "interactive"
         self.dispatcher: ActionDispatcher | None = None
         self.research_observations: list[str] = []
         self.phase = "onboarding"
@@ -399,18 +414,38 @@ class EngagementFlow:
         self.ui.set_composer_enabled(False)
         try:
             body = Text()
-            body.append(f"{purpose}\n", style="bold")
+            body.append(f"{purpose}\n", style=palette.FOREGROUND)
             if target:
                 body.append(f"target   {target}\n", style=palette.MUTED)
-            body.append(f"$ {command}\n", style=f"bold {palette.ACCENT}")
+            body.append(f"$ {command}\n", style=palette.ACCENT)
             if reason:
                 body.append(f"reason   {reason}", style=palette.DIM)
-            self.ui.write(Panel(body, title="● Action Needs Approval", box=box.ROUNDED, border_style=palette.WARNING), target="agent")
-            return await self._choose(
+            self.ui.write(Panel(body, title="● Action Needs Approval", box=box.SIMPLE, border_style=palette.WARNING), target="agent")
+            choice = await self._choose(
                 "Permission decision",
-                [("once", "Allow once"), ("engagement", "Always allow for this engagement"), ("deny", "Deny")],
+                [
+                    ("once", "Allow once"),
+                    ("engagement", "Always allow for this engagement"),
+                    ("skip", "Skip this step"),
+                    ("deny", "Deny & pause"),
+                ],
                 default="once",
             )
+            if choice == "deny":
+                pause_choice = await self._choose(
+                    "Execution paused on denied action",
+                    [
+                        ("continue", "Continue (from next step)"),
+                        ("end_test", "End Test (stop execution & maximize Discuss)"),
+                    ],
+                    default="continue",
+                )
+                if pause_choice == "end_test":
+                    self.ui.set_split_mode(False)
+                    self.ui.write(Text("Testing ended by user.", style=palette.WARNING), target="discuss")
+                    raise QuitRun
+                return "deny"
+            return choice
         finally:
             self.ui.set_composer_enabled(True)
 
@@ -583,7 +618,7 @@ class EngagementFlow:
         """Conversational onboarding driven by the concierge agent."""
         agent = build_onboarding_agent(self.config.default_model, self.config.opencode_api_key)
         history: list = []
-        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Let's set up your target.", "bold")))
+        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Let's set up your target.", palette.FOREGROUND)))
         self.ui.write(Text("  Tell me what you'd like to test (for example, a URL like http://localhost:3000, a host, or an IP).", style=palette.DIM))
         self.ui.write(Text("  We'll map it out together, plan our tests, and walk through each step.", style=palette.DIM))
         self.ui.write(Text("  What target would you like to explore today?"))
@@ -632,9 +667,8 @@ class EngagementFlow:
                 self.ui.write(Text(f"  - {item}", style=palette.DIM))
         if loaded.document is not None:
             return loaded.document
-        default_operator = system_user()
-        name = (await self._read_input("Engagement name", default=path.stem)).strip() or path.stem
-        operator = (await self._read_input("Operator", default=default_operator)).strip() or default_operator
+        name = path.stem
+        operator = system_user()
         return ScopeDocument(name=name, operator=operator, targets=loaded.targets, excluded=loaded.excluded)
 
     # -- research ------------------------------------------------------------
@@ -734,19 +768,21 @@ class EngagementFlow:
     # -- plan review ---------------------------------------------------------
 
     async def _review_plan(self, plan: Plan, model_cls: type[Plan]) -> Plan | None:
-        """Show a plan and return the approved/edited plan, or None if rejected."""
+        """Show a plan in an accordion and return the approved/edited plan, or None if rejected."""
         self.ui.set_composer_enabled(False)
         try:
             while True:
-                self.ui.write_markdown(_plan_document(plan), target="discuss")
+                accordion = self.ui.mount_collapsible_plan(f"📋 {plan.title}", _plan_document(plan))
                 choice = await self._choose(
                     "Review plan",
                     [("approve", "Approve"), ("edit", "Edit"), ("reject", "Reject"), ("quit", "Quit")],
                     default="approve",
                 )
                 if choice == "approve":
+                    accordion.collapse(f"▶ 📋 {plan.title} [Approved]")
                     return plan
                 if choice == "edit":
+                    accordion.collapse(f"▶ 📋 {plan.title} [Editing...]")
                     edited = await self.ui.edit_text(plan_to_yaml(plan), ".yaml")
                     try:
                         plan = plan_from_yaml(edited, model_cls)
@@ -755,8 +791,10 @@ class EngagementFlow:
                         self.ui.write(Text("That plan is not valid; showing the previous version.", style=palette.ERROR), target="discuss")
                     continue
                 if choice == "reject":
+                    accordion.collapse(f"▶ 📋 {plan.title} [Rejected]")
                     self.ui.write(Text("Plan rejected.", style=palette.WARNING), target="discuss")
                     return None
+                accordion.collapse(f"▶ 📋 {plan.title} [Cancelled]")
                 raise QuitRun
         finally:
             self.ui.set_composer_enabled(True)
@@ -873,11 +911,11 @@ class EngagementFlow:
                 self.ui.write(
                     Text.assemble(
                         ("✦ ", palette.ACCENT),
-                        ("I'm ready to continue. Here are some actions you can take:\n", "bold"),
-                        ("  • ", palette.MUTED), ("/research", f"bold {palette.ACCENT}"), (" or ", palette.MUTED), ("\"run research\"", "bold"), (" — Plan and execute target reconnaissance\n", palette.DIM),
-                        ("  • ", palette.MUTED), ("/test", f"bold {palette.ACCENT}"), (" or ", palette.MUTED), ("\"run testing\"", "bold"), (" — Execute the framework testing matrix\n", palette.DIM),
-                        ("  • ", palette.MUTED), ("/rerun", f"bold {palette.ACCENT}"), (" or ", palette.MUTED), ("\"rerun from the start\"", "bold"), (" — Run research and testing again\n", palette.DIM),
-                        ("  • ", palette.MUTED), ("/help", f"bold {palette.ACCENT}"), (" — View all available commands", palette.DIM),
+                        ("I'm ready to continue. Here are some actions you can take:\n", palette.FOREGROUND),
+                        ("  • ", palette.MUTED), ("/research", palette.ACCENT), (" or ", palette.MUTED), ("\"run research\"", palette.FOREGROUND), (" — Plan and execute target reconnaissance\n", palette.DIM),
+                        ("  • ", palette.MUTED), ("/test", palette.ACCENT), (" or ", palette.MUTED), ("\"run testing\"", palette.FOREGROUND), (" — Execute the framework testing matrix\n", palette.DIM),
+                        ("  • ", palette.MUTED), ("/rerun", palette.ACCENT), (" or ", palette.MUTED), ("\"rerun from the start\"", palette.FOREGROUND), (" — Run research and testing again\n", palette.DIM),
+                        ("  • ", palette.MUTED), ("/help", palette.ACCENT), (" — View all available commands", palette.DIM),
                     ),
                     target="discuss",
                 )
@@ -904,7 +942,7 @@ class EngagementFlow:
             observations=observations,
             findings_count=len(findings),
         )
-        prompt = f"{context}\n\nOperator message:\n{user_message}"
+        prompt = f"{context}\n\nUser message:\n{user_message}"
 
         self.ui.activity("thinking…")
         try:
@@ -1036,6 +1074,9 @@ class EngagementFlow:
         if command == "/permissions":
             await self._handle_permissions(arg)
             return True
+        if command == "/mode":
+            await self._handle_mode(arg)
+            return True
         if command == "/model":
             await self._handle_model(arg)
             return True
@@ -1044,6 +1085,28 @@ class EngagementFlow:
             return True
         self.ui.write(Text(f"Unknown command: {command}. Type /help.", style=palette.WARNING))
         return True
+
+    async def _handle_mode(self, arg: str) -> None:
+        """Show or set the autonomy mode (interactive | auto)."""
+        if not arg:
+            self.ui.write(Text(f"Current mode: {self.mode}"))
+            return
+        m = arg.strip().lower()
+        if m not in {"interactive", "auto"}:
+            self.ui.write(Text("Use interactive or auto.", style=palette.WARNING))
+            return
+        self.mode = m
+        self._refresh_status()
+        self.ui.write(Text(f"Mode set to {self.mode}.", style=palette.SUCCESS))
+
+    def set_mode(self, mode: str) -> None:
+        """Set the autonomy mode programmatically from the UI."""
+        self.mode = mode
+        self._refresh_status()
+
+    async def set_permissions_preset(self, preset: str) -> None:
+        """Set the permission preset programmatically from the UI."""
+        await self._handle_permissions(preset)
 
     async def _handle_permissions(self, arg: str) -> None:
         """Show or set the permission preset, loading rules for configured."""
@@ -1073,7 +1136,7 @@ class EngagementFlow:
         if not rows:
             self.ui.write(Text("No LLM calls recorded for this session yet.", style=palette.DIM))
             return
-        table = Table(title=f"LLM calls (last {len(rows)})", expand=True)
+        table = Table(title=f"LLM calls (last {len(rows)})", box=box.SIMPLE, expand=True)
         table.add_column("Time")
         table.add_column("Agent")
         table.add_column("Purpose")
@@ -1106,7 +1169,7 @@ class EngagementFlow:
         if not rows:
             self.ui.write(Text("No past sessions found.", style=palette.DIM))
             return
-        table = Table(title=f"Sessions (last {len(rows)})", expand=True)
+        table = Table(title=f"Sessions (last {len(rows)})", box=box.SIMPLE, expand=True)
         table.add_column("#", justify="right")
         table.add_column("Session")
         table.add_column("Engagement")
@@ -1224,7 +1287,7 @@ class EngagementFlow:
         findings = await self.repositories.findings.list_for_session(self.session_id)
 
         await self._render_matrix()
-        table = Table(title="Coverage", expand=True)
+        table = Table(title="Coverage", box=box.SIMPLE, expand=True)
         table.add_column("Status")
         table.add_column("Target")
         table.add_column("Phase")
@@ -1276,17 +1339,17 @@ class EngagementFlow:
 
         table = Table(
             title=f"Framework matrix — {framework} v{version}",
-            box=box.ROUNDED,
+            box=box.SIMPLE,
             expand=True,
             border_style=palette.BORDER_SUBTLE,
-            header_style=f"bold {palette.ACCENT}",
+            header_style=palette.ACCENT,
         )
-        table.add_column("Section", style="bold")
+        table.add_column("Section", style=palette.FOREGROUND)
         for name in statuses:
             table.add_column(name.capitalize(), justify="right")
         for sec in sections:
             table.add_row(section_labels[sec], *(str(counts[sec][name]) for name in statuses))
-        table.add_row("Total", *(str(sum(counts[s][name] for s in sections)) for name in statuses), style="bold")
+        table.add_row("Total", *(str(sum(counts[s][name] for s in sections)) for name in statuses), style=palette.FOREGROUND)
         self.ui.write(table)
 
     # -- helpers -------------------------------------------------------------
@@ -1376,6 +1439,7 @@ class EngagementFlow:
         self.ui.set_status(
             model=self.config.default_model,
             permissions=self.permission_engine.preset,
+            mode=self.mode,
             usage=self.usage.summary(),
             coverage=parts[0] if parts else "cov —",
         )
@@ -1385,67 +1449,90 @@ class EngagementFlow:
 
 
 def _plan_document(plan: Plan) -> str:
-    """Render a plan as a Markdown document for operator review."""
+    """Render a plan as a beautifully formatted Markdown document for operator review."""
     kind = "Research" if isinstance(plan, ResearchPlan) else "Testing"
     lines = [
         f"# {plan.title}",
         "",
-        f"*{kind} plan — {plan.summary}*",
+        "> [!NOTE]",
+        f"> **{kind} Plan Summary:** {plan.summary}",
         "",
-        "## Objective",
-        plan.objective,
+        "## Executive Summary & Objective",
+        f"> {plan.objective}",
         "",
-        "## Background",
-        plan.background,
+        "## Methodology & Background",
+        plan.methodology or plan.background,
         "",
-        "## Methodology",
-        plan.methodology,
-        "",
-        "## Assumptions and constraints",
-        _bullet_list(plan.assumptions),
-        "",
-        "## Out of scope",
-        _bullet_list(plan.out_of_scope),
+        "---",
         "",
     ]
     if isinstance(plan, TestingPlan):
         lines += [
-            "## Execution commitment",
+            "## Framework Matrix Commitment",
             "",
-            f"This plan does not choose tests. It commits to executing the **{plan.framework} "
-            f"v{plan.framework_version}** test document in full, tier by tier, so every "
-            "applicable test is resolved and every exclusion is recorded.",
+            f"This plan commits to executing the full **{plan.framework} v{plan.framework_version}** test document tier by tier.",
             "",
-            f"**Tiers in scope:** {', '.join(plan.tiers_in_scope)}",
+            "| Scope Tier | Description | Resolution Commitment |",
+            "|:---|:---|:---|",
+        ]
+        for tier in plan.tiers_in_scope:
+            lines.append(f"| `{tier}` | Prioritized {tier}-severity test procedures | 100% matrix execution & evidence capture |")
+        lines += [
             "",
-            "Each test is resolved as pass / fail / na / skipped / blocked / error with notes "
-            "and evidence. Findings are recorded where evidence confirms them.",
+            "> [!IMPORTANT]",
+            "> Every applicable test is resolved with concrete notes and linked evidence (pass / fail / na / skipped / blocked / error).",
+            "",
+            "---",
             "",
         ]
     else:
-        lines += [f"## {kind} steps", ""]
+        lines += [
+            "## Planned Steps Index",
+            "",
+            "| # | Step Title | Target | Command Tool |",
+            "|:---|:---|:---|:---|",
+        ]
+        for step in sorted(plan.steps, key=lambda item: item.ordinal):
+            cmd_tool = step.command.split()[0] if step.command else "shell"
+            lines.append(f"| **{step.ordinal}** | {step.title} | `{step.target or 'scope target'}` | `{cmd_tool}` |")
+        lines += [
+            "",
+            "---",
+            "",
+            "## Detailed Step Execution Plan",
+            "",
+        ]
         for step in sorted(plan.steps, key=lambda item: item.ordinal):
             lines.append(f"### {step.ordinal}. {step.title}")
-            lines.append("")
-            lines.append(step.purpose)
-            lines.append("")
+            lines.append(f"**Purpose:** {step.purpose}")
             if step.target:
-                lines.append(f"**Target:** {step.target}")
-                lines.append("")
+                lines.append(f"**Target:** `{step.target}`")
             if step.expected_info:
-                lines.append(f"**Expected:** {step.expected_info}")
-                lines.append("")
+                lines.append(f"**Expected Finding / Info:** {step.expected_info}")
             if step.refs:
                 lines.append(f"**References:** {', '.join(step.refs)}")
-                lines.append("")
-            lines.append("```")
+            lines.append("")
+            lines.append("```bash")
             lines.append(step.command)
             lines.append("```")
             lines.append("")
-    lines.append("## References")
-    lines.append("")
+            lines.append("---")
+            lines.append("")
+
+    lines += [
+        "## Boundaries & Constraints",
+        "",
+        "**Assumptions:**",
+        _bullet_list(plan.assumptions),
+        "",
+        "**Out of Scope:**",
+        _bullet_list(plan.out_of_scope),
+        "",
+        "## References",
+        "",
+    ]
     for ref in plan.references:
-        lines.append(f"- {ref.label}" + (f" — {ref.url}" if ref.url else ""))
+        lines.append(f"- {ref.label}" + (f" — [{ref.url}]({ref.url})" if ref.url else ""))
     if not plan.references:
         lines.append("- None cited.")
     return "\n".join(lines)
@@ -1475,7 +1562,7 @@ def _plan_progress(kind: str, plan_row, steps) -> str:
 def _resume_panel(session, engagement, research_row, research_steps, testing_progress: str) -> Panel:
     """Summarize a resumed session and where it left off."""
     body = Text()
-    body.append(f"engagement {engagement.name} · operator {engagement.operator}\n", style="bold")
+    body.append(f"engagement {engagement.name} · user {engagement.operator}\n", style=palette.FOREGROUND)
     body.append(f"session {session.id} · model {session.model}\n", style=palette.DIM)
     body.append(
         f"started {session.started_at:%Y-%m-%d %H:%M} · last seen {session.last_seen_at:%Y-%m-%d %H:%M}\n",
@@ -1483,12 +1570,12 @@ def _resume_panel(session, engagement, research_row, research_steps, testing_pro
     )
     body.append(_plan_progress("research", research_row, research_steps))
     body.append(testing_progress)
-    return Panel(body, title="● Resumed Session", box=box.ROUNDED, border_style=palette.BORDER_SUBTLE)
+    return Panel(body, title="● Resumed Session", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
 
 
 def _scope_panel(document: ScopeDocument) -> Panel:
     body = Text()
-    body.append(f"engagement {document.name} · operator {document.operator}\n", style="bold")
+    body.append(f"engagement {document.name} · user {document.operator}\n", style=palette.FOREGROUND)
     body.append(f"default criticality {document.default_criticality}\n", style="dim")
     for target in document.targets:
         body.append(f"  + {target.kind}: {target.value}", style="")
@@ -1497,12 +1584,12 @@ def _scope_panel(document: ScopeDocument) -> Panel:
         body.append("\n")
     for target in document.excluded:
         body.append(f"  - {target.kind}: {target.value}  excluded\n", style=palette.WARNING)
-    return Panel(body, title="● Target Scope", box=box.ROUNDED, border_style=palette.BORDER_SUBTLE)
+    return Panel(body, title="● Target Scope", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
 
 
 def _usage_table(usage: UsageTracker) -> Table:
-    table = Table(title="Usage (this run)", box=box.ROUNDED, expand=True, border_style=palette.BORDER_SUBTLE)
-    table.add_column("Metric", style="bold")
+    table = Table(title="Usage (this run)", box=box.SIMPLE, expand=True, border_style=palette.BORDER_SUBTLE)
+    table.add_column("Metric", style=palette.FOREGROUND)
     table.add_column("Value", justify="right")
     table.add_row("Requests", str(usage.requests))
     table.add_row("Input tokens", str(usage.input_tokens))
@@ -1514,8 +1601,8 @@ def _usage_table(usage: UsageTracker) -> Table:
 
 
 def _help_table() -> Table:
-    table = Table(title="Commands", box=box.ROUNDED, expand=True, border_style=palette.BORDER_SUBTLE)
-    table.add_column("Command", style=f"bold {palette.ACCENT}")
+    table = Table(title="Commands", box=box.SIMPLE, expand=True, border_style=palette.BORDER_SUBTLE)
+    table.add_column("Command", style=palette.ACCENT)
     table.add_column("Purpose")
     table.add_row("/research", "Plan and execute target reconnaissance")
     table.add_row("/test", "Plan and run the framework testing matrix")
@@ -1523,6 +1610,7 @@ def _help_table() -> Table:
     table.add_row("/status", "Coverage, scope, action/denial counts, phase")
     table.add_row("/scope", "Show authorized targets")
     table.add_row("/permissions [ask|auto|configured]", "Show or set the permission preset")
+    table.add_row("/mode [interactive|auto]", "Show or set the autonomy mode")
     table.add_row("/model [id]", "Pick a model (and thinking level), or set one directly")
     table.add_row("/thinking [level]", "Pick or set the thinking level")
     table.add_row("/usage", "Tokens and cache-hit ratio for this run")
