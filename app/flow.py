@@ -727,7 +727,7 @@ class EngagementFlow:
             if target:
                 body.append(f"target   {target}\n", style=palette.MUTED)
             body.append(f"$ {command}", style=palette.ACCENT)
-            card = self.ui.write(Panel(body, title="Action Needs Approval", box=box.SIMPLE, border_style=palette.WARNING), target="agent")
+            card = self.ui.write(Panel(body, title="Action Needs Approval", box=box.SIMPLE, border_style=palette.WARNING), target="discuss")
             choice = await self._choose(
                 "Permission decision",
                 [

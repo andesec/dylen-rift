@@ -8,6 +8,7 @@ Presentation goes through the :class:`~app.ui.base.UI` boundary.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -103,7 +104,6 @@ async def execute_plan(
             started_step = time.monotonic()
             ui.activity(f"{phase.capitalize()} {step.ordinal}: {step.title[:25]}…")
 
-            ui.write(Text.assemble((f"{phase} {step.ordinal}  ", palette.MUTED), (step.title, palette.ACCENT)), target="agent")
             step_md = f"**Step {step.ordinal}**: {step.title}"
             if step.purpose:
                 step_md += f"\n\n*Objective*: {step.purpose}"
@@ -134,16 +134,18 @@ async def execute_plan(
                 return summary
 
             if isinstance(action, ShellAction):
-                stream = ui.start_live_command(action.command)
+                def _start_stream(cmd: str) -> Any:
+                    ui.write(Text.assemble((f"{phase} {step.ordinal}  ", palette.MUTED), (step.title, palette.ACCENT)), target="agent")
+                    return ui.start_live_command(cmd)
+
                 observation = await dispatcher.dispatch(
                     action,
                     plan_step_id=step.id,
                     phase=phase,
                     target=step.target,
-                    on_chunk=stream.append_chunk,
+                    on_start_stream=_start_stream,
                 )
                 step_duration_ms = int((time.monotonic() - started_step) * 1000)
-                stream.finish(observation.status, observation.exit_code, step_duration_ms)
 
                 if observation.status in FAILURE_STATUSES:
                     observation = await _attempt_adaptive_recovery(
@@ -165,9 +167,11 @@ async def execute_plan(
                 ui.write(_observation_text(observation), target="agent")
 
             if observation.status in ("ok", "recorded"):
-                ui.write_markdown(f"✓ **Step {step.ordinal} Complete**: Observation recorded.", target="discuss")
-            elif observation.status == "denied":
-                ui.write_markdown(f"⚠️ **Step {step.ordinal} Scope Notice**: Action was denied by ScopeGate (out of scope).", target="discuss")
+                ui.write_markdown(_format_step_completion_markdown(step, action, observation), target="discuss")
+            elif observation.status in ("skipped", "skipped_by_user"):
+                ui.write_markdown(f"⊘ **Step {step.ordinal} Skipped**: Step skipped by operator.", target="discuss")
+            elif observation.status in ("denied", "denied_by_user", "scope_denied", "permission_denied"):
+                ui.write_markdown(f"⚠️ **Step {step.ordinal} Notice**: Action denied by scope or permissions ({observation.summary}).", target="discuss")
             elif observation.status in FAILURE_STATUSES:
                 ui.write_markdown(_format_error_markdown(step, action, observation), target="discuss")
 
@@ -188,6 +192,8 @@ async def execute_plan(
                 )
                 summary.stopped_early = True
                 return summary
+
+            await asyncio.sleep(0.35)
     finally:
         ui.activity(None)
         if not summary.stopped_early:
@@ -484,11 +490,15 @@ async def _run_single_test(
                 return "stopped"
 
             if isinstance(action, ShellAction):
-                stream = ui.start_live_command(action.command)
-                started_cmd = time.monotonic()
-                observation = await dispatcher.dispatch(action, phase="testing", target=None, on_chunk=stream.append_chunk)
-                cmd_duration_ms = int((time.monotonic() - started_cmd) * 1000)
-                stream.finish(observation.status, observation.exit_code, cmd_duration_ms)
+                def _start_test_stream(cmd: str) -> Any:
+                    return ui.start_live_command(cmd)
+
+                observation = await dispatcher.dispatch(
+                    action,
+                    phase="testing",
+                    target=None,
+                    on_start_stream=_start_test_stream,
+                )
             else:
                 observation = await dispatcher.dispatch(action, phase="testing", target=None)
                 ui.write(_observation_text(observation), target="agent")
@@ -613,6 +623,24 @@ def _diagnose_failure(status: str, exit_code: int | None, output: str) -> str:
     return f"Command concluded with non-zero status ({status}, exit {exit_code}). Review raw output for diagnostic details."
 
 
+def _format_step_completion_markdown(step: PlanStep, action: Action, observation: Observation) -> str:
+    """Format a comprehensive, readable technical observation debrief for Discuss."""
+    lines = observation.summary.splitlines()
+    output_start = 0
+    for i, l in enumerate(lines):
+        if l.startswith("output:"):
+            output_start = i + 1
+            break
+    body = "\n".join(lines[output_start:]).strip() if output_start > 0 else observation.summary.strip()
+
+    md = f"✓ **Step {step.ordinal} Complete**: {step.title}\n\n"
+    if body and body != "(no output)":
+        md += f"**Observed Output**:\n```\n{body[:2500]}\n```"
+    else:
+        md += "*Command executed successfully with no output returned.*"
+    return md
+
+
 def _format_error_markdown(step: PlanStep, action: Action, observation: Observation) -> str:
     """Format a comprehensive, technical error debrief for Discuss."""
     cmd = getattr(action, "command", step.title)
@@ -643,7 +671,7 @@ async def _attempt_adaptive_recovery(
     ui: UI,
 ) -> Observation:
     """Attempt an intelligent adaptive recovery probe when a shell action fails."""
-    if observation.status in ("denied", "permission_denied", "scope_denied", "skipped"):
+    if observation.status in ("denied", "permission_denied", "scope_denied", "skipped", "skipped_by_user", "denied_by_user"):
         return observation
 
     cmd = action.command
@@ -682,17 +710,16 @@ async def _attempt_adaptive_recovery(
         target="discuss",
     )
     fallback_action = ShellAction(command=fallback_cmd, purpose=f"adaptive probe: {action.purpose}", timeout_seconds=35)
-    stream = ui.start_live_command(fallback_cmd)
-    started_retry = time.monotonic()
+    def _start_retry_stream(c: str) -> Any:
+        return ui.start_live_command(c)
+
     fallback_obs = await dispatcher.dispatch(
         fallback_action,
         plan_step_id=step.id,
         phase=phase,
         target=step.target,
-        on_chunk=stream.append_chunk,
+        on_start_stream=_start_retry_stream,
     )
-    retry_duration_ms = int((time.monotonic() - started_retry) * 1000)
-    stream.finish(fallback_obs.status, fallback_obs.exit_code, retry_duration_ms)
 
     if fallback_obs.status in ("ok", "recorded"):
         ui.write_markdown(

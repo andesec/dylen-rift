@@ -347,6 +347,42 @@ class LiveStreamControllerImpl:
         self._box.finish(status, exit_code, duration_ms)
 
 
+class PanelDivider(Static):
+    """Draggable vertical separator between Activity and Discuss panels."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__("│", **kwargs)
+        self._dragging = False
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        if event.button == 1:
+            self._dragging = True
+            self.capture_mouse()
+            self.add_class("dragging")
+            event.stop()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        if self._dragging and self.app is not None:
+            try:
+                workspace = self.app.query_one("#workspace", Horizontal)
+                if workspace and workspace.region.width > 0:
+                    rel_x = event.screen_x - workspace.region.x
+                    total_w = workspace.region.width
+                    pct = int((rel_x / max(1, total_w)) * 100)
+                    if hasattr(self.app, "set_dragged_split"):
+                        self.app.set_dragged_split(pct)
+            except Exception:
+                pass
+            event.stop()
+
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        if self._dragging:
+            self._dragging = False
+            self.release_mouse()
+            self.remove_class("dragging")
+            event.stop()
+
+
 class DylenApp(App[None]):
     """The Dylen Pentesting Tool console."""
 
@@ -358,17 +394,23 @@ class DylenApp(App[None]):
 
     #agent-panel { width: 50%; height: 100%; layout: vertical; background: #141520; border: none; }
     #agent-panel.hidden { display: none; }
-    #agent-header { height: 1; padding: 0 1; background: #181926; color: $accent; border-bottom: solid #23283b; }
+    #agent-header { height: 1; padding: 0 1; layout: horizontal; background: #181926; color: $accent; border-bottom: solid #23283b; }
+    #agent-header-title { width: 1fr; color: $accent; }
     #agent-scroll { height: 1fr; padding: 1 1; scrollbar-size-vertical: 1; }
 
-    #panel-divider { width: 1; height: 100%; color: #23283b; background: #23283b; }
+    #panel-divider { width: 1; height: 100%; color: #3b4261; background: #181926; text-align: center; }
+    #panel-divider:hover { color: $accent; background: #23283b; }
+    #panel-divider.dragging { color: $accent; background: #23283b; }
     #panel-divider.hidden { display: none; }
 
     #discuss-panel { width: 50%; height: 100%; layout: vertical; background: #161724; border: none; }
     #discuss-panel.full-width { width: 100%; }
-    #discuss-header { height: 1; padding: 0 1; background: #1a1b2a; color: $accent; border-bottom: solid #23283b; }
+    #discuss-header { height: 1; padding: 0 1; layout: horizontal; background: #1a1b2a; color: $accent; border-bottom: solid #23283b; }
+    #discuss-header-title { width: 1fr; color: $accent; }
     #discuss-header.hidden { display: none; }
     #discuss-scroll { height: 1fr; padding: 1 1; scrollbar-size-vertical: 1; }
+    .header-btn { width: auto; color: #798299; padding: 0 1; }
+    .header-btn:hover { color: $accent; background: #23283b; }
 
     #plan-progress { height: auto; max-height: 16; margin: 0; padding: 0; background: #13141e; border: none; border-bottom: solid #23283b; }
     #plan-progress:focus { border: none; border-bottom: solid $accent; }
@@ -433,6 +475,7 @@ class DylenApp(App[None]):
         Binding("ctrl+q", "request_quit", "Quit", show=False),
         Binding("ctrl+m", "toggle_mode", "Toggle Mode", show=False, priority=True),
         Binding("ctrl+p", "cycle_permissions", "Cycle Permissions", show=False, priority=True),
+        Binding("ctrl+s", "swap_panels", "Swap Panels", show=False, priority=True),
         Binding("pageup", "scroll_transcript_up", "Scroll up", show=False, priority=True),
         Binding("pagedown", "scroll_transcript_down", "Scroll down", show=False, priority=True),
         Binding("ctrl+left_bracket", "shrink_agent", "Shrink Agent", show=False, priority=True),
@@ -452,15 +495,16 @@ class DylenApp(App[None]):
         self._frame = 0
         self._topbar: Static | None = None
         self._agent_panel: Vertical | None = None
-        self._agent_header: Static | None = None
+        self._agent_header: Horizontal | None = None
         self._agent_scroll: VerticalScroll | None = None
         self._discuss_panel: Vertical | None = None
-        self._discuss_header: Static | None = None
+        self._discuss_header: Horizontal | None = None
         self._discuss_scroll: VerticalScroll | None = None
         self._plan_progress: PlanProgressTracker | None = None
-        self._divider: Static | None = None
+        self._divider: PanelDivider | None = None
         self._split_mode: bool = False
         self._agent_percent: int = 50
+        self._panels_swapped: bool = False
         self._split_presets: list[int] = [50, 70, 30]
         self._split_preset_idx: int = 0
         self._choice_widget: ChoiceBar | None = None
@@ -491,13 +535,21 @@ class DylenApp(App[None]):
         yield Static("", id="topbar")
         yield Horizontal(
             Vertical(
-                Static("Activity", id="agent-header"),
+                Horizontal(
+                    Static("Activity", id="agent-header-title"),
+                    Static("⇄ Swap", id="swap-btn-agent", classes="header-btn"),
+                    id="agent-header",
+                ),
                 VerticalScroll(id="agent-scroll"),
                 id="agent-panel",
             ),
-            Static("", id="panel-divider"),
+            PanelDivider(id="panel-divider"),
             Vertical(
-                Static("✦ Discuss", id="discuss-header"),
+                Horizontal(
+                    Static("✦ Discuss", id="discuss-header-title"),
+                    Static("⇄ Swap", id="swap-btn-discuss", classes="header-btn"),
+                    id="discuss-header",
+                ),
                 PlanProgressTracker(id="plan-progress"),
                 VerticalScroll(id="discuss-scroll"),
                 id="discuss-panel",
@@ -521,11 +573,11 @@ class DylenApp(App[None]):
     def on_mount(self) -> None:
         self._topbar = self.query_one("#topbar", Static)
         self._agent_panel = self.query_one("#agent-panel", Vertical)
-        self._agent_header = self.query_one("#agent-header", Static)
+        self._agent_header = self.query_one("#agent-header", Horizontal)
         self._agent_scroll = self.query_one("#agent-scroll", VerticalScroll)
-        self._divider = self.query_one("#panel-divider", Static)
+        self._divider = self.query_one("#panel-divider", PanelDivider)
         self._discuss_panel = self.query_one("#discuss-panel", Vertical)
-        self._discuss_header = self.query_one("#discuss-header", Static)
+        self._discuss_header = self.query_one("#discuss-header", Horizontal)
         self._discuss_scroll = self.query_one("#discuss-scroll", VerticalScroll)
         self._plan_progress = self.query_one("#plan-progress", PlanProgressTracker)
         self._choice_widget = self.query_one("#choice-bar", ChoiceBar)
@@ -544,6 +596,8 @@ class DylenApp(App[None]):
         self.theme = "dylen"
         self._detach_console_handlers()
         self._composer.disabled = False
+        self.set_focus(self._composer)
+        self.call_after_refresh(self._composer.focus)
         self._render_topbar()
         self._render_status()
         self.set_split_mode(False)
@@ -617,7 +671,8 @@ class DylenApp(App[None]):
         if self._composer is not None:
             self._composer.disabled = not enabled
             if enabled:
-                self._composer.focus()
+                self.set_focus(self._composer)
+                self.call_after_refresh(self._composer.focus)
                 self._composer.action_cursor_line_end()
 
     def set_panel_split(self, agent_percent: int) -> None:
@@ -625,10 +680,43 @@ class DylenApp(App[None]):
         self._agent_percent = max(10, min(90, agent_percent))
         self._apply_panel_split()
 
+    def set_dragged_split(self, pct: int) -> None:
+        """Update split from mouse dragging on the panel divider."""
+        if not self._split_mode:
+            return
+        clamped = max(15, min(85, pct))
+        if self._panels_swapped:
+            self.set_panel_split(100 - clamped)
+        else:
+            self.set_panel_split(clamped)
+
     def _apply_panel_split(self) -> None:
         if self._split_mode and self._agent_panel and self._discuss_panel:
-            self._agent_panel.styles.width = f"{self._agent_percent}%"
-            self._discuss_panel.styles.width = f"{100 - self._agent_percent}%"
+            if self._panels_swapped:
+                self._discuss_panel.styles.width = f"{100 - self._agent_percent}%"
+                self._agent_panel.styles.width = f"{self._agent_percent}%"
+            else:
+                self._agent_panel.styles.width = f"{self._agent_percent}%"
+                self._discuss_panel.styles.width = f"{100 - self._agent_percent}%"
+
+    def action_swap_panels(self) -> None:
+        """Swap positions of Activity and Discuss panels."""
+        if not self._split_mode or self._agent_panel is None or self._discuss_panel is None or self._divider is None:
+            return
+        try:
+            workspace = self.query_one("#workspace", Horizontal)
+            self._panels_swapped = not self._panels_swapped
+            if self._panels_swapped:
+                workspace.move_child(self._discuss_panel, before=self._agent_panel)
+                workspace.move_child(self._divider, before=self._agent_panel)
+                self.notify("Panels swapped: Discuss (left) | Activity (right)", timeout=2)
+            else:
+                workspace.move_child(self._agent_panel, before=self._discuss_panel)
+                workspace.move_child(self._divider, before=self._discuss_panel)
+                self.notify("Panels swapped: Activity (left) | Discuss (right)", timeout=2)
+            self._apply_panel_split()
+        except Exception:
+            logger.exception("Failed to swap panels")
 
     def action_shrink_agent(self) -> None:
         if not self._split_mode:
@@ -802,7 +890,8 @@ class DylenApp(App[None]):
         composer.load_text(default or "")
         composer.placeholder = placeholder or prompt or PLACEHOLDER
         composer.disabled = False
-        composer.focus()
+        self.set_focus(composer)
+        self.call_after_refresh(composer.focus)
         composer.action_cursor_line_end()
         try:
             value = await self._pending
@@ -850,6 +939,7 @@ class DylenApp(App[None]):
             self._composer.display = True
             self._composer.disabled = False
             self._composer.load_text("/")
+            self.set_focus(self._composer)
             self.call_after_refresh(self._composer.focus)
             self._composer.action_cursor_line_end()
 
@@ -860,6 +950,7 @@ class DylenApp(App[None]):
         if self._composer:
             self._composer.disabled = False
             self._composer.display = True
+            self.set_focus(self._composer)
             self.call_after_refresh(self._composer.focus)
             self._composer.action_cursor_line_end()
 
@@ -1212,12 +1303,33 @@ class DylenApp(App[None]):
 
     def on_click(self, event: events.Click) -> None:
         widget_id = getattr(event.widget, "id", None)
-        if widget_id == "pause-btn":
+        if widget_id in ("swap-btn-agent", "swap-btn-discuss"):
+            self.action_swap_panels()
+        elif widget_id == "pause-btn":
             self.action_pause_testing()
         elif widget_id == "stop-btn":
             self.action_stop_testing()
         elif widget_id == "resume-btn":
             self.action_resume_testing()
+
+    async def on_key(self, event: events.Key) -> None:
+        """Capture keystrokes to ensure immediate typing and choice navigation without clicking."""
+        if len(self.screen_stack) > 1:
+            return
+
+        if self._choice_widget is not None and self._choice_widget.display:
+            if self.focused != self._choice_widget:
+                self.set_focus(self._choice_widget)
+                await self._choice_widget.on_key(event)
+                event.stop()
+            return
+
+        if self._composer is not None and self._composer.display and not self._composer.disabled:
+            if self.focused != self._composer:
+                if event.is_printable or event.key in ("backspace", "delete", "enter", "tab", "left", "right", "up", "down", "home", "end"):
+                    self.set_focus(self._composer)
+                    await self._composer._on_key(event)
+                    event.stop()
 
     def action_request_quit(self) -> None:
         self.exit()

@@ -10,6 +10,7 @@ recorded too and must link evidence.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -122,10 +123,18 @@ class ActionDispatcher:
         phase: str = "research",
         target: str | None = None,
         on_chunk: Callable[[str], None] | None = None,
+        on_start_stream: Callable[[str], Any] | None = None,
     ) -> Observation:
         """Dispatch one action and return its observation."""
         if isinstance(action, ShellAction):
-            return await self._shell(action, plan_step_id=plan_step_id, phase=phase, target=target, on_chunk=on_chunk)
+            return await self._shell(
+                action,
+                plan_step_id=plan_step_id,
+                phase=phase,
+                target=target,
+                on_chunk=on_chunk,
+                on_start_stream=on_start_stream,
+            )
         if isinstance(action, RecordTestAction):
             return await self._record_test(action)
         if isinstance(action, FindingAction):
@@ -144,6 +153,7 @@ class ActionDispatcher:
         phase: str,
         target: str | None,
         on_chunk: Callable[[str], None] | None = None,
+        on_start_stream: Callable[[str], Any] | None = None,
     ) -> Observation:
         """Run a shell action through the full gate pipeline."""
         command = action.command
@@ -262,7 +272,14 @@ class ActionDispatcher:
         else:
             await self._record_permission(action_row.id, verdict, destructive_level=destructive.level)
 
-        return await self._execute(action_row.id, action, phase=phase, target=resolved_target, on_chunk=on_chunk)
+        return await self._execute(
+            action_row.id,
+            action,
+            phase=phase,
+            target=resolved_target,
+            on_chunk=on_chunk,
+            on_start_stream=on_start_stream,
+        )
 
     async def _execute(
         self,
@@ -272,11 +289,31 @@ class ActionDispatcher:
         phase: str,
         target: str | None,
         on_chunk: Callable[[str], None] | None = None,
+        on_start_stream: Callable[[str], Any] | None = None,
     ) -> Observation:
         """Execute an allowed shell action, capture evidence, and record coverage."""
+        stream = None
+        chunk_cb = on_chunk
+        if on_start_stream is not None:
+            try:
+                stream = on_start_stream(action.command)
+                if stream is not None and hasattr(stream, "append_chunk"):
+                    chunk_cb = stream.append_chunk
+            except Exception:
+                logger.exception("Failed to start live command stream")
+
         started = _now()
-        result = await run_shell(action.command, timeout_seconds=action.timeout_seconds, on_chunk=on_chunk)
+        start_mono = time.monotonic()
+        result = await run_shell(action.command, timeout_seconds=action.timeout_seconds, on_chunk=chunk_cb)
+        dur_ms = int((time.monotonic() - start_mono) * 1000)
         status = "timeout" if result.timed_out else ("ok" if result.exit_code == 0 else "error")
+
+        if stream is not None and hasattr(stream, "finish"):
+            try:
+                stream.finish(status, result.exit_code, dur_ms)
+            except Exception:
+                logger.exception("Failed to finish live command stream")
+
         await self.repos.actions.finish(
             action_id,
             status=status,
