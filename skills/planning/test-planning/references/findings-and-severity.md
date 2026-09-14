@@ -64,13 +64,14 @@ a breach. A well-calibrated medium is more credible than an inflated critical.
 
 ## Common calibration mistakes
 
-- Calling every injection "critical" without demonstrating data access.
-- Calling reflected XSS critical when it is self-XSS or requires a privileged
-  victim to paste a payload.
-- Ignoring preconditions in the impact statement.
-- Reporting a scanner's output without independent confirmation.
-- Bundling several unrelated issues into one finding, or splitting one issue into
-  several to pad the count.
+- **Inflating defense-in-depth gaps into medium/high vulns**: Calling `unsafe-inline` in CSP or a missing `X-Frame-Options` header a Medium or High vulnerability without proving an exploitable injection or clickjacking vector. These are hardening weaknesses (`Low` or `Info`).
+- **Treating public client configs as vulnerabilities**: Reporting public Firebase API keys, Supabase anon keys, or Algolia search keys as security findings. These are public by design; a finding only exists if backend Security Rules allow unauthorized database access.
+- **Calling reflected XSS critical** when it is self-XSS or requires an impossible set of preconditions.
+- **Calling every injection "critical"** without demonstrating actual data access or control.
+- **Ignoring preconditions in the impact statement.**
+- **Reporting a scanner's output without independent confirmation.**
+- **Bundling several unrelated issues into one finding**, or splitting one issue into several to pad the count.
+
 
 ## Writing for the reader
 

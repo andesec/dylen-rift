@@ -1,158 +1,99 @@
-# Reconnaissance playbook
+# Reconnaissance & Topography Playbook
 
-Concrete technique reference for the research planner. Read-only throughout.
-Substitute real in-scope values for `<url>`, `<host>`, `<port>`. Always bound
-requests with `--max-time`.
+Concrete technique reference for the research planner. Read-only and non-destructive throughout.
+Substitute real in-scope values for `<url>`, `<host>`, `<port>`, `<ip>`. Always bound requests with `--max-time`.
 
-## P0 — Reachability
+## P0 — Reachability & Baseline Response
 
 ```bash
 # Status, effective URL, redirect count, timing
 curl -sS -o /dev/null -w 'code=%{http_code} url=%{url_effective} redirects=%{num_redirects} time=%{time_total}s\n' \
   --max-time 10 <url>
 
-# Follow redirects to see the landing page and chain
+# Follow redirects to observe the landing route and canonical host
 curl -sSIL --max-time 15 <url> | grep -iE '^(HTTP/|location:)' 
 
-# Plain-HTTP behaviour when the target is https (does it redirect or serve?)
-curl -sS -o /dev/null -w 'code=%{http_code}\n' --max-time 10 http://<host>/
+# Baseline headers
+curl -sSI --max-time 10 <url>
 ```
 
-Interpretation: a 301/308 to HTTPS is normal; a 200 over plain HTTP on an auth
-page is a finding seed (WSTG-ATHN-01 / WSTG-CRYP-03). A generic error page with a
-product name is a fingerprint seed.
-
-## P1 — Addressing and infrastructure
+## P1 — Addressing, Network & Infrastructure Profiling
 
 ```bash
+# DNS resolution & CDN characterization
 dig +short A <host>
 dig +short AAAA <host>
 dig +short CNAME <host>
-dig +short TXT <host>            # SPF/verification tokens can reveal SaaS
-dig +short MX <host>            # mail provider hints; informational only
+
+# Network & service profiling with nmap (when IP/host is reachable and in scope)
+nmap -sV -Pn --top-ports 50 --host-timeout 30s <host/ip>
+
+# Inspect TLS certificate, subject, issuer, and SANs
+openssl s_client -connect <host>:443 -servername <host> </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates
 ```
 
-- Many A records or a CNAME to a CDN hostname → fronted application. Note the
-  vendor (Cloudflare, Fastly, Akamai, CloudFront) from the CNAME or headers.
-- A single direct A record → likely a straight origin.
-- Certificate Transparency can reveal sibling hostnames for **in-scope** domains:
+- Many A records or a CNAME to a CDN hostname → fronted application (Cloudflare, Fastly, Akamai, CloudFront).
+- Direct origin IP → identify web server daemons, backend proxies, and alternate open ports.
+
+## P2 — Application-Supplied Metadata & Closed-Loop Route Discovery
 
 ```bash
-curl -sS --max-time 15 'https://crt.sh/?q=%25.<domain>&output=json' \
-  | head -c 20000
-```
-
-Use CT output only to enumerate hosts that are themselves in scope; do not pivot
-to out-of-scope siblings.
-
-## P2 — Technology fingerprint
-
-```bash
-# Full headers, twice: once with a normal path, once with a bogus path
-curl -sSI --max-time 10 <url>
-curl -sSI --max-time 10 <url>/dylen-probe-404
-
-# A HEAD plus body hints
-curl -sS -D - -o /tmp/home.html --max-time 15 -L <url>
-
-# Favicon hash (product fingerprint; mmh3 is standard, fall back to sha256)
-curl -sS --max-time 10 <url>/favicon.ico | shasum -a 256
-```
-
-Look for: `Server`, `Via`, `X-Powered-By`, `X-Generator`, `X-AspNet-Version`,
-`X-Drupal-Cache`, `Set-Cookie` names, cache headers (`CF-Cache-Status`,
-`X-Cache`, `Age`), and security headers (their absence is a seed).
-
-Cookie-based fingerprints:
-
-| Cookie prefix | Stack |
-|---|---|
-| `connect.sid` | Express/Node |
-| `JSESSIONID` | Java (Tomcat/Servlet) |
-| `PHPSESSID` | PHP |
-| `ASP.NET_SessionId` | ASP.NET |
-| `csrftoken`/`sessionid` pair | Django |
-| `_rails_session`/`_session_id` | Rails |
-| `laravel_session` | Laravel |
-
-Error-page fingerprints: a default 404/500 template often names the framework or
-web server. Request a nonexistent path and read the template.
-
-## P3 — Application surface and entry points
-
-### Metafiles
-
-```bash
+# Fetch well-known discovery files
 curl -sS --max-time 10 <url>/robots.txt
 curl -sS --max-time 10 <url>/sitemap.xml
 curl -sS --max-time 10 <url>/.well-known/security.txt
-curl -sS --max-time 10 <url>/human.txt
 ```
 
-`Disallow:` entries and sitemap URLs are direct leads. Their absence is also a
-result (nothing to hide there).
+*Closed-loop action*: Extract all paths listed in `Allow:` and `Disallow:` directives from `robots.txt` and `<loc>` entries from `sitemap.xml`. Add these directly to candidate route investigation.
 
-### Homepage content and leaks
+## P3 — Application Surface, Bundle Extraction & Soft-404 Diffing
 
 ```bash
-curl -sS -L --max-time 15 <url> | head -c 40000
+# Fetch landing page HTML and inspect scripts / metadata
+curl -sS -L --max-time 15 <url> | head -c 30000
+
+# Extract script bundle sources (e.g. SvelteKit _app/immutable, Webpack static/js)
+curl -sS -L --max-time 15 <url> | grep -oiE '<script[^>]+src="[^"]+"' | head -30
+
+# Extract route and API path strings from a discovered bundle
+curl -sS --max-time 15 <url>/_app/immutable/entry/app.js | grep -oE '"/[a-zA-Z0-9_./?=-]+"' | sort -u | head -50
+
+# Soft-404 / Fallback Route Diffing
+# 1. Establish canary baseline for non-existent route (e.g. SPA fallback 200.html)
+curl -sSI --max-time 10 <url>/dylen-canary-404
+
+# 2. Compare candidate paths against canary (ETag, Content-Length, Status)
+curl -sSI --max-time 10 <url>/api
+curl -sSI --max-time 10 <url>/dashboard
 ```
 
-Extract:
+Interpretation: If a candidate endpoint returns the identical ETag and Content-Length as `/dylen-canary-404`, it is caught by the client-side catch-all router (`200.html` / `index.html`) and is not a real server-side endpoint.
 
-- **Forms**: `<form action= method= enctype=>` and every `<input name=>`,
-  `<select>`, `<textarea>`. These are entry points with parameters.
-- **Links and routes**: `href`, and SPA routes in JS.
-- **Scripts**: `<script src>` (bundles, vendors, versions) and inline JS.
-- **API calls**: `fetch(`, `axios.`, `XMLHttpRequest`, `$.ajax`, and absolute
-  `/api/...` strings.
-- **Comments and meta**: HTML comments, `generator` meta, TODO/FIXME, emails,
-  internal hostnames, keys, version strings (WSTG-INFO-05).
-
-### JavaScript analysis (static, no browser needed)
+## P4 — Lightweight Harmless Active Recon
 
 ```bash
-# Find script sources from the page
-curl -sS -L --max-time 15 <url> | grep -oiE '<script[^>]+src="[^"]+"' | head -50
+# 1. HTTP Method Differentials (map allowed verbs and gateway routing)
+curl -sS -I -X OPTIONS --max-time 10 <url>/api/
+curl -sS -I -X POST --max-time 10 -H "Content-Type: application/json" -d '{}' <url>/api/
 
-# Fetch a bundle and extract endpoint-like strings
-curl -sS --max-time 15 <url>/static/js/main.js \
-  | grep -oE '"/[a-zA-Z0-9_./?=-]+"' | sort -u | head -100
+# 2. Benign Error Elicitation (map runtime error templates and database indicators)
+curl -sS -i --max-time 10 -H "Content-Type: application/json" -d '{"invalid":' <url>/api/
 
-# Sourcemaps can reveal original source
-curl -sSI --max-time 10 <url>/static/js/main.js.map
+# 3. Cache-Busting (distinguish edge/CDN cache from origin handling)
+curl -sSI --max-time 10 "<url>/?cb=dylen$(date +%s)"
 ```
 
-Endpoints, parameter names, hidden routes, and API versions frequently live
-here. This is often the highest-value recon step for SPAs.
-
-### API and spec discovery
+## P5 — Authentication & Trust Boundary Mapping
 
 ```bash
-for p in /openapi.json /swagger.json /api-docs /v2/api-docs /graphql /api /api/v1 /rest; do
-  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "<url>$p")
-  printf '%s %s\n' "$code" "$p"
-done
+# Locate auth endpoints and forms
+curl -sS -L --max-time 15 <url> | grep -oiE '(href|action)="[^"]*(login|signin|register|signup|auth|oauth)[^"]*"'
+
+# Inspect login response headers and cookie flags
+curl -sSI --max-time 10 <url>/login
 ```
 
-A spec file hands you the entire API surface. GraphQL with introspection
-enabled hands you the schema.
-
-## P4 — Authentication and session mapping
-
-```bash
-# Find auth endpoints in the page and JS
-curl -sS -L --max-time 15 <url> | grep -oiE '(href|action)="[^"]*(login|signin|register|signup|reset|password)[^"]*"'
-
-# Inspect the login flow without submitting real credentials
-curl -sS -i --max-time 15 <url>/login | grep -iE '^(set-cookie|location|www-authenticate)'
-```
-
-Record: session cookie name/flags/format; whether login returns a cookie or a
-JWT; redirect-after-success vs after-failure; presence of CSRF tokens; whether
-registration is open. Do **not** attempt authentication here — that is testing.
-
-## P5 — Architecture and trust boundaries
+Evaluate whether authentication is handled by origin cookies, JWT bearer tokens, or direct BaaS SDKs (Firebase Auth, Supabase).
 
 - Separate in-scope hosts/ports: repeated `Server`/cert differences, API host.
 - Object storage: S3/GCS/Azure URLs in the page or JS (WSTG-CONF-11).

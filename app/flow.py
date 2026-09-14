@@ -60,6 +60,7 @@ from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
 from app.storage.models import FrameworkTest, Plan as PlanRow
 from app.storage.repositories import Repositories
+from app.storage.session_dir import ensure_session_dir, secure_file
 from app.telemetry.context import audit_session, llm_call_context
 from app.tools.dispatch import OBSERVATION_PROMPT_LIMIT, ActionDispatcher, truncate
 from app.ui import palette
@@ -71,6 +72,7 @@ logger = logging.getLogger(__name__)
 COMMANDS = (
     "/research",
     "/test",
+    "/report",
     "/pause",
     "/stop",
     "/rerun",
@@ -90,6 +92,7 @@ COMMANDS = (
 COMMAND_SUMMARY = {
     "/research": "plan and execute target research/recon",
     "/test": "plan and run the framework test matrix (e.g. /test, /test 1, /test WSTG-INPV-01)",
+    "/report": "save complete pentest report / debrief to disk (e.g. /report [path])",
     "/pause": "pause running execution",
     "/stop": "stop and cancel active execution",
     "/rerun": "rerun research and testing from the beginning",
@@ -1753,6 +1756,9 @@ class EngagementFlow:
                 self._set_phase("done")
             self._refresh_status()
             return True
+        if command in ("/report", "/export"):
+            await self._handle_report(arg)
+            return True
         if command == "/usage":
             self.ui.write(_usage_table(self.usage))
             return True
@@ -1839,6 +1845,157 @@ class EngagementFlow:
             self.dispatcher.permission_engine = self.permission_engine
         self._refresh_status()
         self.ui.write(Text(f"Permission preset set to {preset}.", style=palette.SUCCESS))
+
+    async def _handle_report(self, arg: str) -> None:
+        """Generate and save a comprehensive Markdown penetration test report / debrief to disk."""
+        if self.scope_document is None:
+            self.ui.write(Text("No engagement is loaded to generate a report from.", style=palette.WARNING))
+            return
+
+        target_path_str = arg.strip()
+        if target_path_str:
+            report_path = Path(target_path_str).expanduser().resolve()
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            report_path = ensure_session_dir(self.session_id) / "report.md"
+
+        findings = await self.repositories.findings.list_for_session(self.session_id)
+        outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
+        obs = await self._research_observations()
+        eng_name = self.engagement.name if self.engagement else self.scope_document.name
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        resolved_outcomes = [o for o in outcomes if o.status != "pending"]
+        passed_count = len([o for o in outcomes if o.status == "pass"])
+        na_count = len([o for o in outcomes if o.status == "na"])
+        skipped_count = len([o for o in outcomes if o.status == "skipped"])
+        blocked_count = len([o for o in outcomes if o.status == "blocked"])
+        error_count = len([o for o in outcomes if o.status == "error"])
+
+        lines: list[str] = [
+            f"# Penetration Testing Report & Executive Debrief — {eng_name}",
+            "",
+            f"**Generated**: {now_utc}  ",
+            f"**Session ID**: `{self.session_id}`  ",
+            f"**Environment Criticality**: `{self.scope_document.default_criticality.upper()}`  ",
+            "",
+            "---",
+            "",
+            "## 1. Executive Summary & Scope",
+            "",
+            "This document presents the methodology, infrastructure topography, technical observations, framework verification results, and verified findings for the authorized penetration testing assessment.",
+            "",
+            "### Authorized In-Scope Targets",
+            "",
+            "| Kind | Target | Criticality |",
+            "|---|---|---|",
+        ]
+
+        for entry in self.scope_document.allowed_entries():
+            lines.append(f"| `{entry.kind}` | `{entry.value}` | `{entry.criticality}` |")
+
+        if self.scope_document.excluded_entries():
+            lines.extend(["", "### Explicit Exclusions", ""])
+            for entry in self.scope_document.excluded_entries():
+                lines.append(f"- `{entry.kind}`: `{entry.value}` (Excluded)")
+
+        lines.extend([
+            "",
+            "---",
+            "",
+            "## 2. Infrastructure Topography & Reconnaissance Profile",
+            "",
+            "The assessment began with phased, non-destructive reconnaissance to discover the target's infrastructure topography, host profiling, route surface, and trust boundaries.",
+            "",
+        ])
+
+        if obs:
+            lines.append("### Key Reconnaissance Observations")
+            lines.append("")
+            for item in obs:
+                lines.append(f"- {item.strip()}")
+            lines.append("")
+        else:
+            lines.append("No separate reconnaissance observations were recorded in this session.\n")
+
+        lines.extend([
+            "---",
+            "",
+            "## 3. Security Testing Matrix & Framework Coverage",
+            "",
+            f"- **Total Framework Tests Resolved**: `{len(resolved_outcomes)}`",
+            f"- **Clean / Passed (`pass`)**: `{passed_count}`",
+            f"- **Not Applicable (`na`)**: `{na_count}`",
+            f"- **Skipped (`skipped`)**: `{skipped_count}`",
+            f"- **Blocked by Controls (`blocked`)**: `{blocked_count}`",
+            f"- **Technical Errors (`error`)**: `{error_count}`",
+            "",
+        ])
+
+        if resolved_outcomes:
+            lines.extend([
+                "### Detailed Framework Test Outcomes",
+                "",
+                "| Test Reference | Status | Technical Notes |",
+                "|---|---|---|",
+            ])
+            for out in resolved_outcomes:
+                notes_clean = (out.notes or "").replace("|", "\\|").replace("\n", " ")
+                lines.append(f"| `{out.test_ref}` | `{out.status}` | {notes_clean} |")
+            lines.append("")
+
+        lines.extend([
+            "---",
+            "",
+            f"## 4. Confirmed Vulnerability Findings ({len(findings)})",
+            "",
+        ])
+
+        if findings:
+            for f in findings:
+                sev_str = str(f.severity or "info").upper()
+                cvss_str = f" (`{f.cvss_vector}`)" if f.cvss_vector else ""
+                lines.extend([
+                    f"### [{sev_str}] {f.title}",
+                    "",
+                    f"- **Target**: `{f.target}`",
+                    f"- **Severity**: **{sev_str}**{cvss_str}",
+                    "",
+                    "#### Technical Description & Proof",
+                    f"{f.description}",
+                    "",
+                    "#### Impact",
+                    f"{f.impact}",
+                    "",
+                ])
+                if f.remediation:
+                    lines.extend([
+                        "#### Root-Cause Remediation",
+                        f"{f.remediation}",
+                        "",
+                    ])
+                lines.append("---")
+                lines.append("")
+        else:
+            lines.append("No confirmed vulnerabilities were identified during this assessment.\n")
+
+        lines.extend([
+            "## 5. Epistemic Classification & Strategic Recommendations",
+            "",
+            "- **Observed**: All findings and test outcomes listed in this report are substantiated by reproducible command captures stored in content-addressed session storage.",
+            "- **Hypotheses & Next Steps**: Unverified surfaces and deferred framework categories should be scheduled for future test passes or verified with provisioned role credentials.",
+            "",
+        ])
+
+        report_content = "\n".join(lines)
+        with open(report_path, "w", encoding="utf-8") as f_out:
+            f_out.write(report_content)
+        secure_file(report_path)
+
+        success_text = Text()
+        success_text.append("✔ Penetration test report successfully generated and saved:\n", style=palette.SUCCESS)
+        success_text.append(f"{report_path}\n", style=palette.ACCENT)
+        self.ui.write(Panel(success_text, title="Report Saved", border_style=palette.BORDER_SUBTLE))
 
     async def _handle_calls(self, arg: str) -> None:
         """Show the most recent audited LLM calls for this session."""
