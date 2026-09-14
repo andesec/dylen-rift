@@ -45,9 +45,9 @@ Each step has:
 Structure the 4–8 steps dynamically across these core objectives:
 
 1. **Reachability & Baseline Response (Step 1)**:
-   - Verify primary target reachability, HTTP status, scheme, effective URL, and baseline headers (`curl -sS -o /dev/null -w '%{http_code} %{url_effective}\n' --max-time 10 <url>`).
+   - Verify primary target reachability, HTTP status, scheme, effective URL, and baseline headers (`curl -sS -o /dev/null -w '%{http_code} %{url_effective}\n' --connect-timeout 8 --max-time 15 <url>`).
 2. **Application-Supplied Discovery Files (Priority Leads)**:
-   - Check `robots.txt`, `sitemap.xml`, and `security.txt` (`curl -sS --max-time 10 <url>/robots.txt`).
+   - Check `robots.txt`, `sitemap.xml`, and `security.txt` (`curl -sS --connect-timeout 8 --max-time 15 <url>/robots.txt`).
    - *Closed-Loop Extraction*: Discovered routes and disallow entries are high-priority paths that must be fed into subsequent investigation steps.
 3. **Application Surface & Bundle Extraction**:
    - Fetch the landing page HTML to identify framework signatures, scripts, form fields, and client-side bundle entries (`curl -sS -L --max-time 15 <url> | head -c 30000`).

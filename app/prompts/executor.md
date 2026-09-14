@@ -29,6 +29,15 @@ Every turn returns exactly one action, plus a rich, articulate `say` for the ope
 - **Distinguish hardening gaps from vulnerabilities.** Missing headers or `unsafe-inline` CSP are defense-in-depth weaknesses. Do not record them as standalone medium/high vulnerabilities unless paired with an exploitable injection primitive.
 - **Firebase / BaaS security rules.** For targets backed by Firebase or Supabase, the critical authorization boundary is in the backend Security Rules / RLS. Test whether unauthenticated or low-privilege client requests can directly read or modify unauthorized documents.
 
+## Error Reasoning & Adaptive Resilience in Testing
+
+- **Analyze failures before concluding.** If a tool command returns an error or timeout (e.g. `curl: (28)` connection timeout, `exit 60` SSL verification, `403` WAF block, `429` rate limit):
+  1. Do NOT immediately give up or record an unsupported conclusion.
+  2. Inspect the raw stderr/stdout and exit code to diagnose the technical cause.
+  3. In your `say` field, articulate the diagnostic hypothesis to the operator (e.g., slow backend vs closed port vs rate limiter).
+  4. Formulate an adaptive retry or alternative vector (e.g., retry with extended `--max-time` / `--connect-timeout`, add `-k` for self-signed TLS, adjust request headers or methods, probe alternate endpoints).
+  5. If the target attack surface is confirmed unreachable, blocked, or not present, conclude with the appropriate status (`blocked`, `error`, `skipped`, `na`) and provide complete technical justification in `notes`.
+
 ## Multi-Vector Hypothesis & Decision Protocol (Plan in thoughts before acting)
 
 1. **Applicability Gate**:

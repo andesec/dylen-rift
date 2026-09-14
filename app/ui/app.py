@@ -292,7 +292,7 @@ class LiveStreamBox(Vertical):
     def __init__(self, command: str, **kwargs) -> None:
         super().__init__(**kwargs)
         self.command = command
-        self._header = Static(f"$ {command} [running]", classes="stream-header")
+        self._header = Static(f"$ {command} [running...]", classes="stream-header")
         self._text_widget = Static("", markup=False, classes="stream-text")
         self._scroll = VerticalScroll(self._text_widget, classes="stream-box")
         self._buffer = ""
@@ -302,7 +302,8 @@ class LiveStreamBox(Vertical):
         yield self._scroll
 
     def append_chunk(self, text: str) -> None:
-        self._buffer += text
+        clean = text.replace("\r\n", "\n").replace("\r", "\n")
+        self._buffer += clean
         self._text_widget.update(self._buffer)
         self._scroll.scroll_end(animate=False)
         if self.app is not None and hasattr(self.app, "_scroll_end_agent"):
@@ -316,10 +317,13 @@ class LiveStreamBox(Vertical):
             text.append(f"[exit {exit_code or 0}{dur_str}]", style=palette.SUCCESS)
         elif status == "skipped":
             text.append(f"$ {self.command} ", style=palette.MUTED)
-            text.append("[skipped]", style=palette.WARNING)
+            text.append(f"[skipped{dur_str}]", style=palette.WARNING)
         elif status in ("denied", "permission_denied", "scope_denied"):
             text.append(f"$ {self.command} ", style=palette.MUTED)
-            text.append("[denied]", style=palette.ERROR)
+            text.append(f"[denied{dur_str}]", style=palette.ERROR)
+        elif status == "timeout":
+            text.append(f"$ {self.command} ", style=palette.FOREGROUND)
+            text.append(f"[timeout exit {exit_code or 28}{dur_str}]", style=palette.ERROR)
         else:
             text.append(f"$ {self.command} ", style=palette.FOREGROUND)
             text.append(f"[{status} exit {exit_code}{dur_str}]", style=palette.ERROR)
@@ -411,8 +415,8 @@ class DylenApp(App[None]):
 
     LiveStreamBox { height: auto; margin: 0 0 1 0; }
     .stream-header { height: 1; color: $foreground; padding: 0 1; }
-    .stream-box { height: auto; max-height: 8; margin: 1 0 0 0; background: #111219; padding: 0 1; border: none; border-left: solid #2b3045; scrollbar-size-vertical: 1; }
-    .stream-text { color: #798299; height: auto; }
+    .stream-box { height: auto; max-height: 20; min-height: 3; margin: 1 0 0 0; background: #10111a; padding: 0 1; border: none; border-left: solid #2b3045; scrollbar-size-vertical: 1; }
+    .stream-text { color: #8a93a8; height: auto; }
 
     ListPickerScreen { align: center middle; background: rgb(19, 20, 28); }
     #list-dialog { width: 85%; max-width: 120; height: auto; max-height: 80%; border: solid #3b4261; background: #181928; padding: 1 2; }
@@ -714,9 +718,16 @@ class DylenApp(App[None]):
             self._scroll_end(self._discuss_scroll)
 
     def end_thinking(self) -> None:
-        """Finish streaming reasoning deltas; collapse the block and clear activity."""
-        self._collapse_pending_thinking()
-        self.activity(None)
+        """Finish streaming reasoning deltas; keep accordion open while response generates, and update activity."""
+        if self._current_thinking_collapsible is not None:
+            raw = self._thinking_buffer.strip()
+            if raw:
+                title, body_text = self._split_thinking(raw)
+                self._current_thinking_collapsible.title = title
+                if self._thinking_body is not None and body_text:
+                    self._thinking_body.update(body_text)
+                    self._thinking_body.display = True
+        self.activity("generating response…")
 
     def _collapse_pending_thinking(self) -> None:
         """Collapse and finalize the reasoning block now that output or next stage is starting."""

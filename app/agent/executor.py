@@ -9,6 +9,7 @@ Presentation goes through the :class:`~app.ui.base.UI` boundary.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -100,6 +101,7 @@ async def execute_plan(
             steps_data[position]["status"] = "running"
             ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
             started_step = time.monotonic()
+            ui.activity(f"{phase.capitalize()} {step.ordinal}: {step.title[:25]}…")
 
             ui.write(Text.assemble((f"{phase} {step.ordinal}  ", palette.MUTED), (step.title, palette.ACCENT)), target="agent")
             step_md = f"**Step {step.ordinal}**: {step.title}"
@@ -142,6 +144,16 @@ async def execute_plan(
                 )
                 step_duration_ms = int((time.monotonic() - started_step) * 1000)
                 stream.finish(observation.status, observation.exit_code, step_duration_ms)
+
+                if observation.status in FAILURE_STATUSES:
+                    observation = await _attempt_adaptive_recovery(
+                        dispatcher=dispatcher,
+                        step=step,
+                        action=action,
+                        observation=observation,
+                        phase=phase,
+                        ui=ui,
+                    )
             else:
                 observation = await dispatcher.dispatch(
                     action,
@@ -150,14 +162,15 @@ async def execute_plan(
                     target=step.target,
                 )
                 step_duration_ms = int((time.monotonic() - started_step) * 1000)
+                ui.write(_observation_text(observation), target="agent")
 
-            ui.write(_observation_text(observation), target="agent")
             if observation.status in ("ok", "recorded"):
                 ui.write_markdown(f"✓ **Step {step.ordinal} Complete**: Observation recorded.", target="discuss")
             elif observation.status == "denied":
                 ui.write_markdown(f"⚠️ **Step {step.ordinal} Scope Notice**: Action was denied by ScopeGate (out of scope).", target="discuss")
             elif observation.status in FAILURE_STATUSES:
-                ui.write_markdown(f"⚠️ **Step {step.ordinal} Notice**: Step concluded with `{observation.status}`.", target="discuss")
+                ui.write_markdown(_format_error_markdown(step, action, observation), target="discuss")
+
             saved = observation.persisted or observation.summary
             status_mapped = "done" if observation.status in ("recorded", "ok") else observation.status
             await repositories.plans.set_step_status(step.id, status_mapped, saved)
@@ -169,9 +182,14 @@ async def execute_plan(
             ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
 
             if stop_on_failure and position == 0 and observation.status in (FAILURE_STATUSES - {"denied", "skipped"}):
+                ui.write_markdown(
+                    "⚠️ **Reconnaissance Interrupted**: Primary reachability probe failed to confirm target availability. Halting further steps to prevent ungrounded operations.",
+                    target="discuss",
+                )
                 summary.stopped_early = True
                 return summary
     finally:
+        ui.activity(None)
         if not summary.stopped_early:
             ui.set_execution_state("idle")
     return summary
@@ -413,77 +431,81 @@ async def _run_single_test(
     ui.write_markdown(f"**Testing {test.test_ref}**: {test.title}\n\n{test.objective}", target="discuss")
     history: list[ModelMessage] = []
     next_input = _test_prompt(test, observations, scope_text, plan_context=plan_context)
-    for _ in range(max_turns):
-        if ui.is_pause_requested():
-            return "paused"
-        if ui.is_stop_requested():
-            return "stopped"
+    ui.activity(f"Testing {test.test_ref}…")
+    try:
+        for _ in range(max_turns):
+            if ui.is_pause_requested():
+                return "paused"
+            if ui.is_stop_requested():
+                return "stopped"
 
-        try:
-            result = await run_agent_streamed(
-                agent, next_input, deps=deps, settings=settings, message_history=history, thinking=ui
-            )
-        except Exception:
-            logger.exception("Executor turn failed for %s", test.test_ref)
-            await _conclude(repositories, dispatcher.session_id, test.test_ref, "error", "the executor could not continue")
-            ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR), target="agent")
-            ui.write_markdown(f"**{test.test_ref} Encountered an Error**: The executor could not complete the test.", target="discuss")
-            return "error"
+            try:
+                result = await run_agent_streamed(
+                    agent, next_input, deps=deps, settings=settings, message_history=history, thinking=ui
+                )
+            except Exception:
+                logger.exception("Executor turn failed for %s", test.test_ref)
+                await _conclude(repositories, dispatcher.session_id, test.test_ref, "error", "the executor could not continue")
+                ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR), target="agent")
+                ui.write_markdown(f"**{test.test_ref} Encountered an Error**: The executor could not complete the test.", target="discuss")
+                return "error"
 
-        if ui.is_pause_requested():
-            return "paused"
-        if ui.is_stop_requested():
-            return "stopped"
+            if ui.is_pause_requested():
+                return "paused"
+            if ui.is_stop_requested():
+                return "stopped"
 
-        history = result.all_messages()
-        await record_usage(repositories, dispatcher.session_id, result.usage)
-        decision: AgentDecision = result.output
-        if decision.say:
-            ui.write_markdown(decision.say, target="discuss")
-        action = decision.action
-        if isinstance(action, (RecordTestAction, FindingAction)):
-            action.test_ref = test.test_ref
-            observation = await dispatcher.dispatch(action, phase="testing", target=None)
-            ui.write(_observation_text(observation), target="agent")
-            if observation.status == "recorded":
-                if isinstance(action, FindingAction):
-                    ui.write_markdown(f"**Finding identified for {test.test_ref}**: {action.title} ({action.severity})\n\n{action.description}", target="discuss")
-                    return "fail"
-                ui.write_markdown(f"**{test.test_ref} Concluded**: `{action.status}` — {action.notes}", target="discuss")
-                return action.status
-            next_input = f"The conclusion was rejected: {observation.summary}. Provide a corrected conclusion."
-            continue
-        if isinstance(action, FinishAction):
-            ui.write_markdown(action.summary, target="discuss")
-            await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", f"run stopped: {action.summary}")
-            return "finish"
+            history = result.all_messages()
+            await record_usage(repositories, dispatcher.session_id, result.usage)
+            decision: AgentDecision = result.output
+            if decision.say:
+                ui.write_markdown(decision.say, target="discuss")
+            action = decision.action
+            if isinstance(action, (RecordTestAction, FindingAction)):
+                action.test_ref = test.test_ref
+                observation = await dispatcher.dispatch(action, phase="testing", target=None)
+                ui.write(_observation_text(observation), target="agent")
+                if observation.status == "recorded":
+                    if isinstance(action, FindingAction):
+                        ui.write_markdown(f"**Finding identified for {test.test_ref}**: {action.title} ({action.severity})\n\n{action.description}", target="discuss")
+                        return "fail"
+                    ui.write_markdown(f"**{test.test_ref} Concluded**: `{action.status}` — {action.notes}", target="discuss")
+                    return action.status
+                next_input = f"The conclusion was rejected: {observation.summary}. Provide a corrected conclusion."
+                continue
+            if isinstance(action, FinishAction):
+                ui.write_markdown(action.summary, target="discuss")
+                await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", f"run stopped: {action.summary}")
+                return "finish"
 
-        if ui.is_pause_requested():
-            return "paused"
-        if ui.is_stop_requested():
-            return "stopped"
+            if ui.is_pause_requested():
+                return "paused"
+            if ui.is_stop_requested():
+                return "stopped"
 
-        if isinstance(action, ShellAction):
-            stream = ui.start_live_command(action.command)
-            started_cmd = time.monotonic()
-            observation = await dispatcher.dispatch(action, phase="testing", target=None, on_chunk=stream.append_chunk)
-            cmd_duration_ms = int((time.monotonic() - started_cmd) * 1000)
-            stream.finish(observation.status, observation.exit_code, cmd_duration_ms)
-        else:
-            observation = await dispatcher.dispatch(action, phase="testing", target=None)
-            ui.write(_observation_text(observation), target="agent")
+            if isinstance(action, ShellAction):
+                stream = ui.start_live_command(action.command)
+                started_cmd = time.monotonic()
+                observation = await dispatcher.dispatch(action, phase="testing", target=None, on_chunk=stream.append_chunk)
+                cmd_duration_ms = int((time.monotonic() - started_cmd) * 1000)
+                stream.finish(observation.status, observation.exit_code, cmd_duration_ms)
+            else:
+                observation = await dispatcher.dispatch(action, phase="testing", target=None)
+                ui.write(_observation_text(observation), target="agent")
 
-        if ui.is_pause_requested():
-            return "paused"
-        if ui.is_stop_requested():
-            return "stopped"
+            if ui.is_pause_requested():
+                return "paused"
+            if ui.is_stop_requested():
+                return "stopped"
 
-        next_input = observation.to_prompt()
+            next_input = observation.to_prompt()
 
-    await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", "turn budget exhausted without a conclusion")
-    ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING), target="agent")
-    ui.write_markdown(f"**{test.test_ref} Skipped**: Turn budget exhausted without a conclusion.", target="discuss")
-    return "skipped"
+        await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", "turn budget exhausted without a conclusion")
+        ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING), target="agent")
+        ui.write_markdown(f"**{test.test_ref} Skipped**: Turn budget exhausted without a conclusion.", target="discuss")
+        return "skipped"
+    finally:
+        ui.activity(None)
 
 
 async def _conclude(repositories: Repositories, session_id: str, test_ref: str, status: str, notes: str) -> None:
@@ -567,3 +589,116 @@ def _observation_text(observation: Observation) -> Text:
             else:
                 text.append(line, style=palette.MUTED)
     return text
+
+
+def _diagnose_failure(status: str, exit_code: int | None, output: str) -> str:
+    """Provide a technical diagnosis of why a command or probe failed."""
+    out_lower = output.lower()
+    if status == "timeout" or exit_code == 28 or "timed out" in out_lower:
+        return "Target host or intermediate network did not respond within the timeout threshold. The target server may be slow, applying rate limiting, dropping SYN packets, or requiring an extended connection timeout."
+    if exit_code == 7 or "failed to connect" in out_lower or "connection refused" in out_lower:
+        return "TCP connection refused on target port. The target service may be listening on a different port or protocol (e.g. HTTPS vs HTTP), or incoming traffic is filtered by host firewall rules."
+    if exit_code in (35, 60) or "certificate" in out_lower or "ssl" in out_lower or "tls" in out_lower:
+        return "TLS/SSL negotiation failure or untrusted certificate. Target may be using self-signed certificates, SNI hostname mismatch, or legacy TLS cipher suites."
+    if exit_code == 6 or "could not resolve host" in out_lower:
+        return "DNS resolution failure. Target hostname could not be resolved to an IP address."
+    if exit_code == 127 or "command not found" in out_lower:
+        return "Required CLI binary is not installed in the execution environment."
+    if "403" in output or "forbidden" in out_lower:
+        return "HTTP 403 Forbidden received. Target application or WAF is restricting access to this endpoint or user agent."
+    if "429" in output or "too many requests" in out_lower:
+        return "HTTP 429 Rate Limit encountered. Target is throttling requests."
+    if "500" in output or "internal server error" in out_lower:
+        return "HTTP 500 Internal Server Error triggered on the target backend."
+    return f"Command concluded with non-zero status ({status}, exit {exit_code}). Review raw output for diagnostic details."
+
+
+def _format_error_markdown(step: PlanStep, action: Action, observation: Observation) -> str:
+    """Format a comprehensive, technical error debrief for Discuss."""
+    cmd = getattr(action, "command", step.title)
+    exit_info = f"exit {observation.exit_code}" if observation.exit_code is not None else observation.status
+    lines = observation.summary.splitlines()
+    output_start = 0
+    for i, l in enumerate(lines):
+        if l.startswith("output:"):
+            output_start = i + 1
+            break
+    err_snippet = "\n".join(lines[output_start:]).strip() or "(no output or connection dropped)"
+    diagnosis = _diagnose_failure(observation.status, observation.exit_code, err_snippet)
+    return (
+        f"⚠️ **Step {step.ordinal} Failure Notice ({observation.status} / {exit_info})**\n\n"
+        f"**Command**: `{cmd}`\n\n"
+        f"**Error Output**:\n```\n{err_snippet[:2000]}\n```\n\n"
+        f"**Technical Analysis**: {diagnosis}"
+    )
+
+
+async def _attempt_adaptive_recovery(
+    *,
+    dispatcher: ActionDispatcher,
+    step: PlanStep,
+    action: ShellAction,
+    observation: Observation,
+    phase: str,
+    ui: UI,
+) -> Observation:
+    """Attempt an intelligent adaptive recovery probe when a shell action fails."""
+    if observation.status in ("denied", "permission_denied", "scope_denied", "skipped"):
+        return observation
+
+    cmd = action.command
+    fallback_cmd: str | None = None
+    reason: str = ""
+
+    # 1. SSL/TLS Certificate error: retry with -k / --insecure
+    if observation.exit_code in (35, 60) or "certificate" in observation.summary.lower() or "ssl" in observation.summary.lower():
+        if "curl" in cmd and "-k" not in cmd and "--insecure" not in cmd:
+            fallback_cmd = cmd.replace("curl ", "curl -k ", 1)
+            reason = "TLS certificate verification failed; retrying with `-k` (insecure mode)"
+
+    # 2. Timeout: retry with extended timeout (--max-time 25 --connect-timeout 10)
+    elif observation.status == "timeout" or observation.exit_code == 28 or "timed out" in observation.summary.lower():
+        if "curl" in cmd:
+            if "--max-time" in cmd:
+                fallback_cmd = re.sub(r"--max-time\s+\d+", "--max-time 25 --connect-timeout 10", cmd)
+            else:
+                fallback_cmd = cmd.replace("curl ", "curl --max-time 25 --connect-timeout 10 ", 1)
+            reason = "Connection timed out; retrying with extended 25s timeout and 10s connect timeout"
+
+    # 3. Connection Refused: test scheme fallback (http vs https)
+    elif observation.exit_code == 7 or "connection refused" in observation.summary.lower():
+        if "http://" in cmd:
+            fallback_cmd = cmd.replace("http://", "https://")
+            reason = "HTTP connection refused; retrying over HTTPS"
+        elif "https://" in cmd:
+            fallback_cmd = cmd.replace("https://", "http://")
+            reason = "HTTPS connection refused; retrying over HTTP"
+
+    if not fallback_cmd or fallback_cmd == cmd:
+        return observation
+
+    ui.write_markdown(
+        f"**Step {step.ordinal} Adaptive Probe**: {reason}.\n\n*Adaptive Command*: `{fallback_cmd}`",
+        target="discuss",
+    )
+    fallback_action = ShellAction(command=fallback_cmd, purpose=f"adaptive probe: {action.purpose}", timeout_seconds=35)
+    stream = ui.start_live_command(fallback_cmd)
+    started_retry = time.monotonic()
+    fallback_obs = await dispatcher.dispatch(
+        fallback_action,
+        plan_step_id=step.id,
+        phase=phase,
+        target=step.target,
+        on_chunk=stream.append_chunk,
+    )
+    retry_duration_ms = int((time.monotonic() - started_retry) * 1000)
+    stream.finish(fallback_obs.status, fallback_obs.exit_code, retry_duration_ms)
+
+    if fallback_obs.status in ("ok", "recorded"):
+        ui.write_markdown(
+            f"✓ **Step {step.ordinal} Recovered**: Adaptive fallback probe succeeded (exit {fallback_obs.exit_code or 0}).",
+            target="discuss",
+        )
+        return fallback_obs
+
+    return fallback_obs
