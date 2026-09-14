@@ -121,12 +121,26 @@ def matching_skill_material(test_ref: str) -> str:
     return "\n\n".join(matched_parts)
 
 
+def _build_unified_system() -> str:
+    """Compose base system prompt + universal pentester craft as the single stable prefix."""
+    parts = [SYSTEM_PROMPT]
+    try:
+        craft = _skill_registry().read_resource("test-planning", "references/pentester-craft.md")
+        if craft:
+            parts.append(f"# Universal Pentesting Craft & Discipline\n\n{craft}")
+    except Exception:
+        logger.warning("Pentester craft reference unavailable; prompt will omit it")
+    return "\n\n".join(parts)
+
+
 SYSTEM_PROMPT = load_prompt("system")
-RESEARCH_PLAN_SYSTEM = _compose("research_planner", "research-planning")
-TEST_PLAN_SYSTEM = _compose("test_planner", "test-planning")
-EXECUTOR_SYSTEM = _build_executor_system()
-ONBOARDING_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('onboarding')}"
-DISCUSS_SYSTEM = f"{SYSTEM_PROMPT}\n\n{load_prompt('discuss')}"
+UNIFIED_SYSTEM_PROMPT = _build_unified_system()
+RESEARCH_PLAN_SYSTEM = UNIFIED_SYSTEM_PROMPT
+TEST_PLAN_SYSTEM = UNIFIED_SYSTEM_PROMPT
+EXECUTOR_SYSTEM = UNIFIED_SYSTEM_PROMPT
+ONBOARDING_SYSTEM = UNIFIED_SYSTEM_PROMPT
+DISCUSS_SYSTEM = UNIFIED_SYSTEM_PROMPT
+
 
 
 def render_scope(entries: Sequence[ScopeEntry], default_criticality: str) -> str:

@@ -21,11 +21,25 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
+
+from app.agent.compaction import (
+    compact_history,
+    estimate_history_tokens,
+    is_hard_limit_reached,
+    is_soft_limit_reached,
+)
 from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.discuss import build_discuss_agent, render_discuss_context
 from app.agent.executor import MatrixSummary, build_executor_agent, execute_plan, run_test_matrix
 from app.agent.onboarding import build_onboarding_agent, draft_to_document
-from app.agent.prompts import render_scope
+from app.agent.prompts import UNIFIED_SYSTEM_PROMPT, load_prompt, render_scope
 from app.agent.research import build_research_agent, generate_research_plan
 from app.agent.schemas import (
     DiscussTurnOutput,
@@ -36,8 +50,9 @@ from app.agent.schemas import (
     plan_to_yaml,
     shell_step_rows,
 )
-from app.agent.streaming import run_agent_streamed
+from app.agent.streaming import run_agent_streamed, sanitize_history
 from app.agent.testing import build_test_agent, generate_testing_plan
+
 from app.config import THINKING_LEVELS, AppConfig, save_config
 from app.db import Database
 from app.engagement.models import Engagement, ScopeDocument, ScopeTarget
@@ -76,6 +91,7 @@ COMMANDS = (
     "/pause",
     "/stop",
     "/rerun",
+    "/compact",
     "/model",
     "/thinking",
     "/usage",
@@ -96,6 +112,7 @@ COMMAND_SUMMARY = {
     "/pause": "pause running execution",
     "/stop": "stop and cancel active execution",
     "/rerun": "rerun research and testing from the beginning",
+    "/compact": "compact history when context grows large (500k+ tokens)",
     "/status": "coverage, scope, counts, phase",
     "/scope": "show authorized targets",
     "/permissions": "show or set ask | auto | configured",
@@ -213,7 +230,8 @@ class UsageTracker:
         total = self.input_tokens + self.output_tokens
         if self.requests == 0:
             return "no calls"
-        return f"{total / 1000:.1f}k tok · {self.cache_hit_ratio:.0%} cache"
+        compact_hint = " · ⚠️ /compact" if self.input_tokens >= 500_000 else ""
+        return f"{total / 1000:.1f}k tok · {self.cache_hit_ratio:.0%} cache{compact_hint}"
 
 
 class PlanRejected(Exception):
@@ -266,7 +284,8 @@ class EngagementFlow:
         self.phase = "onboarding"
         self._scope_shown = False
         self._session_row_created = False
-        self._discuss_history: list = []
+        self._session_history: list[ModelMessage] = []
+        self._soft_compact_warned = False
         self._cached_discuss_agent: object = None
         self._paused_test_queue: list[FrameworkTest] | None = None
 
@@ -289,7 +308,8 @@ class EngagementFlow:
             except ResumeRequest as req:
                 self.session_id = req.session_id
                 self._cached_discuss_agent = None
-                self._discuss_history = []
+                self._session_history = []
+                self._soft_compact_warned = False
                 self._paused_test_queue = None
                 self._session_row_created = False
                 self.research_observations = []
@@ -561,6 +581,50 @@ class EngagementFlow:
                 except Exception:
                     logger.exception("Failed to parse audited call for chat replay")
 
+        # 3f. Reconstruct session message history for continuity & prefix cache warm-up
+        reconstructed_msgs: list[ModelMessage] = []
+        if self.scope_document is not None:
+            reconstructed_msgs.append(
+                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Scope Confirmed\n\nAuthorized scope confirmed by operator: {self.scope_document.name}.\n" + render_scope(self.scope_document.allowed_entries(), self.scope_document.default_criticality))])
+            )
+            reconstructed_msgs.append(
+                ModelResponse(parts=[TextPart(content="Scope confirmed and authorized. Ready to begin reconnaissance.")])
+            )
+        if research:
+            reconstructed_msgs.append(
+                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Research Plan ({research.status})\n\n{research.body_json.get('title', 'Reconnaissance')}\nObjective: {research.body_json.get('objective', '')}")])
+            )
+            reconstructed_msgs.append(
+                ModelResponse(parts=[TextPart(content=f"Research plan created with {len(research_steps)} steps.")])
+            )
+            obs = await self._research_observations()
+            if obs:
+                reconstructed_msgs.append(
+                    ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Reconnaissance Observations ({len(obs)} steps executed)\n\n" + "\n\n".join(obs))])
+                )
+                reconstructed_msgs.append(
+                    ModelResponse(parts=[TextPart(content="Reconnaissance observations collected and analyzed.")])
+                )
+        if testing:
+            reconstructed_msgs.append(
+                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Testing Plan ({testing.status})\n\n{testing.body_json.get('title', 'Testing Plan')}\nObjective: {testing.body_json.get('objective', '')}")])
+            )
+            reconstructed_msgs.append(
+                ModelResponse(parts=[TextPart(content="Testing plan committed to WSTG framework matrix.")])
+            )
+            resolved_outcomes = [r for r in outcomes_list if r.status != "pending"]
+            if resolved_outcomes or findings:
+                outcomes_str = "\n".join(f"- {r.test_ref}: {r.status} — {r.notes or ''}" for r in resolved_outcomes)
+                findings_str = "\n".join(f"- [{str(f.severity).upper()}] {f.title} ({f.target})" for f in findings)
+                summary_text = f"# Milestone: Testing Progress\n\nResolved Tests ({len(resolved_outcomes)}):\n{outcomes_str}\n\nConfirmed Findings ({len(findings)}):\n{findings_str}"
+                reconstructed_msgs.append(
+                    ModelRequest(parts=[UserPromptPart(content=summary_text)])
+                )
+                reconstructed_msgs.append(
+                    ModelResponse(parts=[TextPart(content="Testing progress and confirmed findings registered.")])
+                )
+        self._session_history = reconstructed_msgs
+
         # 4. Prompt to continue or resume exact step
         # Case A: Research plan was generated and is pending review (draft)
         if research and research.status == "draft":
@@ -813,6 +877,13 @@ class EngagementFlow:
         if summary.stopped_early:
             self.ui.write(Text("Research paused or stopped.", style=palette.WARNING), target="discuss")
             return False
+        if summary.observations:
+            self._session_history.append(
+                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Reconnaissance Execution Results\n\nExecuted {len(summary.observations)} reconnaissance steps.\n\n" + "\n\n".join(summary.observations))])
+            )
+            self._session_history.append(
+                ModelResponse(parts=[TextPart(content="Reconnaissance execution results recorded. Ready for debrief and test planning.")])
+            )
         self.research_observations = await self._step_observations(plan_row.id)
         return True
 
@@ -844,6 +915,8 @@ class EngagementFlow:
                     scope_text=render_scope(self.scope_document.allowed_entries(), self.scope_document.default_criticality),
                     limit=limit,
                     test_refs=test_refs,
+                    session_history=self._session_history,
+                    usage_tracker=self.usage,
                 )
         except (QuitApp, QuitRun, ResumeRequest):
             raise
@@ -997,7 +1070,7 @@ class EngagementFlow:
                 resolver_agent = build_agent(
                     self.config.default_model,
                     self.config.opencode_api_key,
-                    "You are a penetration test planner. Match the user's natural language request to specific framework tests.",
+                    UNIFIED_SYSTEM_PROMPT,
                     _SliceResolution,
                     deps_type=type(None),
                 )
@@ -1009,6 +1082,9 @@ class EngagementFlow:
                         deps=None,
                         settings=self._settings(),
                     )
+                    self.usage.record(result.usage)
+                    await record_usage(self.repositories, self.session_id, result.usage)
+                    self._refresh_status()
                     res: _SliceResolution = result.output
                     valid_refs = [r for r in res.test_refs if any(t.test_ref.upper() == r.upper() for t in catalog)]
                     if valid_refs or res.limit:
@@ -1117,26 +1193,36 @@ class EngagementFlow:
     async def _onboard_chat(self) -> ScopeDocument:
         """Conversational onboarding driven by the concierge agent."""
         agent = build_onboarding_agent(self.config.default_model, self.config.opencode_api_key)
-        history: list = []
         self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Let's set up your target.", palette.FOREGROUND)))
         self.ui.write(Text("  Tell me what you'd like to test (for example, a URL like http://localhost:3000, a host, or an IP).", style=palette.DIM))
         self.ui.write(Text("  We'll map it out together, plan our tests, and walk through each step.", style=palette.DIM))
         self.ui.write(Text("  What target would you like to explore today?"))
         user = await self._read_input("Your reply")
-        for _ in range(ONBOARDING_TURNS):
+        for turn_idx in range(ONBOARDING_TURNS):
             path = _existing_scope_file(user)
             if path is not None:
                 return await self._load_scope_path(path)
             self.ui.activity("thinking…")
+            prompt_input = (
+                f"# Task: Onboarding Scope Collection\n\n{load_prompt('onboarding')}\n\nOperator message:\n{user}"
+                if turn_idx == 0 and not self._session_history
+                else user
+            )
             try:
                 with llm_call_context(agent="onboarding", purpose="scope collection"):
                     result = await run_agent_streamed(
-                        agent, user, deps=None, settings=self._settings(), message_history=history, thinking=self.ui
+                        agent,
+                        prompt_input,
+                        deps=None,
+                        settings=self._settings(),
+                        message_history=self._session_history,
+                        thinking=self.ui,
                     )
             finally:
                 self.ui.activity(None)
-            history = result.all_messages()
+            self._session_history = sanitize_history(result.all_messages()) or []
             self.usage.record(result.usage)
+            await record_usage(self.repositories, self.session_id, result.usage)
             self._refresh_status()
             turn = result.output
             self.ui.write_markdown(turn.say)
@@ -1155,6 +1241,9 @@ class EngagementFlow:
                         default="yes",
                     )
                     if choice == "yes":
+                        self._session_history.append(
+                            ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Scope Confirmed\n\nAuthorized scope confirmed by operator: {document.name}.\n" + render_scope(document.allowed_entries(), document.default_criticality))])
+                        )
                         return document
             user = await self._read_input("Your reply")
         raise EngagementError("I couldn't finish onboarding. Try again or use a scope file.")
@@ -1167,9 +1256,17 @@ class EngagementFlow:
             for item in loaded.skipped:
                 self.ui.write(Text(f"  - {item}", style=palette.DIM))
         if loaded.document is not None:
+            self._session_history.append(
+                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Scope Imported\n\nScope imported from file: {loaded.document.name}.\n" + render_scope(loaded.document.allowed_entries(), loaded.document.default_criticality))])
+            )
             return loaded.document
         name = path.stem
-        return ScopeDocument(name=name, targets=loaded.targets, excluded=loaded.excluded)
+        doc = ScopeDocument(name=name, targets=loaded.targets, excluded=loaded.excluded)
+        self._session_history.append(
+            ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Scope Imported\n\nScope imported from file: {doc.name}.\n" + render_scope(doc.allowed_entries(), doc.default_criticality))])
+        )
+        return doc
+
 
     # -- research ------------------------------------------------------------
 
@@ -1210,6 +1307,7 @@ class EngagementFlow:
                             entries=self.scope_document.allowed_entries(),
                             default_criticality=self.scope_document.default_criticality,
                             guidance=guidance,
+                            message_history=self._session_history,
                             thinking=self.ui,
                         )
                     )
@@ -1261,6 +1359,13 @@ class EngagementFlow:
             self.ui.activity(None)
         if summary.stopped_early:
             return False
+        if summary.observations:
+            self._session_history.append(
+                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Reconnaissance Execution Results\n\nExecuted {len(summary.observations)} reconnaissance steps.\n\n" + "\n\n".join(summary.observations))])
+            )
+            self._session_history.append(
+                ModelResponse(parts=[TextPart(content="Reconnaissance execution results recorded. Ready for debrief and test planning.")])
+            )
         self.research_observations = summary.observations
         return True
 
@@ -1304,6 +1409,7 @@ class EngagementFlow:
                             default_criticality=self.scope_document.default_criticality,
                             observations=await self._research_observations(),
                             guidance=guidance,
+                            message_history=self._session_history,
                             thinking=self.ui,
                         )
                     )
@@ -1536,6 +1642,29 @@ class EngagementFlow:
         if self._cached_discuss_agent is None:
             self._cached_discuss_agent = build_discuss_agent(self.config.default_model, self.config.opencode_api_key)
 
+        # Check compaction thresholds before turn
+        if is_hard_limit_reached(self._session_history):
+            self.ui.write(
+                Text("⚠️ Context size exceeded hard limit (750k tokens). Performing automatic context compaction…", style=palette.WARNING),
+                target="discuss",
+            )
+            compacted, _, _ = compact_history(
+                self._session_history,
+                scope_summary=self.scope_document.name if self.scope_document else None,
+            )
+            self._session_history = compacted
+            self.ui.write(
+                Text("✓ Context successfully compacted.", style=palette.SUCCESS),
+                target="discuss",
+            )
+            self._soft_compact_warned = False
+        elif is_soft_limit_reached(self._session_history) and not self._soft_compact_warned:
+            self.ui.write(
+                Text("💡 Note: Conversation history is nearing 500k tokens. Use /compact to summarize past milestones and preserve cache efficiency.", style=palette.MUTED),
+                target="discuss",
+            )
+            self._soft_compact_warned = True
+
         observations = await self._research_observations()
         findings = await self.repositories.findings.list_for_session(self.session_id)
         outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
@@ -1560,14 +1689,15 @@ class EngagementFlow:
                     prompt,
                     deps=None,
                     settings=self._settings(),
-                    message_history=self._discuss_history,
+                    message_history=self._session_history,
                     thinking=self.ui,
                 )
         finally:
             self.ui.activity(None)
 
-        self._discuss_history = result.all_messages()
+        self._session_history = sanitize_history(result.all_messages()) or []
         self.usage.record(result.usage)
+        await record_usage(self.repositories, self.session_id, result.usage)
         self._refresh_status()
 
         turn: DiscussTurnOutput = result.output
@@ -1756,6 +1886,9 @@ class EngagementFlow:
                 self._set_phase("done")
             self._refresh_status()
             return True
+        if command == "/compact":
+            await self._handle_compact()
+            return True
         if command in ("/report", "/export"):
             await self._handle_report(arg)
             return True
@@ -1791,6 +1924,35 @@ class EngagementFlow:
             return True
         self.ui.write(Text(f"Unknown command: {command}. Type /help.", style=palette.WARNING))
         return True
+
+    async def _handle_compact(self) -> None:
+        """Manually compact conversation history when it grows large."""
+        if not self._session_history:
+            self.ui.write(Text("Session history is empty; nothing to compact.", style=palette.DIM), target="discuss")
+            return
+
+        self.ui.activity("compacting session history…")
+        try:
+            compacted, before_tokens, after_tokens = compact_history(
+                self._session_history,
+                scope_summary=self.scope_document.name if self.scope_document else None,
+            )
+            self._session_history = compacted
+            self._soft_compact_warned = False
+            reduction = max(0, before_tokens - after_tokens)
+            self.ui.write(
+                Text(
+                    f"✓ Session context compacted: ~{before_tokens:,} tokens → ~{after_tokens:,} tokens (reduced by ~{reduction:,} tokens).",
+                    style=palette.SUCCESS,
+                ),
+                target="discuss",
+            )
+            self._refresh_status()
+        except Exception:
+            logger.exception("Manual compaction failed")
+            self.ui.write(Text("Failed to compact session history; check logs.", style=palette.ERROR), target="discuss")
+        finally:
+            self.ui.activity(None)
 
     async def _handle_mode(self, arg: str) -> None:
         """Show or set the autonomy mode (interactive | auto)."""
@@ -2261,9 +2423,10 @@ class EngagementFlow:
         )
 
     async def _run_agent(self, coro):
-        plan, usage = await coro
+        plan, usage, messages = await coro
         self.usage.record(usage)
         await record_usage(self.repositories, self.session_id, usage)
+        self._session_history = sanitize_history(messages) or []
         self._refresh_status()
         return plan
 
@@ -2340,11 +2503,12 @@ class EngagementFlow:
                         debrief_prompt,
                         deps=None,
                         settings=self._settings(),
-                        message_history=self._discuss_history,
+                        message_history=self._session_history,
                         thinking=self.ui,
                     )
-                self._discuss_history = result.all_messages()
+                self._session_history = sanitize_history(result.all_messages()) or []
                 self.usage.record(result.usage)
+                await record_usage(self.repositories, self.session_id, result.usage)
                 self._refresh_status()
                 turn: DiscussTurnOutput = result.output
                 if turn.say:
@@ -2616,6 +2780,8 @@ def _help_table() -> Table:
     table.add_column("Purpose")
     table.add_row("/research", "Plan and execute target reconnaissance")
     table.add_row("/test", "Plan and run the framework testing matrix")
+    table.add_row("/report [path]", "Save penetration testing report to disk")
+    table.add_row("/compact", "Compact history when context grows large (500k+ tokens)")
     table.add_row("/stop", "Call off the active testing or research pass")
     table.add_row("/rerun", "Rerun research and testing from the beginning")
     table.add_row("/status", "Coverage, scope, action/denial counts, phase")

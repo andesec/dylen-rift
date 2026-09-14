@@ -30,7 +30,7 @@ from app.agent.schemas import (
     ShellAction,
     action_from_json,
 )
-from app.agent.streaming import run_agent_streamed
+from app.agent.streaming import run_agent_streamed, sanitize_history
 from app.storage.models import FrameworkTest, PlanStep
 from app.storage.repositories import Repositories
 from app.tools.dispatch import ActionDispatcher, Observation
@@ -232,7 +232,10 @@ async def run_test_matrix(
     max_turns_per_test: int = TEST_TURNS,
     limit: int | None = None,
     test_refs: Sequence[str] | None = None,
+    session_history: list[ModelMessage] | None = None,
+    usage_tracker: object | None = None,
 ) -> MatrixSummary:
+
     """Run the framework catalog tier by tier, resolving tests in the requested slice.
 
     Tiers execute critical → high → medium → low. Tests already resolved
@@ -355,6 +358,8 @@ async def run_test_matrix(
                 scope_text=scope_text,
                 max_turns=max_turns_per_test,
                 plan_context=plan_context,
+                session_history=session_history,
+                usage_tracker=usage_tracker,
             )
             duration_ms = int((time.monotonic() - started_test) * 1000)
 
@@ -431,12 +436,21 @@ async def _run_single_test(
     scope_text: str,
     max_turns: int,
     plan_context: str | None = None,
+    session_history: list[ModelMessage] | None = None,
+    usage_tracker: object | None = None,
 ) -> str:
     """Run one framework test to a recorded conclusion and return its status."""
     ui.write(Text.assemble((f"  {test.test_ref}  ", palette.MUTED), (test.title, palette.ACCENT)), target="agent")
     ui.write_markdown(f"**Testing {test.test_ref}**: {test.title}\n\n{test.objective}", target="discuss")
-    history: list[ModelMessage] = []
-    next_input = _test_prompt(test, observations, scope_text, plan_context=plan_context)
+    history: list[ModelMessage] = sanitize_history(session_history) or []
+    has_prior_history = bool(history)
+    next_input = _test_prompt(
+        test,
+        observations,
+        scope_text,
+        plan_context=plan_context,
+        include_full_context=not has_prior_history,
+    )
     ui.activity(f"Testing {test.test_ref}…")
     try:
         for _ in range(max_turns):
@@ -461,8 +475,13 @@ async def _run_single_test(
             if ui.is_stop_requested():
                 return "stopped"
 
-            history = result.all_messages()
+            history = sanitize_history(result.all_messages()) or []
+            if session_history is not None:
+                session_history.clear()
+                session_history.extend(history)
             await record_usage(repositories, dispatcher.session_id, result.usage)
+            if usage_tracker is not None and hasattr(usage_tracker, "record"):
+                usage_tracker.record(result.usage)
             decision: AgentDecision = result.output
             if decision.say:
                 ui.write_markdown(decision.say, target="discuss")
@@ -478,6 +497,7 @@ async def _run_single_test(
                     ui.write_markdown(f"**{test.test_ref} Concluded**: `{action.status}` — {action.notes}", target="discuss")
                     return action.status
                 next_input = f"The conclusion was rejected: {observation.summary}. Provide a corrected conclusion."
+
                 continue
             if isinstance(action, FinishAction):
                 ui.write_markdown(action.summary, target="discuss")
@@ -528,23 +548,24 @@ def _test_prompt(
     observations: Sequence[str],
     scope_text: str,
     plan_context: str | None = None,
+    include_full_context: bool = True,
 ) -> str:
     """Build the prompt that frames one framework test for the executor."""
-    body = "\n\n".join(observations) or "(none)"
-    skill_guidance = matching_skill_material(test.test_ref)
-    parts = [
-        scope_text,
-    ]
+    parts: list[str] = []
+    if include_full_context:
+        parts.append(scope_text)
+        if observations:
+            parts.append(f"Research observations:\n" + "\n\n".join(observations))
     if plan_context:
         parts.append(f"Engagement & Plan Context:\n{plan_context}")
     parts.extend([
         f"Framework test: {test.test_ref} — {test.title}\nCategory: {test.category}\nTier: {test.tier}\nReference: {test.url}",
         f"Objective:\n{test.objective}",
     ])
+    skill_guidance = matching_skill_material(test.test_ref)
     if skill_guidance:
         parts.append(skill_guidance)
     parts.append(f"Framework Procedure Reference:\n{test.procedure}")
-    parts.append(f"Research observations:\n{body}")
     parts.append(
         "Multi-Vector Hypothesis & Decision Protocol:\n"
         "1. Applicability Gate: Check target technology stack. If the technology is absent (e.g. XPath on Postgres or LDAP on Node.js), conclude immediately with record_test (status: 'na') and technical notes.\n"

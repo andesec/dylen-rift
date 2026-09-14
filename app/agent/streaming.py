@@ -14,13 +14,31 @@ from pydantic_ai import Agent, AgentRunResult, AgentRunResultEvent
 from pydantic_ai.messages import (
     AgentStreamEvent,
     ModelMessage,
+    ModelRequest,
+    ModelResponse,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
+    SystemPromptPart,
     ThinkingPart,
     ThinkingPartDelta,
 )
 from pydantic_ai.settings import ModelSettings
+
+
+def sanitize_history(messages: list[ModelMessage] | None) -> list[ModelMessage] | None:
+    """Strip any SystemPromptPart from history so that the agent prepends exactly one system prompt at index 0."""
+    if not messages:
+        return None
+    cleaned: list[ModelMessage] = []
+    for msg in messages:
+        if isinstance(msg, ModelRequest):
+            user_parts = [p for p in msg.parts if not isinstance(p, SystemPromptPart)]
+            if user_parts:
+                cleaned.append(ModelRequest(parts=user_parts))
+        elif isinstance(msg, ModelResponse):
+            cleaned.append(msg)
+    return cleaned or None
 
 
 class ThinkingSink(Protocol):
@@ -46,8 +64,9 @@ async def run_agent_streamed(
     thinking: ThinkingSink | None = None,
 ) -> AgentRunResult:
     """Run an agent, streaming reasoning to ``thinking``, and return its result."""
+    clean_history = sanitize_history(message_history)
     result: AgentRunResult | None = None
-    async with agent.run_stream_events(prompt, deps=deps, model_settings=settings, message_history=message_history) as events:
+    async with agent.run_stream_events(prompt, deps=deps, model_settings=settings, message_history=clean_history) as events:
         async for event in events:
             if isinstance(event, AgentRunResultEvent):
                 result = event.result
