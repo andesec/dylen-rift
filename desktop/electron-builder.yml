@@ -1,5 +1,5 @@
 appId: com.andesec.dylen-pt
-productName: Dylen Pentest Suite
+productName: Dylen Pen Tester
 directories:
   output: dist
   buildResources: build

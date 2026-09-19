@@ -1,10 +1,9 @@
 import React, { useEffect } from 'react';
-import { ShieldAlert, Sparkles, CornerDownLeft } from 'lucide-react';
+import { CornerDownLeft } from 'lucide-react';
 import { PendingChoice } from '../types';
 
 interface ApprovalModalProps {
   pendingChoice: PendingChoice | null;
-  themeColors?: any;
   onSelectChoice: (requestId: string, key: string) => void;
 }
 
@@ -42,112 +41,37 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({ pendingChoice, onS
 
   if (!pendingChoice) return null;
 
-  const isScopeGate =
-    pendingChoice.question.toLowerCase().includes('permission') ||
-    pendingChoice.question.toLowerCase().includes('action') ||
-    pendingChoice.question.toLowerCase().includes('scope') ||
-    pendingChoice.options.some((o) => ['once', 'engagement', 'skip', 'abort'].includes(o.key.toLowerCase()));
-
   return (
-    <div className="w-full mb-3 animate-in fade-in slide-in-from-bottom-2 duration-150">
-      <div
-        className="rounded-2xl border p-4 shadow-xl space-y-3 transition-all"
-        style={{
-          backgroundColor: 'rgb(var(--bg-secondary))',
-          borderColor: 'rgb(var(--border-default))',
-        }}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <div
-              className="p-1.5 rounded-lg flex items-center justify-center"
-              style={{
-                backgroundColor: 'rgb(var(--bg-tertiary))',
-                color: 'rgb(var(--text-accent))',
-              }}
-            >
-              {isScopeGate ? <ShieldAlert className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
-            </div>
-            <div>
-              <span className="font-semibold text-xs" style={{ color: 'rgb(var(--text-main))' }}>
-                {isScopeGate ? 'ScopeGate Decision Required' : 'Select an Option'}
-              </span>
-              <span className="text-[10px] opacity-60 ml-2 font-mono" style={{ color: 'rgb(var(--text-muted))' }}>
-                Interactive inline prompt
-              </span>
-            </div>
-          </div>
-
-          {pendingChoice.default && (
-            <div className="flex items-center space-x-1 text-[10px] font-mono opacity-60" style={{ color: 'rgb(var(--text-muted))' }}>
-              <span>Default:</span>
-              <span className="font-bold text-xs uppercase px-1.5 py-0.5 rounded bg-black/30 text-white">
-                {pendingChoice.default}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Question / Command Body */}
-        <div
-          className="p-3 rounded-xl text-xs font-mono whitespace-pre-wrap leading-relaxed border max-h-36 overflow-y-auto"
-          style={{
-            backgroundColor: 'rgb(var(--bg-primary))',
-            borderColor: 'rgb(var(--border-default))',
-            color: 'rgb(var(--text-main))',
-          }}
-        >
+    <div className="w-full mb-2.5">
+      <div className="rounded-xl border border-theme-default bg-theme-secondary p-3 space-y-2 shadow-sm">
+        {/* Question Text */}
+        <p className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
           {pendingChoice.question}
-        </div>
+        </p>
 
-        {/* Action Buttons Row / Slider */}
-        <div className="flex items-center flex-wrap gap-2 pt-1">
+        {/* Action Buttons Row */}
+        <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
           {pendingChoice.options.map((opt) => {
             const k = opt.key.toLowerCase();
-            const isAllowOnce = k === 'once' || k === 'a' || k === 'yes' || k === 'allow' || k === 'approve';
-            const isAlways = k === 'engagement' || k === 'always';
-            const isSkip = k === 'skip' || k === 's';
-            const isAbort = k === 'abort' || k === 'no' || k === 'reject' || k === 'r';
+            const isAffirmative = k === 'yes' || k === 'once' || k === 'a' || k === 'approve' || k === 'allow';
             const isDefault = pendingChoice.default?.toLowerCase() === k;
-
-            let btnBg = 'rgb(var(--bg-tertiary))';
-            let btnColor = 'rgb(var(--text-main))';
-            let btnBorder = 'rgb(var(--border-default))';
-
-            if (isAllowOnce) {
-              btnBg = 'rgb(var(--btn-primary-bg, 37, 99, 235))';
-              btnColor = '#ffffff';
-            } else if (isAlways) {
-              btnBg = 'rgb(16, 185, 129)';
-              btnColor = '#ffffff';
-            } else if (isSkip) {
-              btnBg = 'rgb(217, 119, 6)';
-              btnColor = '#ffffff';
-            } else if (isAbort) {
-              btnBg = 'rgb(220, 38, 38)';
-              btnColor = '#ffffff';
-            }
 
             return (
               <button
                 key={opt.key}
                 type="button"
                 onClick={() => onSelectChoice(pendingChoice.id, opt.key)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center space-x-2 transition-all hover:opacity-90 active:scale-95 cursor-pointer shadow-sm ${
-                  isDefault ? 'ring-2 ring-white/40' : ''
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 transition-colors cursor-pointer border ${
+                  isAffirmative
+                    ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600 shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
                 }`}
-                style={{
-                  backgroundColor: btnBg,
-                  color: btnColor,
-                  border: `1px solid ${btnBorder}`,
-                }}
               >
                 <span>{opt.label}</span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/40 text-white uppercase">
-                  {opt.key}
+                <span className="text-[10px] font-mono text-slate-300 dark:text-slate-400">
+                  [{opt.key.toUpperCase()}]
                 </span>
-                {isDefault && <CornerDownLeft className="w-3 h-3 opacity-80" />}
+                {isDefault && <CornerDownLeft className="w-3 h-3 text-slate-300 dark:text-slate-400" />}
               </button>
             );
           })}
@@ -156,4 +80,5 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({ pendingChoice, onS
     </div>
   );
 };
+
 export default ApprovalModal;

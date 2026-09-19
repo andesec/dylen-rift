@@ -4,4 +4,6 @@ export interface DylenAPI {
         event: string;
         data: Record<string, unknown>;
     }) => void) => () => void;
+    onMenuAction?: (callback: (action: string) => void) => () => void;
+    setThemeMode?: (isDark: boolean) => void;
 }

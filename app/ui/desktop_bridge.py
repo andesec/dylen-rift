@@ -453,12 +453,13 @@ class DesktopUI(UI):
 
     def request_resume(self, session_id: str) -> None:
         """Interrupt current prompt or execution and switch/start a session."""
+        self.emit("session_resumed", {"session_id": session_id})
         if self._pending_requests:
             for req_id, fut in list(self._pending_requests.items()):
                 if not fut.done():
                     fut.set_exception(ResumeRequest(session_id))
                     return
-        elif self.flow:
+        if self.flow:
             asyncio.create_task(self.flow._handle_resume(session_id))
 
     def handle_incoming_message(self, message_str: str) -> None:

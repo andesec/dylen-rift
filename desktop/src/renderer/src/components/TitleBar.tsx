@@ -7,6 +7,7 @@ interface TitleBarProps {
   themeMode: 'system' | 'dark' | 'light';
   isDark: boolean;
   splitMode: boolean;
+  activeTab?: 'chat' | 'plan' | 'coverage';
   onSelectTheme: (themeId: string) => void;
   onToggleDark: () => void;
   onToggleSplit: () => void;
@@ -17,68 +18,49 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   themeMode,
   isDark,
   splitMode,
+  activeTab = 'chat',
   onSelectTheme,
   onToggleDark,
   onToggleSplit,
 }) => {
-  const theme = THEMES[currentTheme] || THEMES.focus;
-  const logoSrc = isDark ? theme.darkLogo : theme.lightLogo;
+  const tabTitles: Record<string, string> = {
+    chat: 'Pentest & Mentor',
+    plan: 'Methodology & Plan',
+    coverage: 'Coverage Matrix',
+  };
 
   return (
-    <header
-      className="h-12 border-b flex items-center justify-between px-4 select-none relative z-30 transition-colors"
-      style={{
-        backgroundColor: 'rgb(var(--bg-primary))',
-        borderColor: 'rgb(var(--border-default))',
-        WebkitAppRegion: 'drag' as any,
-      }}
-    >
-      {/* Left side: Space for macOS traffic lights + Logo & App Title */}
-      <div className="flex items-center space-x-3 pl-16">
-        <img
-          src={logoSrc}
-          alt="Dylen"
-          className="h-6 w-6 object-contain pointer-events-none"
-        />
-        <span className="font-semibold text-xs tracking-wider" style={{ color: 'rgb(var(--text-main))' }}>
-          Dylen Pentesting Tool
-        </span>
+    <header className="h-11 border-b border-theme-default bg-theme-primary flex items-center justify-between px-4 select-none app-region-drag relative z-30 transition-colors">
+      {/* Left side: Active View Title */}
+      <div className="flex items-center space-x-2 text-xs font-semibold text-theme-main app-region-no-drag">
+        <span>{tabTitles[activeTab] || 'Pentest & Mentor'}</span>
       </div>
 
-      {/* Right side: Interactive Controls (no-drag) */}
-      <div className="flex items-center space-x-2" style={{ WebkitAppRegion: 'no-drag' as any }}>
+      {/* Right side: Interactive Controls */}
+      <div className="flex items-center space-x-2 app-region-no-drag">
         {/* Split View Toggle */}
         <button
+          type="button"
           onClick={onToggleSplit}
           title="Toggle Dual-Panel Split View"
-          className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs transition-colors border hover:opacity-80 active:scale-95"
-          style={{
-            backgroundColor: splitMode ? 'rgb(var(--bg-tertiary))' : 'transparent',
-            borderColor: 'rgb(var(--border-default))',
-            color: splitMode ? 'rgb(var(--text-accent))' : 'rgb(var(--text-muted))',
-          }}
+          className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors border border-theme-default cursor-pointer ${
+            splitMode ? 'bg-theme-tertiary text-theme-accent' : 'bg-transparent text-theme-muted hover:text-theme-main'
+          }`}
         >
           <Columns className="w-3.5 h-3.5" />
           <span className="text-[11px] font-medium">{splitMode ? 'Dual View' : 'Single View'}</span>
         </button>
 
         {/* Theme Selector Dropdown */}
-        <div
-          className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border"
-          style={{
-            borderColor: 'rgb(var(--border-default))',
-            backgroundColor: 'rgb(var(--bg-tertiary))',
-          }}
-        >
-          <Palette className="w-3.5 h-3.5" style={{ color: 'rgb(var(--text-accent))' }} />
+        <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border border-theme-default bg-theme-tertiary">
+          <Palette className="w-3.5 h-3.5 text-theme-accent" />
           <select
             value={currentTheme}
             onChange={(e) => onSelectTheme(e.target.value)}
-            className="bg-transparent text-[11px] font-medium outline-none cursor-pointer"
-            style={{ color: 'rgb(var(--text-main))' }}
+            className="bg-transparent text-[11px] font-medium text-theme-main outline-none cursor-pointer"
           >
             {Object.values(THEMES).map((t) => (
-              <option key={t.id} value={t.id} className="bg-white dark:bg-gray-900 text-slate-900 dark:text-gray-100">
+              <option key={t.id} value={t.id} className="bg-theme-primary text-theme-main">
                 {t.name}
               </option>
             ))}
@@ -89,22 +71,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <button
           type="button"
           onClick={onToggleDark}
-          title={`Appearance: ${themeMode === 'system' ? 'System (Following OS)' : themeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}`}
-          className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border transition-all hover:opacity-80 active:scale-95 cursor-pointer"
-          style={{
-            backgroundColor: 'rgb(var(--bg-tertiary))',
-            borderColor: 'rgb(var(--border-default))',
-            color: 'rgb(var(--text-main))',
-          }}
+          title={`Appearance: ${themeMode === 'system' ? 'System' : themeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}`}
+          className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border border-theme-default bg-theme-tertiary text-theme-main transition-all cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-700"
         >
           {themeMode === 'system' ? (
-            <Laptop className="w-3.5 h-3.5 opacity-80" />
+            <Laptop className="w-3.5 h-3.5" />
           ) : isDark ? (
             <Sun className="w-3.5 h-3.5" />
           ) : (
             <Moon className="w-3.5 h-3.5" />
           )}
-          <span className="text-[10px] font-mono capitalize opacity-70">
+          <span className="text-[10px] font-mono capitalize">
             {themeMode === 'system' ? 'auto' : themeMode}
           </span>
         </button>
@@ -112,3 +89,5 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     </header>
   );
 };
+
+export default TitleBar;

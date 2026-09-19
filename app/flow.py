@@ -317,6 +317,8 @@ class EngagementFlow:
                 self.research_observations = []
                 self.phase = "resumed"
                 self.ui.set_status(session_id=self.session_id)
+                if hasattr(self.ui, "emit"):
+                    self.ui.emit("session_resumed", {"session_id": self.session_id})
                 continue
             except QuitApp:
                 self.ui.write(Text("Goodbye.", style=palette.DIM))
@@ -2273,6 +2275,9 @@ class EngagementFlow:
                     except Exception:
                         pass
         if target is None:
+            if arg and arg.startswith("ses_"):
+                self.ui.write(Text(f"Starting new session {arg}…", style=palette.ACCENT))
+                raise ResumeRequest(arg)
             self.ui.write(Text("No such session. Run /resume to pick one.", style=palette.WARNING))
             return
         if target.engagement_id is None:

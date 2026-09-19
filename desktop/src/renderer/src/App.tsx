@@ -13,6 +13,8 @@ declare global {
     dylen?: {
       sendToEngine: (payload: Record<string, unknown>) => void;
       onEngineEvent: (callback: (event: { event: string; data: Record<string, any> }) => void) => () => void;
+      onMenuAction?: (callback: (action: string) => void) => () => void;
+      setThemeMode?: (isDark: boolean) => void;
     };
   }
 }
@@ -157,6 +159,7 @@ export const App: React.FC = () => {
     } else {
       document.documentElement.classList.remove('dark');
     }
+    window.dylen?.setThemeMode?.(isDark);
   }, [currentThemeId, isDark]);
 
   const thinkingBufferRef = React.useRef('');
@@ -454,11 +457,18 @@ export const App: React.FC = () => {
       }
     });
 
+    const unsubMenu = window.dylen.onMenuAction?.((action) => {
+      if (action === 'new_session') {
+        handleNewSession();
+      }
+    });
+
     window.dylen.sendToEngine({ type: 'ready' });
     window.dylen.sendToEngine({ type: 'get_catalogs' });
 
     return () => {
       unsubscribe();
+      unsubMenu?.();
     };
   }, []);
 
@@ -570,6 +580,8 @@ export const App: React.FC = () => {
   };
 
   const handleNewSession = () => {
+    setActiveTab('chat');
+    setCurrentSessionId('');
     setMessages([]);
     setAgentEvents([]);
     setPendingPrompt(null);
@@ -591,39 +603,34 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div
-      className="flex flex-col h-screen w-screen overflow-hidden font-sans select-none"
-      style={{
-        backgroundColor: 'rgb(var(--bg-primary))',
-        color: 'rgb(var(--text-main))',
-      }}
-    >
-      {/* TitleBar */}
-      <TitleBar
-        currentTheme={currentThemeId}
-        themeMode={themeMode}
-        isDark={isDark}
-        splitMode={splitMode}
-        onSelectTheme={handleSelectTheme}
-        onToggleDark={handleToggleThemeMode}
-        onToggleSplit={() => setSplitMode(!splitMode)}
+    <div className="flex h-screen w-screen overflow-hidden font-sans select-none bg-theme-primary text-theme-main">
+      {/* Sidebar: Spans full height on the left, housing native macOS window controls */}
+      <Sidebar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        status={status}
+        executionState={executionState}
+        sessions={sessions}
+        currentSessionId={currentSessionId}
+        onSelectSession={handleSelectSession}
+        onNewSession={handleNewSession}
+        onRefreshSessions={() => window.dylen?.sendToEngine({ type: 'get_catalogs' })}
+        onPause={handlePause}
+        onStop={handleStop}
+        onResume={handleResume}
       />
 
-      {/* Main Workspace */}
-      <div className="flex-1 flex overflow-hidden">
-        <Sidebar
+      {/* Main Workspace: Top header aligned with sidebar top row */}
+      <div className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
+        <TitleBar
+          currentTheme={currentThemeId}
+          themeMode={themeMode}
+          isDark={isDark}
+          splitMode={splitMode}
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          status={status}
-          executionState={executionState}
-          sessions={sessions}
-          currentSessionId={currentSessionId}
-          onSelectSession={handleSelectSession}
-          onNewSession={handleNewSession}
-          onRefreshSessions={() => window.dylen?.sendToEngine({ type: 'get_catalogs' })}
-          onPause={handlePause}
-          onStop={handleStop}
-          onResume={handleResume}
+          onSelectTheme={handleSelectTheme}
+          onToggleDark={handleToggleThemeMode}
+          onToggleSplit={() => setSplitMode(!splitMode)}
         />
 
         <main className="flex-1 flex overflow-hidden">
