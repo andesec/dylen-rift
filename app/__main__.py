@@ -7,28 +7,44 @@ first; a startup failure prints a clear message and exits non-zero.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import sys
 
 from app.exceptions import ConfigError, DatabaseUnavailableError
 from app.startup import bootstrap
 from app.ui.app import DylenApp
+from app.ui.desktop_bridge import run_desktop_flow
 
 
 async def run() -> int:
-    """Bootstrap the runtime, then run the Textual app."""
+    """Bootstrap the runtime, then run the Textual or Desktop app."""
+    is_desktop = "--desktop" in sys.argv or os.environ.get("DYLEN_DESKTOP") == "1"
     try:
         runtime = await bootstrap()
     except ConfigError as exc:
-        print(str(exc))
+        if is_desktop:
+            sys.stdout.write(json.dumps({"event": "error", "data": {"message": str(exc), "code": "CONFIG_ERROR"}}) + "\n")
+            sys.stdout.flush()
+        else:
+            print(str(exc))
         return 1
     except DatabaseUnavailableError as exc:
-        print(str(exc))
+        if is_desktop:
+            sys.stdout.write(json.dumps({"event": "error", "data": {"message": str(exc), "code": "DB_UNAVAILABLE"}}) + "\n")
+            sys.stdout.flush()
+        else:
+            print(str(exc))
         return 1
-    await DylenApp(runtime).run_async()
+    if is_desktop:
+        await run_desktop_flow(runtime)
+    else:
+        await DylenApp(runtime).run_async()
     return 0
 
 
 def main() -> None:
-    """Run startup + TUI and exit with the return code."""
+    """Run startup + UI and exit with the return code."""
     raise SystemExit(asyncio.run(run()))
 
 

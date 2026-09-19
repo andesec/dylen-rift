@@ -5,21 +5,35 @@ ENTRYPOINT ?= app
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install dev run dev-stop lint format format-check fix typecheck test cl clean \
+.PHONY: help install dev tui cli run dev-stop lint format format-check fix typecheck test cl clean \
         hooks-install up docker-build docker-up docker-run docker-shell security-sca security-sast gp
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-install: ## Sync dependencies (uv sync --all-extras)
+install: ## Sync python and desktop dependencies
 	uv sync --all-extras
+	@if [ ! -d desktop/node_modules ]; then \
+		echo "Installing desktop app dependencies..."; \
+		npm --prefix desktop install; \
+	fi
 
-dev: ## Run the console app locally
+dev: ## Run the desktop app
 	@set -a; [ -f .env ] && . ./.env; set +a; \
-	echo "Starting dylen-pt..."; \
+	if [ ! -d desktop/node_modules ]; then \
+		echo "Installing desktop app dependencies..."; \
+		npm --prefix desktop install; \
+	fi; \
+	echo "Starting dylen-pt desktop app..."; \
+	npm --prefix desktop run dev
+
+tui: cli ## Run the terminal console UI
+cli: ## Run the terminal console UI
+	@set -a; [ -f .env ] && . ./.env; set +a; \
+	echo "Starting dylen-pt terminal TUI..."; \
 	uv run python -m $(ENTRYPOINT)
 
-run: install ## Install dependencies, then run
+run: install ## Install dependencies, then run desktop app
 	@$(MAKE) dev
 
 dev-stop: ## Stop Docker services

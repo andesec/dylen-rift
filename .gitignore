@@ -1,3 +1,10 @@
+# Node / Desktop App
+desktop/node_modules/
+desktop/dist/
+desktop/out/
+desktop/.vite/
+node_modules/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

@@ -99,6 +99,11 @@ def _section(data: dict, name: str) -> dict:
 
 def load_config(path: Path | None = None) -> AppConfig:
     """Load config from TOML with environment overrides applied."""
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+    except Exception:
+        pass
     resolved = path or config_path()
     try:
         data = _read_toml(resolved)

@@ -102,6 +102,7 @@ COMMANDS = (
     "/scope",
     "/permissions",
     "/mode",
+    "/coach",
     "/help",
     "/exit",
 )
@@ -123,6 +124,7 @@ COMMAND_SUMMARY = {
     "/calls": "recent LLM calls from the audit log",
     "/sessions": "list past sessions",
     "/resume": "resume paused tests or switch session",
+    "/coach": "ask mentor for explanation, guidance, or steering",
     "/help": "show this help",
     "/exit": "exit dylen-pt",
 }
@@ -1795,12 +1797,19 @@ class EngagementFlow:
             arg = cleaned.split(None, 1)[1] if " " in cleaned else ""
             await self._handle_resume(arg)
             return
+        if cleaned_lower.startswith("/coach"):
+            cleaned = cleaned[6:].strip() or "Can you explain what we are currently testing and our approach?"
         if self.config.opencode_api_key and self.scope_document is not None:
             try:
                 await self._discuss_turn(cleaned)
             except Exception:
                 logger.exception("Live discuss turn failed")
                 self.ui.write(Text("Discussion assistant encountered an error.", style=palette.ERROR), target="discuss")
+        elif self.scope_document is None:
+            self.ui.write(
+                Text("Target is not set up yet. Enter a target URL, IP, or host (e.g. http://localhost:3000) to begin.", style=palette.WARNING),
+                target="discuss",
+            )
         else:
             self.ui.write(Text(f"Received: {cleaned}", style=palette.DIM), target="discuss")
 
@@ -1812,6 +1821,10 @@ class EngagementFlow:
 
         if command == "/exit":
             return False
+        if command == "/coach":
+            query = arg or "Can you explain what we are currently testing and our approach?"
+            await self.handle_live_message(query)
+            return True
         if command in ("/stop", "stop"):
             self.ui.request_stop()
             self._paused_test_queue = None
@@ -2244,12 +2257,28 @@ class EngagementFlow:
             selected = await self.ui.select_list("Resume a session", options)
             if selected:
                 target = await self.repositories.sessions.get(selected)
+        if target is None and arg:
+            from app.config import dylen_home
+            for base_dir in [dylen_home() / "sessions", Path.home() / ".dylen" / "sessions"]:
+                candidate = base_dir / arg
+                if candidate.exists() and candidate.is_dir():
+                    try:
+                        await self.repositories.sessions.create(
+                            session_id=arg,
+                            model=self.config.default_model,
+                            thinking_level=self.config.thinking_level,
+                        )
+                        target = await self.repositories.sessions.get(arg)
+                        break
+                    except Exception:
+                        pass
         if target is None:
             self.ui.write(Text("No such session. Run /resume to pick one.", style=palette.WARNING))
             return
         if target.engagement_id is None:
-            self.ui.write(Text("That session never completed onboarding, so there is nothing to resume.", style=palette.WARNING))
-            return
+            # If engagement_id is None but it's a disk session with files, we can still switch to it
+            self.ui.write(Text(f"Resuming session {target.id}…", style=palette.ACCENT))
+            raise ResumeRequest(target.id)
         self.ui.write(Text(f"Resuming session {target.id}…", style=palette.ACCENT))
         raise ResumeRequest(target.id)
 

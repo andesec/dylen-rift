@@ -22,6 +22,9 @@ MAX_OUTPUT_TOKENS = 25_000
 
 DEEPSEEK_EFFORT = {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max"}
 MUSE_SPARK_EFFORT = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high"}
+MIMO_EFFORT = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high"}
+MIMO_BUDGET = {"minimal": 8192, "low": 8192, "medium": 16384, "high": 32768, "xhigh": 32768}
+QWEN_BUDGET = {"minimal": 1024, "low": 1024, "medium": 4096, "high": 8192, "xhigh": 8192}
 
 
 def _deepseek_settings(level: str, *, thinking: bool) -> ModelSettings:
@@ -30,7 +33,7 @@ def _deepseek_settings(level: str, *, thinking: bool) -> ModelSettings:
     state = "enabled" if thinking else "disabled"
     settings: ModelSettings = {
         "max_tokens": MAX_OUTPUT_TOKENS,
-        "extra_body": {"thinking": {"type": state}, "reasoning_effort": DEEPSEEK_EFFORT[level]},
+        "extra_body": {"thinking": {"type": state}, "reasoning_effort": DEEPSEEK_EFFORT.get(level, "high")},
     }
     return settings
 
@@ -42,7 +45,54 @@ def _muse_spark_settings(level: str, *, thinking: bool) -> ModelSettings:
     del thinking  # effort floor applies whether thinking is on or off
     settings: ModelSettings = {
         "max_tokens": MAX_OUTPUT_TOKENS,
-        "extra_body": {"reasoning": {"effort": MUSE_SPARK_EFFORT[level], "summary": "auto"}},
+        "extra_body": {"reasoning": {"effort": MUSE_SPARK_EFFORT.get(level, "medium"), "summary": "auto"}},
+    }
+    return settings
+
+
+def _glm_settings(level: str, *, thinking: bool) -> ModelSettings:
+    """Build GLM params: binary thinking toggle."""
+    is_on = thinking and level not in ("off", "disabled", "none")
+    state = "enabled" if is_on else "disabled"
+    settings: ModelSettings = {
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "extra_body": {"thinking": {"type": state}},
+    }
+    return settings
+
+
+def _kimi_settings(level: str, *, thinking: bool) -> ModelSettings:
+    """Build Kimi params: binary thinking toggle (no temperature)."""
+    is_on = thinking and level not in ("off", "disabled", "none")
+    state = "enabled" if is_on else "disabled"
+    settings: ModelSettings = {
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "extra_body": {"thinking": {"type": state}},
+    }
+    return settings
+
+
+def _mimo_settings(level: str, *, thinking: bool) -> ModelSettings:
+    """Build MiMo V2.5 Pro params: reasoning effort + token budget."""
+    settings: ModelSettings = {
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "extra_body": {
+            "reasoning_effort": MIMO_EFFORT.get(level, "medium"),
+            "budget_tokens": MIMO_BUDGET.get(level, 16384),
+        },
+    }
+    return settings
+
+
+def _qwen_settings(level: str, *, thinking: bool) -> ModelSettings:
+    """Build Qwen Anthropic-wire params: enable toggle + token budget."""
+    is_on = thinking and level not in ("off", "disabled", "none")
+    settings: ModelSettings = {
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "extra_body": {
+            "enable_thinking": is_on,
+            "thinking_budget": QWEN_BUDGET.get(level, 4096),
+        },
     }
     return settings
 
@@ -50,7 +100,7 @@ def _muse_spark_settings(level: str, *, thinking: bool) -> ModelSettings:
 def opencode_request_settings(model_id: str, level: str, *, thinking: bool = True) -> ModelSettings:
     """Return the thinking-params slice for a model at a unified level.
 
-    Levels are ``minimal|low|medium|high|xhigh``.
+    Levels are ``minimal|low|medium|high|xhigh`` or model-native.
     """
     canonical = resolve_model_id(model_id)
     family = MODEL_CATALOG[canonical].family
@@ -58,4 +108,12 @@ def opencode_request_settings(model_id: str, level: str, *, thinking: bool = Tru
         return _deepseek_settings(level, thinking=thinking)
     if family == "muse-spark":
         return _muse_spark_settings(level, thinking=thinking)
+    if family == "glm":
+        return _glm_settings(level, thinking=thinking)
+    if family == "kimi":
+        return _kimi_settings(level, thinking=thinking)
+    if family == "mimo":
+        return _mimo_settings(level, thinking=thinking)
+    if family == "qwen":
+        return _qwen_settings(level, thinking=thinking)
     raise UnsupportedFamilyError(f"Thinking params for family '{family}' are not mapped yet.")
