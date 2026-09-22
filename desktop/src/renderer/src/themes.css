@@ -226,11 +226,11 @@
 :root[data-theme="focus"][data-mode="dark"],
 :root[data-color-theme="focus"][data-theme="dark"] {
 	--bg-primary: 16, 17, 20;
-	--bg-secondary: 20, 21, 26;
-	--bg-tertiary: 28, 30, 36;
-	--input-disabled-bg: 20, 21, 26;
+	--bg-secondary: 22, 22, 26;
+	--bg-tertiary: 30, 30, 36;
+	--input-disabled-bg: 22, 22, 26;
 	--input-disabled-text: 90, 90, 90;
-	--bg-surface-elevated: 23, 25, 30;
+	--bg-surface-elevated: 26, 26, 30;
 	--glass-bg: 16, 17, 20;
 	--glass-bg-surface: 16, 17, 20;
 	--modal-backdrop: 0, 0, 0;
@@ -243,75 +243,75 @@
 	--tier-pro-box-shadow: 0 1px 3px rgba(218, 165, 32, 0.2);
 
 	/* Progress Bar */
-	--bg-progress-track: 29, 31, 38;
-	--bg-progress-fill: 116, 172, 242;
+	--bg-progress-track: 30, 30, 36;
+	--bg-progress-fill: 59, 130, 246;
 
 	/* L-Frame Dark Header Anchor */
 	--bg-header-contrast: 10, 10, 12;
 
 	--text-main: 242, 242, 242;
 	--text-muted: 148, 150, 155;
-	--text-contrast: 16, 17, 20;
-	--text-accent: 131, 185, 255;
+	--text-contrast: 255, 255, 255;
+	--text-accent: 96, 165, 250;
 
-	--border-default: 34, 36, 44;
-	--border-focus: 116, 172, 242;
-	--border-glass: 34, 36, 44;
+	--border-default: 38, 40, 46;
+	--border-focus: 59, 130, 246;
+	--border-glass: 38, 40, 46;
 
-	--hover-overlay: 20, 21, 26;
-	--active-overlay: 28, 30, 36;
+	--hover-overlay: 22, 22, 26;
+	--active-overlay: 30, 30, 36;
 
-	--menu-item-bg: 20, 21, 26;
+	--menu-item-bg: 22, 22, 26;
 	--menu-item-text: 242, 242, 242;
-	--menu-item-hover-bg: 23, 25, 30;
-	--menu-item-active-bg: 28, 30, 36;
-	--menu-item-active-border: 116, 172, 242;
+	--menu-item-hover-bg: 26, 26, 30;
+	--menu-item-active-bg: 30, 30, 36;
+	--menu-item-active-border: 59, 130, 246;
 
-	--btn-primary-bg: 26, 103, 224;
+	--btn-primary-bg: 37, 99, 235;
 	--btn-primary-text: 255, 255, 255;
-	--btn-primary-hover-bg: 44, 120, 236;
+	--btn-primary-hover-bg: 59, 130, 246;
 	--btn-primary-hover-text: 255, 255, 255;
-	--btn-primary-active-bg: 18, 85, 194;
+	--btn-primary-active-bg: 29, 78, 216;
 	--btn-primary-active-text: 255, 255, 255;
 	--btn-primary-border: var(--btn-primary-bg);
 
-	--btn-secondary-bg: 44, 44, 44;
-	--btn-secondary-border: 60, 60, 60;
+	--btn-secondary-bg: 38, 38, 42;
+	--btn-secondary-border: 54, 54, 60;
 	--btn-secondary-text: 242, 242, 242;
-	--btn-secondary-hover-bg: 54, 54, 54;
-	--btn-secondary-hover-border: 72, 72, 72;
+	--btn-secondary-hover-bg: 48, 48, 54;
+	--btn-secondary-hover-border: 68, 68, 76;
 
-	--btn-tertiary-bg: 30, 30, 30;
-	--btn-tertiary-border: 48, 48, 48;
+	--btn-tertiary-bg: 28, 28, 32;
+	--btn-tertiary-border: 44, 44, 50;
 	--btn-tertiary-text: 242, 242, 242;
-	--btn-tertiary-hover-bg: 38, 38, 38;
-	--btn-tertiary-hover-border: 60, 60, 60;
+	--btn-tertiary-hover-bg: 36, 36, 42;
+	--btn-tertiary-hover-border: 54, 54, 60;
 
-	--btn-ghost-bg: 24, 24, 24;
-	--btn-ghost-border: 48, 48, 48;
+	--btn-ghost-bg: 16, 17, 20;
+	--btn-ghost-border: 38, 40, 46;
 	--btn-ghost-text: 148, 150, 155;
-	--btn-ghost-hover-bg: 30, 30, 30;
-	--btn-ghost-hover-border: 60, 60, 60;
+	--btn-ghost-hover-bg: 24, 24, 28;
+	--btn-ghost-hover-border: 54, 54, 60;
 
 	--btn-danger-bg: 60, 24, 24;
 	--btn-danger-border: 127, 29, 29;
 	--btn-danger-text: 252, 165, 165;
 	--btn-danger-hover-bg: 239, 68, 68;
 
-	--btn-disabled-bg: 34, 34, 34;
+	--btn-disabled-bg: 28, 28, 32;
 	--btn-disabled-text: 88, 88, 88;
-	--btn-disabled-border: 46, 46, 46;
+	--btn-disabled-border: 38, 40, 46;
 
 	/* Terminal (Dark) */
-	--terminal-bg: 10, 10, 10;
-	--terminal-border: 48, 48, 48;
+	--terminal-bg: 10, 10, 12;
+	--terminal-border: 38, 40, 46;
 	--terminal-text: 230, 230, 230;
 	--terminal-command: 242, 242, 242;
 	--terminal-muted: 148, 150, 155;
 
 	/* Dialogue bubble colors (focus dark) */
 	--dialogue-bubble-a: 185, 185, 185;
-	--dialogue-bubble-b: 44, 44, 44;
+	--dialogue-bubble-b: 38, 38, 42;
 	--dialogue-bubble-a-text: 18, 18, 18;
 	--dialogue-bubble-b-text: 242, 242, 242;
 }
@@ -346,10 +346,10 @@
 	--text-main: 35, 60, 40;
 	--text-muted: 55, 80, 55;
 	--text-contrast: 255, 255, 255;
-	--text-accent: 148, 88, 45;
+	--text-accent: 124, 88, 52;
 
 	--border-default: 202, 220, 202;
-	--border-focus: 148, 88, 45;
+	--border-focus: 124, 88, 52;
 	--border-glass: 220, 235, 220;
 
 	--hover-overlay: 240, 248, 240;
@@ -359,13 +359,13 @@
 	--menu-item-text: 20, 50, 30;
 	--menu-item-hover-bg: 240, 248, 240;
 	--menu-item-active-bg: 228, 241, 228;
-	--menu-item-active-border: 148, 88, 45;
+	--menu-item-active-border: 124, 88, 52;
 
-	--btn-primary-bg: 148, 88, 45;
+	--btn-primary-bg: 124, 88, 52;
 	--btn-primary-text: 255, 255, 255;
-	--btn-primary-hover-bg: 165, 100, 55;
+	--btn-primary-hover-bg: 138, 100, 62;
 	--btn-primary-hover-text: 255, 255, 255;
-	--btn-primary-active-bg: 132, 76, 35;
+	--btn-primary-active-bg: 108, 76, 44;
 	--btn-primary-active-text: 255, 255, 255;
 	--btn-primary-border: var(--btn-primary-bg);
 
@@ -404,7 +404,7 @@
 	--terminal-muted: 107, 142, 107;
 
 	/* Dialogue bubble colors (forest light) */
-	--dialogue-bubble-a: 148, 88, 45;
+	--dialogue-bubble-a: 124, 88, 52;
 	--dialogue-bubble-b: 232, 242, 232;
 	--dialogue-bubble-a-text: 255, 255, 255;
 	--dialogue-bubble-b-text: 20, 50, 30;
@@ -439,10 +439,10 @@
 	--text-main: 240, 250, 240;
 	--text-muted: 134, 168, 142;
 	--text-contrast: 255, 255, 255;
-	--text-accent: 185, 115, 65;
+	--text-accent: 165, 128, 88;
 
 	--border-default: 45, 65, 52;
-	--border-focus: 185, 115, 65;
+	--border-focus: 165, 128, 88;
 	--border-glass: 45, 65, 52;
 
 	--hover-overlay: 30, 45, 35;
@@ -452,13 +452,13 @@
 	--menu-item-text: 240, 250, 240;
 	--menu-item-hover-bg: 36, 52, 41;
 	--menu-item-active-bg: 45, 65, 52;
-	--menu-item-active-border: 185, 115, 65;
+	--menu-item-active-border: 165, 128, 88;
 
-	--btn-primary-bg: 180, 108, 58;
+	--btn-primary-bg: 152, 112, 75;
 	--btn-primary-text: 255, 255, 255;
-	--btn-primary-hover-bg: 196, 122, 72;
+	--btn-primary-hover-bg: 166, 124, 86;
 	--btn-primary-hover-text: 255, 255, 255;
-	--btn-primary-active-bg: 162, 94, 45;
+	--btn-primary-active-bg: 136, 98, 62;
 	--btn-primary-active-text: 255, 255, 255;
 	--btn-primary-border: var(--btn-primary-bg);
 
@@ -497,9 +497,9 @@
 	--terminal-muted: 134, 168, 142;
 
 	/* Dialogue bubble colors (forest dark) */
-	--dialogue-bubble-a: 180, 108, 58;
+	--dialogue-bubble-a: 152, 112, 75;
 	--dialogue-bubble-b: 30, 80, 50;
-	--dialogue-bubble-a-text: 18, 28, 20;
+	--dialogue-bubble-a-text: 255, 255, 255;
 	--dialogue-bubble-b-text: 240, 250, 240;
 }
 
@@ -533,10 +533,10 @@
 	--text-main: 25, 55, 82;
 	--text-muted: 50, 75, 95;
 	--text-contrast: 255, 255, 255;
-	--text-accent: 14, 116, 144;
+	--text-accent: 195, 140, 20;
 
 	--border-default: 198, 225, 240;
-	--border-focus: 14, 116, 144;
+	--border-focus: 210, 170, 55;
 	--border-glass: 220, 238, 248;
 
 	--hover-overlay: 240, 248, 252;
@@ -546,7 +546,7 @@
 	--menu-item-text: 12, 45, 75;
 	--menu-item-hover-bg: 240, 248, 252;
 	--menu-item-active-bg: 228, 241, 248;
-	--menu-item-active-border: 14, 116, 144;
+	--menu-item-active-border: 210, 170, 55;
 
 	--btn-primary-bg: 210, 170, 55;
 	--btn-primary-text: 255, 255, 255;
@@ -587,11 +587,11 @@
 	--terminal-bg: 246, 251, 255;
 	--terminal-border: 186, 218, 235;
 	--terminal-text: 12, 45, 75;
-	--terminal-command: 14, 116, 144;
+	--terminal-command: 195, 140, 20;
 	--terminal-muted: 100, 135, 165;
 
 	/* Dialogue bubble colors (ocean light) */
-	--dialogue-bubble-a: 14, 116, 144;
+	--dialogue-bubble-a: 210, 170, 55;
 	--dialogue-bubble-b: 228, 240, 248;
 	--dialogue-bubble-a-text: 255, 255, 255;
 	--dialogue-bubble-b-text: 12, 45, 75;
@@ -626,10 +626,10 @@
 	--text-main: 240, 248, 255;
 	--text-muted: 125, 160, 190;
 	--text-contrast: 255, 255, 255;
-	--text-accent: 56, 168, 220;
+	--text-accent: 235, 185, 60;
 
 	--border-default: 35, 60, 85;
-	--border-focus: 56, 168, 220;
+	--border-focus: 210, 165, 45;
 	--border-glass: 35, 60, 85;
 
 	--hover-overlay: 20, 40, 60;
@@ -639,7 +639,7 @@
 	--menu-item-text: 240, 248, 255;
 	--menu-item-hover-bg: 26, 48, 70;
 	--menu-item-active-bg: 35, 60, 85;
-	--menu-item-active-border: 56, 168, 220;
+	--menu-item-active-border: 210, 165, 45;
 
 	--btn-primary-bg: 190, 148, 28;
 	--btn-primary-text: 255, 255, 255;
@@ -680,11 +680,11 @@
 	--terminal-bg: 10, 25, 40;
 	--terminal-border: 35, 60, 85;
 	--terminal-text: 240, 248, 255;
-	--terminal-command: 56, 168, 220;
+	--terminal-command: 235, 185, 60;
 	--terminal-muted: 125, 160, 190;
 
 	/* Dialogue bubble colors (ocean dark) */
-	--dialogue-bubble-a: 48, 165, 215;
+	--dialogue-bubble-a: 210, 165, 45;
 	--dialogue-bubble-b: 25, 65, 120;
 	--dialogue-bubble-a-text: 10, 25, 40;
 	--dialogue-bubble-b-text: 240, 248, 255;
@@ -714,11 +714,11 @@
 	--bg-progress-track: 200, 185, 165;
 	--bg-progress-fill: 22, 118, 122;
 
-	--bg-header-contrast: 60, 40, 25;
-	/* Deep Earth Brown */
+	--bg-header-contrast: 62, 36, 30;
+	/* Deep Canyon Earth */
 
-	--text-main: 72, 52, 35;
-	--text-muted: 105, 88, 72;
+	--text-main: 74, 48, 42;
+	--text-muted: 106, 82, 78;
 	--text-contrast: 255, 255, 255;
 	--text-accent: 22, 118, 122;
 
@@ -730,28 +730,28 @@
 	--active-overlay: 237, 230, 218;
 
 	--menu-item-bg: 252, 248, 242;
-	--menu-item-text: 60, 40, 25;
+	--menu-item-text: 62, 36, 30;
 	--menu-item-hover-bg: 247, 242, 234;
 	--menu-item-active-bg: 237, 230, 218;
 	--menu-item-active-border: 22, 118, 122;
 
-	--btn-primary-bg: 154, 82, 32;
+	--btn-primary-bg: 196, 62, 40;
 	--btn-primary-text: 255, 255, 255;
-	--btn-primary-hover-bg: 168, 96, 46;
+	--btn-primary-hover-bg: 210, 76, 54;
 	--btn-primary-hover-text: 255, 255, 255;
-	--btn-primary-active-bg: 138, 70, 24;
+	--btn-primary-active-bg: 174, 52, 32;
 	--btn-primary-active-text: 255, 255, 255;
 	--btn-primary-border: var(--btn-primary-bg);
 
 	--btn-secondary-bg: 230, 215, 195;
 	--btn-secondary-border: 203, 188, 168;
-	--btn-secondary-text: 60, 40, 25;
+	--btn-secondary-text: 62, 36, 30;
 	--btn-secondary-hover-bg: 220, 205, 185;
 	--btn-secondary-hover-border: 188, 172, 150;
 
 	--btn-tertiary-bg: 240, 233, 220;
 	--btn-tertiary-border: 220, 210, 195;
-	--btn-tertiary-text: 60, 40, 25;
+	--btn-tertiary-text: 62, 36, 30;
 	--btn-tertiary-hover-bg: 232, 225, 210;
 	--btn-tertiary-hover-border: 205, 195, 178;
 
@@ -773,27 +773,27 @@
 	/* Terminal (Cliff Light) */
 	--terminal-bg: 252, 248, 242;
 	--terminal-border: 203, 188, 168;
-	--terminal-text: 60, 40, 25;
-	--terminal-command: 154, 82, 32;
+	--terminal-text: 62, 36, 30;
+	--terminal-command: 196, 62, 40;
 	--terminal-muted: 120, 100, 85;
 
 	/* Dialogue bubble colors (cliff light) */
-	--dialogue-bubble-a: 154, 82, 32;
+	--dialogue-bubble-a: 196, 62, 40;
 	--dialogue-bubble-b: 238, 228, 215;
 	--dialogue-bubble-a-text: 255, 255, 255;
-	--dialogue-bubble-b-text: 60, 40, 25;
+	--dialogue-bubble-b-text: 62, 36, 30;
 }
 
 :root[data-theme="cliff"][data-mode="dark"],
 :root[data-color-theme="cliff"][data-theme="dark"] {
-	--bg-primary: 32, 26, 22;
-	--bg-secondary: 46, 38, 30;
-	--bg-tertiary: 62, 52, 44;
-	--input-disabled-bg: 28, 22, 18;
-	--input-disabled-text: 110, 98, 88;
-	--bg-surface-elevated: 58, 48, 38;
-	--glass-bg: 40, 32, 26;
-	--glass-bg-surface: 40, 32, 26;
+	--bg-primary: 32, 24, 24;
+	--bg-secondary: 46, 36, 34;
+	--bg-tertiary: 62, 48, 46;
+	--input-disabled-bg: 28, 20, 20;
+	--input-disabled-text: 110, 94, 90;
+	--bg-surface-elevated: 58, 44, 42;
+	--glass-bg: 40, 30, 28;
+	--glass-bg-surface: 40, 30, 28;
 	--modal-backdrop: 0, 0, 0;
 	--overlay-dim: rgba(0, 0, 0, 0.6);
 	--overlay-subtle: rgba(0, 0, 0, 0.2);
@@ -804,76 +804,76 @@
 	--tier-pro-box-shadow: 0 1px 3px rgba(218, 165, 32, 0.2);
 
 	/* Progress Bar */
-	--bg-progress-track: 68, 58, 50;
+	--bg-progress-track: 68, 54, 52;
 	--bg-progress-fill: 42, 175, 182;
 
-	--bg-header-contrast: 62, 52, 44;
-	/* Medium Earth Brown */
+	--bg-header-contrast: 64, 46, 46;
+	/* Medium Canyon Dusk */
 
 	--text-main: 250, 242, 230;
-	--text-muted: 160, 145, 130;
+	--text-muted: 160, 140, 134;
 	--text-contrast: 255, 255, 255;
 	--text-accent: 42, 175, 182;
 
-	--border-default: 62, 52, 44;
+	--border-default: 62, 48, 46;
 	--border-focus: 42, 175, 182;
-	--border-glass: 62, 52, 44;
+	--border-glass: 62, 48, 46;
 
-	--hover-overlay: 46, 38, 30;
-	--active-overlay: 62, 52, 44;
+	--hover-overlay: 46, 36, 34;
+	--active-overlay: 62, 48, 46;
 
-	--menu-item-bg: 46, 38, 30;
+	--menu-item-bg: 46, 36, 34;
 	--menu-item-text: 250, 242, 230;
-	--menu-item-hover-bg: 54, 44, 36;
-	--menu-item-active-bg: 62, 52, 44;
+	--menu-item-hover-bg: 54, 42, 40;
+	--menu-item-active-bg: 62, 48, 46;
 	--menu-item-active-border: 42, 175, 182;
 
-	--btn-primary-bg: 251, 146, 60;
+	--btn-primary-bg: 246, 90, 68;
 	--btn-primary-text: 255, 255, 255;
-	--btn-primary-hover-bg: 253, 164, 88;
+	--btn-primary-hover-bg: 252, 108, 86;
 	--btn-primary-hover-text: 255, 255, 255;
-	--btn-primary-active-bg: 235, 128, 42;
+	--btn-primary-active-bg: 224, 76, 54;
 	--btn-primary-active-text: 255, 255, 255;
 	--btn-primary-border: var(--btn-primary-bg);
 
-	--btn-secondary-bg: 62, 52, 44;
-	--btn-secondary-border: 80, 68, 56;
+	--btn-secondary-bg: 62, 48, 46;
+	--btn-secondary-border: 80, 64, 60;
 	--btn-secondary-text: 250, 242, 230;
-	--btn-secondary-hover-bg: 74, 62, 52;
-	--btn-secondary-hover-border: 92, 78, 66;
+	--btn-secondary-hover-bg: 74, 58, 56;
+	--btn-secondary-hover-border: 92, 74, 70;
 
-	--btn-tertiary-bg: 46, 38, 30;
-	--btn-tertiary-border: 62, 52, 44;
+	--btn-tertiary-bg: 46, 36, 34;
+	--btn-tertiary-border: 62, 48, 46;
 	--btn-tertiary-text: 250, 242, 230;
-	--btn-tertiary-hover-bg: 56, 46, 38;
-	--btn-tertiary-hover-border: 74, 62, 52;
+	--btn-tertiary-hover-bg: 56, 44, 42;
+	--btn-tertiary-hover-border: 74, 58, 56;
 
-	--btn-ghost-bg: 40, 32, 26;
-	--btn-ghost-border: 62, 52, 44;
-	--btn-ghost-text: 160, 145, 130;
-	--btn-ghost-hover-bg: 46, 38, 30;
-	--btn-ghost-hover-border: 74, 62, 52;
+	--btn-ghost-bg: 40, 30, 28;
+	--btn-ghost-border: 62, 48, 46;
+	--btn-ghost-text: 160, 140, 134;
+	--btn-ghost-hover-bg: 46, 36, 34;
+	--btn-ghost-hover-border: 74, 58, 56;
 
 	--btn-danger-bg: 60, 24, 24;
 	--btn-danger-border: 127, 29, 29;
 	--btn-danger-text: 252, 165, 165;
 	--btn-danger-hover-bg: 239, 68, 68;
 
-	--btn-disabled-bg: 45, 36, 30;
-	--btn-disabled-text: 105, 90, 75;
-	--btn-disabled-border: 56, 46, 38;
+	--btn-disabled-bg: 45, 34, 32;
+	--btn-disabled-text: 105, 86, 80;
+	--btn-disabled-border: 56, 44, 40;
 
 	/* Terminal (Cliff Dark) */
-	--terminal-bg: 32, 26, 22;
-	--terminal-border: 62, 52, 44;
+	--terminal-bg: 32, 24, 24;
+	--terminal-border: 62, 48, 46;
 	--terminal-text: 250, 242, 230;
-	--terminal-command: 251, 146, 60;
-	--terminal-muted: 160, 145, 130;
+	--terminal-command: 246, 90, 68;
+	--terminal-muted: 160, 140, 134;
 
 	/* Dialogue bubble colors (cliff dark) */
-	--dialogue-bubble-a: 235, 130, 50;
-	--dialogue-bubble-b: 85, 62, 42;
-	--dialogue-bubble-a-text: 32, 26, 22;
+	--dialogue-bubble-a: 242, 88, 64;
+	--dialogue-bubble-b: 86, 56, 52;
+	--dialogue-bubble-a-text: 32, 24, 24;
 	--dialogue-bubble-b-text: 250, 242, 230;
 }
 
@@ -1062,6 +1062,193 @@
 	--dialogue-bubble-b: 72, 54, 36;
 	--dialogue-bubble-a-text: 30, 27, 22;
 	--dialogue-bubble-b-text: 245, 238, 225;
+}
+
+/* ---------- THEME: aurora ---------- */
+:root[data-theme="aurora"][data-mode="light"],
+:root[data-color-theme="aurora"][data-theme="light"] {
+	--bg-primary: 250, 250, 254;
+	--bg-secondary: 243, 244, 252;
+	--bg-tertiary: 235, 237, 248;
+	--input-disabled-bg: 228, 232, 244;
+	--input-disabled-text: 148, 154, 178;
+	--bg-surface-elevated: 255, 255, 255;
+	--glass-bg: 255, 255, 255;
+	--glass-bg-surface: 255, 255, 255;
+	--modal-backdrop: 18, 14, 28;
+	--overlay-dim: rgba(18, 14, 28, 0.5);
+	--overlay-subtle: rgba(18, 14, 28, 0.1);
+
+	/* Tier Shadows */
+	--tier-shadow-default: 0 1px 1px rgba(0, 0, 0, 0.25);
+	--tier-pro-text-shadow: 0 1px 0 rgba(255, 255, 255, 0.4);
+	--tier-pro-box-shadow: 0 1px 3px rgba(217, 119, 6, 0.4);
+
+	/* Progress Bar */
+	--bg-progress-track: 218, 224, 236;
+	--bg-progress-fill: 16, 185, 129;
+
+	/* L-Frame Dark Header Anchor */
+	--bg-header-contrast: 18, 14, 28;
+
+	--text-main: 18, 14, 28;
+	--text-muted: 104, 100, 132;
+	--text-contrast: 255, 255, 255;
+	--text-accent: 37, 99, 235;
+
+	--border-default: 216, 220, 238;
+	--border-focus: 14, 165, 233;
+	--border-glass: 220, 225, 242;
+
+	--hover-overlay: 240, 242, 252;
+	--active-overlay: 232, 235, 248;
+
+	--menu-item-bg: 250, 250, 254;
+	--menu-item-text: 18, 14, 28;
+	--menu-item-hover-bg: 238, 240, 254;
+	--menu-item-active-bg: 240, 249, 255;
+	--menu-item-active-border: 14, 165, 233;
+
+	--btn-primary-bg: 124, 58, 237;
+	--btn-primary-text: 255, 255, 255;
+	--btn-primary-hover-bg: 109, 40, 217;
+	--btn-primary-hover-text: 255, 255, 255;
+	--btn-primary-active-bg: 91, 33, 182;
+	--btn-primary-active-text: 255, 255, 255;
+	--btn-primary-border: var(--btn-primary-bg);
+
+	--btn-secondary-bg: 236, 253, 245;
+	--btn-secondary-border: 167, 243, 208;
+	--btn-secondary-text: 5, 150, 105;
+	--btn-secondary-hover-bg: 209, 250, 229;
+	--btn-secondary-hover-border: 110, 231, 183;
+
+	--btn-tertiary-bg: 254, 243, 199;
+	--btn-tertiary-border: 253, 230, 138;
+	--btn-tertiary-text: 180, 83, 9;
+	--btn-tertiary-hover-bg: 253, 230, 138;
+	--btn-tertiary-hover-border: 252, 211, 77;
+
+	--btn-ghost-bg: 239, 246, 255;
+	--btn-ghost-border: 191, 219, 254;
+	--btn-ghost-text: 37, 99, 235;
+	--btn-ghost-hover-bg: 219, 234, 254;
+	--btn-ghost-hover-border: 147, 197, 253;
+
+	--btn-danger-bg: 255, 228, 230;
+	--btn-danger-border: 254, 205, 211;
+	--btn-danger-text: 225, 29, 72;
+	--btn-danger-hover-bg: 225, 29, 72;
+
+	--btn-disabled-bg: 228, 232, 244;
+	--btn-disabled-text: 148, 154, 178;
+	--btn-disabled-border: 216, 220, 238;
+
+	/* Terminal (Aurora Light) */
+	--terminal-bg: 18, 14, 28;
+	--terminal-border: 52, 42, 78;
+	--terminal-text: 245, 243, 255;
+	--terminal-command: 245, 158, 11;
+	--terminal-muted: 140, 130, 170;
+
+	/* Dialogue bubble colors (aurora light) */
+	--dialogue-bubble-a: 37, 99, 235;
+	--dialogue-bubble-b: 243, 232, 255;
+	--dialogue-bubble-a-text: 255, 255, 255;
+	--dialogue-bubble-b-text: 109, 40, 217;
+}
+
+:root[data-theme="aurora"][data-mode="dark"],
+:root[data-color-theme="aurora"][data-theme="dark"] {
+	--bg-primary: 18, 14, 28;
+	--bg-secondary: 26, 20, 42;
+	--bg-tertiary: 36, 28, 58;
+	--input-disabled-bg: 24, 18, 38;
+	--input-disabled-text: 110, 100, 135;
+	--bg-surface-elevated: 32, 25, 52;
+	--glass-bg: 22, 17, 36;
+	--glass-bg-surface: 22, 17, 36;
+	--modal-backdrop: 0, 0, 0;
+	--overlay-dim: rgba(0, 0, 0, 0.65);
+	--overlay-subtle: rgba(0, 0, 0, 0.25);
+
+	/* Tier Shadows */
+	--tier-shadow-default: 0 1px 1px rgba(0, 0, 0, 0.5);
+	--tier-pro-text-shadow: 0 1px 0 rgba(0, 0, 0, 0.4);
+	--tier-pro-box-shadow: 0 1px 3px rgba(245, 158, 11, 0.3);
+
+	/* Progress Bar */
+	--bg-progress-track: 48, 38, 70;
+	--bg-progress-fill: 52, 211, 153;
+
+	/* L-Frame Dark Header Anchor */
+	--bg-header-contrast: 12, 9, 20;
+
+	--text-main: 245, 243, 255;
+	--text-muted: 167, 158, 196;
+	--text-contrast: 255, 255, 255;
+	--text-accent: 96, 165, 250;
+
+	--border-default: 58, 46, 84;
+	--border-focus: 56, 189, 248;
+	--border-glass: 58, 46, 84;
+
+	--hover-overlay: 36, 28, 58;
+	--active-overlay: 46, 36, 72;
+
+	--menu-item-bg: 26, 20, 42;
+	--menu-item-text: 245, 243, 255;
+	--menu-item-hover-bg: 36, 28, 58;
+	--menu-item-active-bg: 30, 35, 66;
+	--menu-item-active-border: 56, 189, 248;
+
+	--btn-primary-bg: 139, 92, 246;
+	--btn-primary-text: 255, 255, 255;
+	--btn-primary-hover-bg: 167, 139, 250;
+	--btn-primary-hover-text: 255, 255, 255;
+	--btn-primary-active-bg: 124, 58, 237;
+	--btn-primary-active-text: 255, 255, 255;
+	--btn-primary-border: var(--btn-primary-bg);
+
+	--btn-secondary-bg: 16, 46, 36;
+	--btn-secondary-border: 34, 110, 84;
+	--btn-secondary-text: 110, 231, 183;
+	--btn-secondary-hover-bg: 24, 64, 50;
+	--btn-secondary-hover-border: 52, 211, 153;
+
+	--btn-tertiary-bg: 54, 38, 16;
+	--btn-tertiary-border: 120, 84, 26;
+	--btn-tertiary-text: 251, 191, 36;
+	--btn-tertiary-hover-bg: 70, 48, 20;
+	--btn-tertiary-hover-border: 245, 158, 11;
+
+	--btn-ghost-bg: 22, 34, 58;
+	--btn-ghost-border: 45, 75, 125;
+	--btn-ghost-text: 147, 197, 253;
+	--btn-ghost-hover-bg: 30, 48, 82;
+	--btn-ghost-hover-border: 96, 165, 250;
+
+	--btn-danger-bg: 58, 20, 32;
+	--btn-danger-border: 130, 35, 60;
+	--btn-danger-text: 251, 113, 133;
+	--btn-danger-hover-bg: 225, 29, 72;
+
+	--btn-disabled-bg: 30, 26, 44;
+	--btn-disabled-text: 98, 90, 125;
+	--btn-disabled-border: 48, 40, 68;
+
+	/* Terminal (Aurora Dark) */
+	--terminal-bg: 12, 9, 20;
+	--terminal-border: 52, 42, 78;
+	--terminal-text: 245, 243, 255;
+	--terminal-command: 245, 158, 11;
+	--terminal-muted: 140, 130, 170;
+
+	/* Dialogue bubble colors (aurora dark) */
+	--dialogue-bubble-a: 37, 99, 235;
+	--dialogue-bubble-b: 76, 40, 126;
+	--dialogue-bubble-a-text: 255, 255, 255;
+	--dialogue-bubble-b-text: 243, 232, 255;
 }
 
 /* ---------- TUTOR MODE STYLES ---------- */

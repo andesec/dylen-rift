@@ -43,6 +43,9 @@ class UI(Protocol):
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:
         """Append assistant text rendered as Markdown to a panel (default: discuss)."""
 
+    def write_user_message(self, text: str) -> None:
+        """Append an operator message with user directionality."""
+
     def write_agent(self, content: Any) -> None:
         """Append a Rich renderable or plain text directly to the agent panel."""
 
@@ -85,6 +88,9 @@ class UI(Protocol):
     def update_plan_progress(self, *, phase: str, total_steps: int, steps_data: Sequence[dict[str, Any]]) -> None:
         """Update the fixed collapsible progress tracker in the discuss panel."""
 
+    def replay_transcript(self, session_id: str) -> set[str]:
+        """Replay ordered user-facing events and return the emitted event types."""
+
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
         """Read one line of text from the composer."""
 
@@ -124,6 +130,5 @@ class UI(Protocol):
 
     def set_execution_state(self, state: str) -> None:
         """Update the execution state: 'idle' (hidden), 'running' (pause/stop), or 'paused' (resume/stop)."""
-
 
 

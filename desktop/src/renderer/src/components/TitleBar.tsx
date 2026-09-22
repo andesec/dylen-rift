@@ -1,90 +1,35 @@
 import React from 'react';
-import { Columns, Sun, Moon, Laptop, Palette } from 'lucide-react';
+import { Columns, Sun, Moon, Laptop, ArrowsLeftRight, SidebarSimple as PanelLeftOpen } from '@phosphor-icons/react';
 import { THEMES } from '../theme';
 
 interface TitleBarProps {
   currentTheme: string;
   themeMode: 'system' | 'dark' | 'light';
-  isDark: boolean;
   splitMode: boolean;
-  activeTab?: 'chat' | 'plan' | 'coverage';
+  sidebarOpen: boolean;
+  activeTab: 'chat' | 'coverage';
+  sessionTitle?: string;
   onSelectTheme: (themeId: string) => void;
   onToggleDark: () => void;
   onToggleSplit: () => void;
+  onSwapPanels: () => void;
+  onOpenSidebar: () => void;
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({
-  currentTheme,
-  themeMode,
-  isDark,
-  splitMode,
-  activeTab = 'chat',
-  onSelectTheme,
-  onToggleDark,
-  onToggleSplit,
-}) => {
-  const tabTitles: Record<string, string> = {
-    chat: 'Pentest & Mentor',
-    plan: 'Methodology & Plan',
-    coverage: 'Coverage Matrix',
-  };
-
+/** Keep workspace context primary and appearance controls secondary. */
+export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, splitMode, sidebarOpen, activeTab, sessionTitle, onSelectTheme, onToggleDark, onToggleSplit, onSwapPanels, onOpenSidebar }) => {
+  const titles = { chat: 'Conversation', coverage: 'Coverage' };
   return (
-    <header className="h-11 border-b border-theme-default bg-theme-primary flex items-center justify-between px-4 select-none app-region-drag relative z-30 transition-colors">
-      {/* Left side: Active View Title */}
-      <div className="flex items-center space-x-2 text-xs font-semibold text-theme-main app-region-no-drag">
-        <span>{tabTitles[activeTab] || 'Pentest & Mentor'}</span>
+    <header className={`workspace-header app-region-drag ${sidebarOpen ? '' : 'sidebar-hidden'}`}>
+      <div className="workspace-breadcrumb app-region-no-drag">
+        {!sidebarOpen && <button type="button" className="icon-button" onClick={onOpenSidebar} aria-label="Open sidebar" title="Open sidebar"><PanelLeftOpen size={17} /></button>}
+        <span className="breadcrumb-session" title={sessionTitle}>{sessionTitle || 'New engagement'}</span><span className="breadcrumb-divider">/</span><strong>{titles[activeTab]}</strong>
       </div>
-
-      {/* Right side: Interactive Controls */}
-      <div className="flex items-center space-x-2 app-region-no-drag">
-        {/* Split View Toggle */}
-        <button
-          type="button"
-          onClick={onToggleSplit}
-          title="Toggle Dual-Panel Split View"
-          className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors border border-theme-default cursor-pointer ${
-            splitMode ? 'bg-theme-tertiary text-theme-accent' : 'bg-transparent text-theme-muted hover:text-theme-main'
-          }`}
-        >
-          <Columns className="w-3.5 h-3.5" />
-          <span className="text-[11px] font-medium">{splitMode ? 'Dual View' : 'Single View'}</span>
-        </button>
-
-        {/* Theme Selector Dropdown */}
-        <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border border-theme-default bg-theme-tertiary">
-          <Palette className="w-3.5 h-3.5 text-theme-accent" />
-          <select
-            value={currentTheme}
-            onChange={(e) => onSelectTheme(e.target.value)}
-            className="bg-transparent text-[11px] font-medium text-theme-main outline-none cursor-pointer"
-          >
-            {Object.values(THEMES).map((t) => (
-              <option key={t.id} value={t.id} className="bg-theme-primary text-theme-main">
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Dark / Light / System Mode Toggle */}
-        <button
-          type="button"
-          onClick={onToggleDark}
-          title={`Appearance: ${themeMode === 'system' ? 'System' : themeMode === 'dark' ? 'Dark Mode' : 'Light Mode'}`}
-          className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border border-theme-default bg-theme-tertiary text-theme-main transition-all cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-700"
-        >
-          {themeMode === 'system' ? (
-            <Laptop className="w-3.5 h-3.5" />
-          ) : isDark ? (
-            <Sun className="w-3.5 h-3.5" />
-          ) : (
-            <Moon className="w-3.5 h-3.5" />
-          )}
-          <span className="text-[10px] font-mono capitalize">
-            {themeMode === 'system' ? 'auto' : themeMode}
-          </span>
-        </button>
+      <div className="header-actions app-region-no-drag">
+        {activeTab === 'chat' && splitMode && <button type="button" className="icon-button" onClick={onSwapPanels} aria-label="Swap conversation and activity" title="Swap panels"><ArrowsLeftRight size={15} /></button>}
+        {activeTab === 'chat' && <button type="button" className="icon-button" onClick={onToggleSplit} aria-pressed={splitMode} aria-label={splitMode ? 'Hide activity panel' : 'Show activity panel'} title={splitMode ? 'Hide activity panel' : 'Show activity panel'}><Columns size={15} /></button>}
+        <select aria-label="Color theme" value={currentTheme} onChange={(event) => onSelectTheme(event.target.value)} className="theme-select">{Object.values(THEMES).map((theme) => <option key={theme.id} value={theme.id}>{theme.name}</option>)}</select>
+        <button type="button" className="icon-button" onClick={onToggleDark} aria-label={`Appearance: ${themeMode}. Switch appearance`} title={`Appearance: ${themeMode}`} >{themeMode === 'system' ? <Laptop size={16} /> : themeMode === 'dark' ? <Moon size={16} /> : <Sun size={16} />}</button>
       </div>
     </header>
   );

@@ -1,34 +1,21 @@
 import React, { useState, useRef, useEffect } from 'react';
-import ReactMarkdown from 'react-markdown';
-import { 
-  ArrowUp, 
-  Square, 
-  ChevronDown, 
-  ChevronRight, 
-  Loader2, 
-  Copy, 
-  Check, 
-  Shield, 
-  ShieldAlert, 
-  ShieldCheck, 
-  Plus,
-  Mic,
-  Hand
-} from 'lucide-react';
+import { ArrowUp, Square, CaretDown as ChevronDown, CaretRight as ChevronRight, CircleNotch as Loader2, Copy, Check, Shield, ShieldCheck, Hand, ListBullets, ArrowRight, Compass, UserCircle, Info, Brain, Play, ClipboardText } from '@phosphor-icons/react';
 import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption } from '../types';
+import { MarkdownContent } from './MarkdownContent';
 import { ModelItem, ModelPickerPopover, getModelReasoningLevels } from './ModelPickerPopover';
 import { ApprovalModal } from './ApprovalModal';
 import { SelectListModal } from './SelectListModal';
+import dylenLogo from '../assets/logo/ocean-light.png';
 
 interface ChatViewProps {
+  draft?: { text: string; revision: number } | null;
+  onDraftConsumed: () => void;
   messages: MessageItem[];
+  isOnboarding: boolean;
+  resumeWaiting: boolean;
   pendingPrompt: PendingPrompt | null;
   pendingChoice?: PendingChoice | null;
-  pendingSelectList?: {
-    requestId: string;
-    title: string;
-    options: ChoiceOption[];
-  } | null;
+  pendingSelectList?: { requestId: string; title: string; options: ChoiceOption[] } | null;
   activityMessage: string | null;
   isThinking: boolean;
   thinkingBuffer: string;
@@ -48,441 +35,293 @@ interface ChatViewProps {
 }
 
 const SLASH_COMMANDS = [
-  { command: '/coach', desc: 'Ask mentor why an action was taken, or steer the run' },
-  { command: '/status', desc: 'View current target, phase, and coverage' },
-  { command: '/research', desc: 'Run the research & reconnaissance plan' },
-  { command: '/test', desc: 'Execute the penetration testing plan' },
-  { command: '/report', desc: 'Generate executive & technical markdown report' },
-  { command: '/help', desc: 'Show all available system commands' },
-  { command: '/exit', desc: 'Exit and close engagement' },
+  { command: '/coach', desc: 'Ask why, or guide the next step' },
+  { command: '/status', desc: 'Review target, phase, and coverage' },
+  { command: '/research', desc: 'Open the research workflow' },
+  { command: '/test', desc: 'Open the testing workflow' },
+  { command: '/report', desc: 'Create a report from this engagement' },
+  { command: '/usage', desc: 'Review model usage and cache hits' },
+  { command: '/help', desc: 'See available commands' },
 ];
 
-export const ChatView: React.FC<ChatViewProps> = ({
-  messages,
-  pendingPrompt,
-  pendingChoice = null,
-  pendingSelectList = null,
-  activityMessage,
-  isThinking,
-  thinkingBuffer,
-  modelName,
-  thinkingLevel = 'xhigh',
-  permissionsPreset,
-  models,
-  executionState = 'idle',
-  onSelectModel,
-  onSelectThinkingLevel,
-  onSelectPermissionPreset,
-  onSendPrompt,
-  onDirectMessage,
-  onSelectChoice,
-  onSelectListOption,
-  onStopExecution,
-}) => {
+const PERMISSIONS = [
+  { id: 'ask' as const, name: 'Ask for approval', desc: 'Review tool actions before they run.' },
+  { id: 'auto' as const, name: 'Automatic · in scope', desc: 'Allow eligible actions inside the authorized scope.' },
+  { id: 'configured' as const, name: 'Configured rules', desc: 'Use your saved permission rules.' },
+];
+
+/** Keep a generated plan beside its review controls in the conversation. */
+const InlinePlanMessage: React.FC<{ message: MessageItem }> = ({ message }) => {
+  const [isOpen, setIsOpen] = useState(!message.collapsed);
+  const title = (message.title || 'Plan').replace(/^▶\s*/, '').replace(/^📋\s*/, '');
+
+  useEffect(() => {
+    setIsOpen(!message.collapsed);
+  }, [message.collapsed]);
+
+  return (
+    <article className="inline-plan" data-plan-id={message.id}>
+      <details open={isOpen} onToggle={(event) => setIsOpen(event.currentTarget.open)}>
+        <summary>
+          <span className="inline-plan-title"><ClipboardText size={17} /><span>{title}</span></span>
+          <span className="inline-plan-meta"><time>{message.timestamp}</time>{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
+        </summary>
+        <div className="inline-plan-document markdown-body">
+          {message.thinking && <details className="inline-plan-thinking">
+            <summary><span><Brain size={14} />Thoughts</span><ChevronRight size={13} /></summary>
+            <div className="reasoning-content">{message.thinking}</div>
+          </details>}
+          <MarkdownContent>{message.text}</MarkdownContent>
+        </div>
+      </details>
+    </article>
+  );
+};
+
+/** Conversation, decisions, and composition share one readable column. */
+export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, messages, isOnboarding, resumeWaiting, pendingPrompt, pendingChoice = null, pendingSelectList = null, activityMessage, isThinking, thinkingBuffer, modelName, thinkingLevel = 'xhigh', permissionsPreset, models, executionState = 'idle', onSelectModel, onSelectThinkingLevel, onSelectPermissionPreset, onSendPrompt, onDirectMessage, onSelectChoice, onSelectListOption, onStopExecution }) => {
   const [inputText, setInputText] = useState('');
   const [openThinkingMap, setOpenThinkingMap] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [showSlashMenu, setShowSlashMenu] = useState(false);
-  const [slashFilter, setSlashFilter] = useState('');
-
-  // In-place anchored popovers
-  const [isScopeGateOpen, setIsScopeGateOpen] = useState(false);
-  const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
-
-  const scopeGateRef = useRef<HTMLDivElement>(null);
-  const modelPickerRef = useRef<HTMLDivElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<'commands' | 'permissions' | 'models' | null>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const feedRef = useRef<HTMLDivElement>(null);
+  const followTranscript = useRef(true);
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>();
+  const hasDecision = Boolean(pendingChoice || pendingSelectList);
+  const isRunning = executionState !== 'idle';
+  const isIntroduction = isOnboarding && !messages.some((message) => message.sender === 'user') && !resumeWaiting && !hasDecision && !isRunning && !isThinking;
+  const currentModel = models.find((model) => model.id === modelName || modelName.includes(model.id));
+  const effort = getModelReasoningLevels(currentModel, modelName).find((level) => level.key.toLowerCase() === thinkingLevel.toLowerCase() || level.label.toLowerCase() === thinkingLevel.toLowerCase());
+  const permission = PERMISSIONS.find((preset) => preset.id === permissionsPreset.toLowerCase());
+  const commandQuery = inputText.startsWith('/') ? inputText.toLowerCase() : '';
+  const commands = SLASH_COMMANDS.filter((item) => `${item.command} ${item.desc}`.toLowerCase().includes(commandQuery));
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (draft) {
+      setInputText(draft.text);
+      textareaRef.current?.focus();
+      onDraftConsumed();
+    }
+  }, [draft, onDraftConsumed]);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (textarea) {
+      textarea.style.height = 'auto';
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
+    }
+  }, [inputText]);
+
+  useEffect(() => {
+    const feed = feedRef.current;
+    if (!followTranscript.current || !feed) return;
+    const latestMessage = messages[messages.length - 1];
+    if (latestMessage?.kind === 'plan' && !latestMessage.collapsed) {
+      feed.querySelector(`[data-plan-id="${latestMessage.id}"]`)?.scrollIntoView({ block: 'start' });
+      return;
+    }
+    feed.scrollTop = feed.scrollHeight;
   }, [messages, thinkingBuffer, activityMessage]);
 
-  // Click outside to close in-place popovers
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (scopeGateRef.current && !scopeGateRef.current.contains(e.target as Node)) {
-        setIsScopeGateOpen(false);
-      }
-      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
-        setIsModelPickerOpen(false);
+    /** Close menus without intercepting approval or text-input shortcuts. */
+    const handleOutside = (event: MouseEvent) => {
+      if (!composerRef.current?.contains(event.target as Node)) setOpenMenu(null);
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenu(null);
+        textareaRef.current?.focus();
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+      clearTimeout(copyTimer.current);
+    };
   }, []);
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = e.target.value;
-    setInputText(val);
-    if (val.startsWith('/')) {
-      setShowSlashMenu(true);
-      setSlashFilter(val.toLowerCase());
-    } else {
-      setShowSlashMenu(false);
-    }
+  /** Draft actions never submit a target or run a command implicitly. */
+  const prepareDraft = (text: string) => {
+    setInputText(text);
+    setOpenMenu(null);
+    textareaRef.current?.focus();
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit();
-    }
-  };
-
-  const handleSelectSlashCommand = (cmd: string) => {
-    setInputText(cmd + ' ');
-    setShowSlashMenu(false);
-  };
-
-  const handleSubmit = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!inputText.trim()) return;
-
-    setShowSlashMenu(false);
-    setIsScopeGateOpen(false);
-    setIsModelPickerOpen(false);
-
-    if (pendingPrompt) {
-      onSendPrompt(pendingPrompt.id, inputText.trim());
-    } else {
-      onDirectMessage(inputText.trim());
-    }
+  /** A pending decision must be answered through its explicit choice controls. */
+  const handleSubmit = () => {
+    if (!inputText.trim() || hasDecision) return;
+    if (pendingPrompt) onSendPrompt(pendingPrompt.id, inputText.trim());
+    else onDirectMessage(inputText.trim());
     setInputText('');
+    setOpenMenu(null);
+    followTranscript.current = true;
   };
 
-  const toggleThinking = (id: string) => {
-    setOpenThinkingMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  /** Report clipboard success only after the platform confirms the write. */
+  const handleCopy = async (message: MessageItem) => {
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(message.text);
+      setCopiedId(message.id);
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      setCopyError('Could not copy this message. Select the text and copy it manually.');
+    }
   };
-
-  const handleCopyMessage = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
-
-  const filteredCommands = SLASH_COMMANDS.filter((item) =>
-    item.command.toLowerCase().includes(slashFilter) || item.desc.toLowerCase().includes(slashFilter)
-  );
-
-  const scopePresets = [
-    {
-      id: 'ask' as const,
-      name: 'Ask (Interactive)',
-      desc: 'Prompt before every shell and tool action.',
-      icon: <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />,
-    },
-    {
-      id: 'auto' as const,
-      name: 'Auto (Scoped)',
-      desc: 'Auto-run commands strictly inside target scope.',
-      icon: <ShieldCheck className="w-3.5 h-3.5 text-green-500" />,
-    },
-    {
-      id: 'configured' as const,
-      name: 'Configured Rules',
-      desc: 'Execute via persistent whitelist rules.',
-      icon: <Shield className="w-3.5 h-3.5 text-blue-500" />,
-    },
-  ];
-
-  const currentModelObj = models.find((m) => m.id === modelName || modelName.includes(m.id));
-  const availableReasoningLevels = getModelReasoningLevels(currentModelObj, modelName);
-  const matchedEffort = availableReasoningLevels.find(
-    (l) =>
-      l.key.toLowerCase() === thinkingLevel?.toLowerCase() ||
-      l.label.toLowerCase() === thinkingLevel?.toLowerCase()
-  );
-  const activeEffortObj = matchedEffort || (availableReasoningLevels.length > 0 ? availableReasoningLevels[availableReasoningLevels.length - 1] : null);
-  const isRunning = executionState !== 'idle';
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden relative bg-theme-primary">
-      {/* Transcript Feed */}
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-        <div className="max-w-3xl mx-auto space-y-3">
-          {messages.map((msg) => (
-            <div key={msg.id} className="space-y-1.5">
-              {/* Subtle Thought Pill (Matching Screenshot 2 & 3) */}
-              {msg.thinking && (
-                <div className="py-1">
-                  <button
-                    type="button"
-                    onClick={() => toggleThinking(msg.id)}
-                    className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer select-none"
-                  >
-                    <span>Thought for 1s</span>
-                    {openThinkingMap[msg.id] ? (
-                      <ChevronDown className="w-3 h-3 text-slate-400" />
-                    ) : (
-                      <ChevronRight className="w-3 h-3 text-slate-400" />
-                    )}
-                  </button>
-                  {openThinkingMap[msg.id] && (
-                    <div className="mt-2 pl-3 border-l-2 border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 leading-relaxed font-sans max-h-60 overflow-y-auto whitespace-pre-wrap select-text">
-                      {msg.thinking}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Message Content */}
-              {msg.sender === 'user' ? (
-                /* User Message: Clean Bubble on the right */
-                <div className="flex justify-end">
-                  <div className="bg-blue-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-2xl rounded-tr-sm px-3.5 py-2 text-sm leading-relaxed max-w-xl shadow-xs select-text border border-blue-200 dark:border-slate-700">
-                    <div className="whitespace-pre-wrap">{msg.text}</div>
-                  </div>
-                </div>
-              ) : (
-                /* Dylen Agent / Mentor Message: Clean Typography with Markdown */
-                <div className="space-y-1.5 py-1 select-text">
-                  <div className="markdown-body text-sm leading-relaxed text-slate-900 dark:text-slate-100">
-                    {msg.isMarkdown ? (
-                      <ReactMarkdown>{msg.text}</ReactMarkdown>
-                    ) : (
-                      <div className="whitespace-pre-wrap">{msg.text}</div>
-                    )}
-                  </div>
-
-                  {/* Copy Action Only (Explain step removed per request) */}
-                  {msg.text && (
-                    <div className="flex items-center space-x-3 text-xs text-slate-500 dark:text-slate-400 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyMessage(msg.id, msg.text)}
-                        className="flex items-center space-x-1 cursor-pointer hover:text-slate-900 dark:hover:text-white transition-colors"
-                      >
-                        {copiedId === msg.id ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-
-          {/* Streaming Reasoning Pill (Matching Screenshot 2 & 3) */}
-          {isThinking && (
-            <div className="py-1">
-              <div className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 select-none">
-                <Loader2 className="w-3 h-3 animate-spin text-slate-500 dark:text-slate-400" />
-                <span>Thinking...</span>
+    <section className="chat-workspace" aria-label="Engagement conversation">
+      <div className="transcript-scroll" ref={feedRef} onScroll={() => {
+        const feed = feedRef.current;
+        if (feed) followTranscript.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+      }}>
+        <div className={`conversation-column ${isIntroduction ? 'is-introduction' : ''}`}>
+          {isIntroduction && (
+            <div className="welcome-block">
+              <span className="eyebrow"><Compass size={15} />Your next engagement</span>
+              <h1>What would you like<br />to explore?</h1>
+              <p>Start with a target. We’ll define the scope, build a plan, and work through it together.</p>
+              <div className="welcome-actions">
+                <button type="button" onClick={() => prepareDraft('I’d like to test ')}>Set up a target<ArrowRight size={15} /></button>
+                <button type="button" onClick={() => prepareDraft('/help')}>Explore commands<ArrowRight size={15} /></button>
               </div>
-              {thinkingBuffer && (
-                <div className="mt-2 pl-3 border-l-2 border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400 leading-relaxed font-sans max-h-48 overflow-y-auto whitespace-pre-wrap select-text">
-                  {thinkingBuffer}
+              <div className="workflow-guide">
+                <span><b>01</b> Define scope</span><span><b>02</b> Review the plan</span><span><b>03</b> Test & learn</span>
+              </div>
+            </div>
+          )}
+          {messages.map((message) => {
+            if (message.kind === 'plan') return <InlinePlanMessage key={message.id} message={message} />;
+            // Thinking remains open until its response arrives, then defaults closed.
+            const thinkingOpen = !message.text || Boolean(openThinkingMap[message.id]);
+            const speaker = message.sender === 'user' ? 'You' : message.sender === 'coach' ? 'Mentor' : message.sender === 'system' ? 'System' : 'Dylen Pen Tester';
+            return (
+            <article key={message.id} className={`transcript-message message-${message.sender}`} aria-label={`Message from ${speaker}`}>
+              <div className="message-meta">
+                <div className="message-avatar" aria-hidden="true">{message.sender === 'user' ? <UserCircle size={26} /> : message.sender === 'system' ? <Info size={20} /> : <img src={dylenLogo} alt="" />}</div>
+                <time>{message.timestamp}</time>
+              </div>
+              <div className="message-bubble">
+              {message.thinking && (
+                <div className="reasoning-block">
+                  <button type="button" className="reasoning-toggle" disabled={!message.text} aria-expanded={thinkingOpen} onClick={() => setOpenThinkingMap((previous) => ({ ...previous, [message.id]: !previous[message.id] }))}>
+                    <Brain size={14} />{message.text ? 'Thoughts' : 'Thinking…'}{message.text && (thinkingOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
+                  </button>
+                  {thinkingOpen && <div className="reasoning-content">{message.thinking}</div>}
                 </div>
               )}
-            </div>
+              {message.text && <>
+                <div className="markdown-body message-body">
+                  {message.isMarkdown ? <MarkdownContent>{message.text}</MarkdownContent> : <div className="plain-output">{message.text}</div>}
+                </div>
+              </>}
+              </div>
+              {message.text && (
+                <button type="button" className="copy-action" title={copiedId === message.id ? 'Copied' : 'Copy message'} aria-label={copiedId === message.id ? 'Copied' : 'Copy message'} onClick={() => void handleCopy(message)}>
+                  {copiedId === message.id ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+              )}
+            </article>
+          );})}
+          {isThinking && (
+            <article className="transcript-message message-agent">
+              <div className="message-avatar" aria-hidden="true"><img src={dylenLogo} alt="" /></div>
+              <div className="message-bubble thinking-state">
+                <span><Loader2 size={14} className="animate-spin" />Thinking…</span>
+                {thinkingBuffer && <div className="reasoning-content live-thinking">{thinkingBuffer}</div>}
+              </div>
+            </article>
           )}
-
-          {/* Activity Status */}
-          {activityMessage && (
-            <div className="flex items-center space-x-2 text-xs py-0.5 text-theme-muted">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
-              <span className="text-[11px]">{activityMessage}</span>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
+          {activityMessage && <div className="activity-status" role="status"><Loader2 size={14} className="animate-spin" />{activityMessage}</div>}
         </div>
       </div>
-
-      {/* Floating Modern Codex-Style Input Area */}
-      <div className="p-4 relative z-20">
-        <div className="max-w-2xl mx-auto relative">
-          {/* Slash Commands Dropdown Menu */}
-          {showSlashMenu && filteredCommands.length > 0 && (
-            <div className="absolute bottom-full mb-2 left-0 right-0 rounded-2xl border border-theme-default bg-theme-secondary shadow-xl p-1.5 max-h-52 overflow-y-auto space-y-0.5 z-50">
-              <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                Commands
-              </div>
-              {filteredCommands.map((item) => (
-                <button
-                  key={item.command}
-                  type="button"
-                  onClick={() => handleSelectSlashCommand(item.command)}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between hover:bg-slate-200 dark:hover:bg-white/10 transition-colors cursor-pointer text-theme-main"
-                >
-                  <span className="font-mono font-bold text-blue-500">
-                    {item.command}
-                  </span>
-                  <span className="text-[11px] text-theme-muted truncate ml-4">
-                    {item.desc}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* In-Place Choice & ScopeGate Decision Bar */}
-          {pendingChoice && onSelectChoice && (
-            <ApprovalModal
-              pendingChoice={pendingChoice}
-              onSelectChoice={onSelectChoice}
-            />
-          )}
-
-          {/* In-Place Select List Panel */}
-          {pendingSelectList && onSelectListOption && (
-            <SelectListModal
-              requestId={pendingSelectList.requestId}
-              title={pendingSelectList.title}
-              options={pendingSelectList.options}
-              onSelect={onSelectListOption}
-            />
-          )}
-
-          {/* Codex Rounded Input Container */}
-          <div className="rounded-2xl border border-theme-default bg-theme-secondary shadow-sm flex flex-col p-2 transition-all focus-within:ring-1 focus-within:ring-blue-500">
-            <textarea
-              rows={1}
-              value={inputText}
-              onChange={handleInputChange}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                pendingChoice
-                  ? "Select an option above (or press shortcut key)..."
-                  : pendingPrompt?.placeholder ||
-                    pendingPrompt?.prompt ||
-                    "Do anything: enter a target, type /coach to steer, or / for commands..."
-              }
-              className="bg-transparent text-sm outline-none px-2 py-1.5 font-sans w-full resize-none leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
-            />
-
-            {/* Bottom Row: Controls Matching Codex UI */}
-            <div className="flex items-center justify-between pt-1 mt-0.5">
-              {/* Left Controls: Plus + Ask for Approval */}
-              <div className="flex items-center space-x-1">
-                <button
-                  type="button"
-                  title="Attach file or command"
-                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-
-                {/* ScopeGate / Ask for approval button */}
-                <div className="relative" ref={scopeGateRef}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsScopeGateOpen(!isScopeGateOpen);
-                      setIsModelPickerOpen(false);
-                    }}
-                    className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 transition-all cursor-pointer"
-                  >
-                    <Hand className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                    <span>Ask for approval</span>
+      <div className="composer-area" ref={composerRef}>
+        <div className="composer-column">
+          {resumeWaiting && <div className="resume-notice" role="status">
+            <span>Your history is ready. Continue when you’re ready, or send a message.</span>
+            <button type="button" className="quiet-button" disabled={!pendingPrompt || hasDecision} onClick={() => { if (pendingPrompt) onSendPrompt(pendingPrompt.id, 'continue'); }}><Play size={14} />Continue</button>
+          </div>}
+          {copyError && <p className="composer-notice" role="status">{copyError}</p>}
+          {pendingChoice && onSelectChoice && <ApprovalModal pendingChoice={pendingChoice} onSelectChoice={onSelectChoice} />}
+          {pendingSelectList && onSelectListOption && <SelectListModal requestId={pendingSelectList.requestId} title={pendingSelectList.title} options={pendingSelectList.options} onSelect={onSelectListOption} />}
+          <div className="composer-box">
+            {openMenu === 'commands' && (
+              <div className="composer-popover command-popover" role="region" aria-label="Commands">
+                <div className="popover-heading">Commands</div>
+                {commands.length ? commands.map((item) => (
+                  <button type="button" className="command-option" key={item.command} onClick={() => prepareDraft(`${item.command} `)}>
+                    <strong>{item.command}</strong><span>{item.desc}</span>
                   </button>
-
-                  {/* Anchored Popover Menu */}
-                  {isScopeGateOpen && (
-                    <div className="absolute bottom-full mb-2 left-0 w-72 rounded-2xl border border-theme-default bg-theme-secondary shadow-2xl p-2 space-y-1 z-40">
-                      <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-theme-default">
-                        ScopeGate Boundary
-                      </div>
-                      {scopePresets.map((p) => {
-                        const isSelected = p.id === permissionsPreset.toLowerCase();
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => {
-                              onSelectPermissionPreset(p.id);
-                              setIsScopeGateOpen(false);
-                            }}
-                            className={`w-full text-left px-2.5 py-2 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
-                              isSelected ? 'bg-blue-500 text-white font-semibold' : 'hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-200'
-                            }`}
-                          >
-                            <div className="space-y-0.5 max-w-[85%]">
-                              <div className="flex items-center space-x-1.5 font-medium">
-                                {p.icon}
-                                <span>{p.name}</span>
-                              </div>
-                              <div className="text-[10px] truncate text-slate-500 dark:text-slate-400">
-                                {p.desc}
-                              </div>
-                            </div>
-                            {isSelected && <Check className="w-3.5 h-3.5 text-white" />}
-                          </button>
-                        );
-                      })}
+                )) : <p className="popover-empty">No matching commands.</p>}
+              </div>
+            )}
+            <label className="sr-only" htmlFor="engagement-message">Message Dylen</label>
+            <textarea
+              ref={textareaRef}
+              id="engagement-message"
+              rows={2}
+              value={inputText}
+              disabled={hasDecision}
+              onChange={(event) => {
+                setInputText(event.target.value);
+                setOpenMenu(event.target.value.startsWith('/') ? 'commands' : null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  handleSubmit();
+                }
+              }}
+              placeholder={hasDecision ? 'Choose an option above to continue' : pendingPrompt?.placeholder || pendingPrompt?.prompt || (isIntroduction ? 'Enter a URL, host, or IP address…' : 'Ask a question or guide the next step…')}
+            />
+            <div className="composer-toolbar">
+              <div className="composer-tools">
+                <button type="button" className="icon-button" aria-label="Browse commands" title="Browse commands" aria-expanded={openMenu === 'commands'} onClick={() => setOpenMenu(openMenu === 'commands' ? null : 'commands')}><ListBullets size={16} /></button>
+                <div className="popover-anchor">
+                  <button type="button" className="icon-button" title={`Permissions: ${permission?.name || permissionsPreset}`} aria-label={`Permissions: ${permission?.name || permissionsPreset}`} onClick={() => setOpenMenu(openMenu === 'permissions' ? null : 'permissions')} aria-expanded={openMenu === 'permissions'}>
+                    {permissionsPreset.toLowerCase() === 'ask' ? <Hand size={16} /> : permissionsPreset.toLowerCase() === 'auto' ? <ShieldCheck size={16} /> : <Shield size={16} />}
+                  </button>
+                  {openMenu === 'permissions' && (
+                    <div className="composer-popover permission-popover" role="region" aria-label="Tool permissions">
+                      <div className="popover-heading">Permissions</div>
+                      {PERMISSIONS.map((preset) => (
+                        <button type="button" key={preset.id} className="permission-option" aria-pressed={preset.id === permissionsPreset.toLowerCase()} onClick={() => { onSelectPermissionPreset(preset.id); setOpenMenu(null); }}>
+                          <div><strong>{preset.name}</strong><span>{preset.desc}</span></div>
+                          {preset.id === permissionsPreset.toLowerCase() && <Check size={15} />}
+                        </button>
+                      ))}
+                      <p className="permission-note">Scope checks always apply. Destructive and stealth actions still require approval.</p>
                     </div>
                   )}
                 </div>
               </div>
-
-              {/* Right Controls: Effort/Model Picker + Mic + Blue Send/Stop Button */}
-              <div className="flex items-center space-x-1.5">
-                {/* Effort & Model Picker */}
-                <div className="relative" ref={modelPickerRef}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsModelPickerOpen(!isModelPickerOpen);
-                      setIsScopeGateOpen(false);
-                    }}
-                    className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 transition-all cursor-pointer max-w-[260px]"
-                  >
-                    <span className="truncate">{currentModelObj?.name || modelName}</span>
-                    {activeEffortObj && (
-                      <span className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold">
-                        {activeEffortObj.label}
-                      </span>
-                    )}
-                    <ChevronDown className="w-3 h-3 text-slate-400 flex-shrink-0" />
+              <div className="composer-tools model-tools">
+                <div className="popover-anchor model-anchor">
+                  <button type="button" className="composer-setting model-setting" aria-expanded={openMenu === 'models'} title="Model & reasoning" onClick={() => setOpenMenu(openMenu === 'models' ? null : 'models')}>
+                    <span>{currentModel?.name || modelName}</span>
+                    {effort && <small>{effort.label}</small>}
+                    <ChevronDown size={13} />
                   </button>
-
-                  <ModelPickerPopover
-                    isOpen={isModelPickerOpen}
-                    models={models}
-                    currentModelId={modelName}
-                    thinkingLevel={thinkingLevel}
-                    onClose={() => setIsModelPickerOpen(false)}
-                    onSelectModel={onSelectModel}
-                    onSelectThinkingLevel={onSelectThinkingLevel}
-                  />
+                  <ModelPickerPopover isOpen={openMenu === 'models'} models={models} currentModelId={modelName} thinkingLevel={thinkingLevel} onClose={() => setOpenMenu(null)} onSelectModel={onSelectModel} onSelectThinkingLevel={onSelectThinkingLevel} />
                 </div>
-
-                {/* Mic Icon */}
-                <button
-                  type="button"
-                  title="Voice input"
-                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  <Mic className="w-3.5 h-3.5" />
-                </button>
-
-                {/* Blue Circular Send / Stop Button */}
-                {isRunning ? (
-                  <button
-                    type="button"
-                    onClick={onStopExecution}
-                    title="Stop pass"
-                    className="w-7 h-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center transition-all shadow-sm cursor-pointer active:scale-95"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                  </button>
+                {isRunning && onStopExecution ? (
+                  <button type="button" className="send-button" aria-label="Stop execution" title="Stop execution" onClick={onStopExecution}><Square size={13} weight="fill" /></button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleSubmit()}
-                    disabled={!inputText.trim()}
-                    title="Send message"
-                    className="w-7 h-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center transition-all shadow-sm disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-400 disabled:hover:bg-slate-300 dark:disabled:hover:bg-slate-700 cursor-pointer active:scale-95"
-                  >
-                    <ArrowUp className="w-4 h-4" />
-                  </button>
+                  <button type="button" className="send-button" aria-label="Send message" title="Send (Enter). Shift + Enter for a new line." disabled={!inputText.trim() || hasDecision} onClick={handleSubmit}><ArrowUp size={18} /></button>
                 )}
               </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 };
 

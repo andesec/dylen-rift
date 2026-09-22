@@ -35,5 +35,6 @@ A plan document with:
 
 - The document reads as an executive-level, professional test plan, specific to this target's verified topography.
 - It commits to the full framework in tiers, emphasizes high-value authorization and logic testing, and records exclusions honestly.
+- All technical entities, framework refs (`WSTG-ATHN-01`, `WSTG-INPV-01`), headers, parameters, endpoint paths, and rule types (`Firestore Security Rules`, `Supabase RLS`) MUST be formatted with inline single backticks.
 - No step list, no named vulnerabilities, no raw commands.
 

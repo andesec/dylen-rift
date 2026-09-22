@@ -44,6 +44,13 @@ export const THEMES: Record<string, ThemeDefinition> = {
     darkLogo: dylenLogo,
     lightLogo: dylenLogo,
   },
+  aurora: {
+    id: 'aurora',
+    name: 'Aurora Borealis',
+    tagline: 'Vibrant violet & emerald glow for nocturnal focus.',
+    darkLogo: dylenLogo,
+    lightLogo: dylenLogo,
+  },
 };
 
 export default THEMES;

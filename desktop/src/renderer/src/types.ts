@@ -9,6 +9,9 @@ export interface MessageItem {
   text: string;
   isMarkdown?: boolean;
   thinking?: string;
+  kind?: 'message' | 'plan';
+  title?: string;
+  collapsed?: boolean;
   timestamp: string;
 }
 
@@ -29,22 +32,6 @@ export interface PendingChoice {
   question: string;
   options: ChoiceOption[];
   default?: string;
-}
-
-export interface PlanStep {
-  index: number;
-  title: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
-  command?: string;
-}
-
-export interface PlanData {
-  id: string;
-  title: string;
-  markdown?: string;
-  phase?: string;
-  total_steps?: number;
-  steps?: PlanStep[];
 }
 
 export interface StatusState {

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Globe, MousePointer, ShieldCheck, RefreshCw, Maximize2, Monitor } from 'lucide-react';
+import { Globe, Cursor as MousePointer, ShieldCheck, ArrowsClockwise as RefreshCw, Monitor } from '@phosphor-icons/react';
 
 export const BrowserScreenView: React.FC = () => {
   const [currentUrl, setCurrentUrl] = useState('http://localhost:3000');
@@ -35,7 +35,7 @@ export const BrowserScreenView: React.FC = () => {
           {/* Simulated Browser Viewport */}
           <div className="w-full h-full bg-gradient-to-b from-gray-900 to-black p-8 flex flex-col justify-between">
             <div className="border border-border/60 rounded-lg p-4 bg-surface/40 max-w-md">
-              <div className="text-xs font-semibold text-gray-200 mb-1">Target Application: OWASP Juice Shop</div>
+              <div className="text-xs text-gray-200 mb-1">Target Application: OWASP Juice Shop</div>
               <div className="text-[11px] text-gray-400">Testing Login Bypass vulnerability via SQL Injection payload.</div>
             </div>
 

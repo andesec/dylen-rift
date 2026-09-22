@@ -3,10 +3,10 @@ import { TitleBar } from './components/TitleBar';
 import { Sidebar, SessionThread } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { AgentPanel, AgentEventItem, CommandStreamItem } from './components/AgentPanel';
-import { PlanView } from './components/PlanView';
 import { ModelItem } from './components/ModelPickerPopover';
 import { CoverageMatrix } from './components/CoverageMatrix';
-import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption, PlanData, StatusState } from './types';
+import { SplitWorkspace } from './components/SplitWorkspace';
+import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption, StatusState } from './types';
 
 declare global {
   interface Window {
@@ -19,9 +19,18 @@ declare global {
   }
 }
 
+const eventTimestamp = (value?: string) => {
+  const parsed = value ? new Date(value) : new Date();
+  const timestamp = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  return timestamp.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+};
+
 export const App: React.FC = () => {
   const [currentThemeId, setCurrentThemeId] = useState<string>(
-    () => localStorage.getItem('dylen_theme') || 'focus'
+    () => {
+      const saved = localStorage.getItem('dylen_theme');
+      return saved === 'essential' ? 'focus' : saved || 'focus';
+    }
   );
   const [themeMode, setThemeMode] = useState<'system' | 'dark' | 'light'>(
     () => (localStorage.getItem('dylen_mode') as any) || 'system'
@@ -32,8 +41,12 @@ export const App: React.FC = () => {
       : true
   );
 
-  const [splitMode, setSplitMode] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<'chat' | 'plan' | 'coverage'>('chat');
+  const [splitMode, setSplitMode] = useState<boolean>(false);
+  const [panelsSwapped, setPanelsSwapped] = useState(false);
+  const [resumeWaiting, setResumeWaiting] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [composerDraft, setComposerDraft] = useState<{ text: string; revision: number } | null>(null);
+  const [activeTab, setActiveTab] = useState<'chat' | 'coverage'>('chat');
 
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [agentEvents, setAgentEvents] = useState<AgentEventItem[]>([]);
@@ -118,8 +131,6 @@ export const App: React.FC = () => {
   const [activityMessage, setActivityMessage] = useState<string | null>(null);
   const [isThinking, setIsThinking] = useState(false);
   const [thinkingBuffer, setThinkingBuffer] = useState('');
-  const [planData, setPlanData] = useState<PlanData | null>(null);
-  const [planMarkdown, setPlanMarkdown] = useState<string | null>(null);
 
   // Dynamic system appearance listener
   useEffect(() => {
@@ -150,8 +161,7 @@ export const App: React.FC = () => {
 
   // Sync theme to root HTML attributes for themes.css variables and Tailwind class
   useEffect(() => {
-    const themeId = currentThemeId === 'essential' ? 'focus' : currentThemeId;
-    document.documentElement.setAttribute('data-color-theme', themeId);
+    document.documentElement.setAttribute('data-color-theme', currentThemeId);
     document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
     document.documentElement.setAttribute('data-mode', isDark ? 'dark' : 'light');
     if (isDark) {
@@ -169,10 +179,10 @@ export const App: React.FC = () => {
       setMessages([
         {
           id: 'bridge_error',
-          sender: 'agent',
-          text: "⚠️ **Desktop Bridge Not Connected**\n\nThe Electron bridge (`window.dylen`) was not detected. Please ensure the app is running in Electron (`make dev` or `npm --prefix desktop run dev`).",
+          sender: 'system',
+          text: "**Desktop Bridge Not Connected**\n\nThe Electron bridge (`window.dylen`) was not detected. Please ensure the app is running in Electron (`make dev` or `npm --prefix desktop run dev`).",
           isMarkdown: true,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
         },
       ]);
       return;
@@ -206,9 +216,21 @@ export const App: React.FC = () => {
         }
 
         case 'session_resumed': {
+          setResumeWaiting(false);
+          setExecutionState('idle');
+          setActiveCommands({});
           setCurrentSessionId(data.session_id);
           setMessages([]);
           setAgentEvents([]);
+          setComposerDraft(null);
+          setPendingPrompt(null);
+          setPendingChoice(null);
+          setPendingSelectList(null);
+          setIsThinking(false);
+          setThinkingBuffer('');
+          thinkingBufferRef.current = '';
+          setActivityMessage(null);
+          setStatus((previous) => ({ ...previous, coverage: undefined }));
           break;
         }
 
@@ -221,18 +243,20 @@ export const App: React.FC = () => {
                 id: String(Date.now() + Math.random()),
                 type: 'text',
                 content: data.content,
-                timestamp: new Date().toLocaleTimeString(),
+                timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
               },
             ]);
           } else {
             setMessages((prev) => {
               const lastMsg = prev[prev.length - 1];
-              if (lastMsg && lastMsg.sender === 'agent') {
+              // Attach a completed response to its thinking entry only. Separate
+              // writes retain their own format, so plain scope output is not Markdown.
+              if (lastMsg?.sender === 'agent' && lastMsg.thinking && !lastMsg.text) {
                 const updated = [...prev];
                 updated[updated.length - 1] = {
                   ...lastMsg,
-                  text: `${lastMsg.text}\n\n${data.content}`.trim(),
-                  isMarkdown: Boolean(lastMsg.isMarkdown || data.is_markdown),
+                  text: data.content,
+                  isMarkdown: Boolean(data.is_markdown),
                 };
                 return updated;
               }
@@ -243,11 +267,25 @@ export const App: React.FC = () => {
                   sender: 'agent',
                   text: data.content,
                   isMarkdown: data.is_markdown,
-                  timestamp: new Date().toLocaleTimeString(),
+                  thinking: data.thinking || undefined,
+                  timestamp: eventTimestamp(data.timestamp),
                 },
               ];
             });
           }
+          break;
+        }
+
+        case 'user_message': {
+          setMessages((previous) => [
+            ...previous,
+            {
+              id: String(Date.now() + Math.random()),
+              sender: 'user',
+              text: data.content || '',
+              timestamp: eventTimestamp(data.timestamp),
+            },
+          ]);
           break;
         }
 
@@ -265,7 +303,7 @@ export const App: React.FC = () => {
               id: data.id,
               type: 'command',
               commandStream: streamItem,
-              timestamp: new Date().toLocaleTimeString(),
+              timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
             },
           ]);
           break;
@@ -300,6 +338,14 @@ export const App: React.FC = () => {
         }
 
         case 'command_finish': {
+          const isSuccess =
+            data.status === 'success' ||
+            data.status === 'ok' ||
+            data.status === 'done' ||
+            data.status === 'recorded' ||
+            data.status === 'pass' ||
+            (data.exit_code === 0 && data.status !== 'error' && data.status !== 'timeout' && data.status !== 'denied');
+          const commandStatus = isSuccess ? 'success' : 'failed';
           setActiveCommands((prev) => {
             const existing = prev[data.id];
             if (!existing) return prev;
@@ -307,7 +353,7 @@ export const App: React.FC = () => {
               ...prev,
               [data.id]: {
                 ...existing,
-                status: data.status === 'success' ? 'success' : 'failed',
+                status: commandStatus,
                 exitCode: data.exit_code,
                 durationMs: data.duration_ms,
               },
@@ -320,7 +366,7 @@ export const App: React.FC = () => {
                     ...ev,
                     commandStream: {
                       ...ev.commandStream,
-                      status: data.status === 'success' ? 'success' : 'failed',
+                      status: commandStatus,
                       exitCode: data.exit_code,
                       durationMs: data.duration_ms,
                     },
@@ -353,7 +399,7 @@ export const App: React.FC = () => {
                 sender: 'agent',
                 text: '',
                 thinking: finalThinking,
-                timestamp: new Date().toLocaleTimeString(),
+                timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
               },
             ]);
             thinkingBufferRef.current = '';
@@ -375,6 +421,10 @@ export const App: React.FC = () => {
         }
         case 'execution_state': {
           setExecutionState(data.state || 'idle');
+          break;
+        }
+        case 'resume_waiting': {
+          setResumeWaiting(Boolean(data.waiting));
           break;
         }
         case 'ask_prompt': {
@@ -404,22 +454,45 @@ export const App: React.FC = () => {
           break;
         }
         case 'plan_mount': {
-          setPlanMarkdown(data.markdown || null);
-          setPlanData((prev) => ({
-            id: data.id,
-            title: data.title,
-            steps: prev?.steps || [],
-          }));
+          setMessages((previous) => {
+            const lastMessage = previous[previous.length - 1];
+            const pendingThinking = lastMessage?.sender === 'agent' && lastMessage.thinking && !lastMessage.text
+              ? lastMessage.thinking
+              : undefined;
+            const messagesWithoutPendingThinking = pendingThinking ? previous.slice(0, -1) : previous;
+            const existingIndex = messagesWithoutPendingThinking.findIndex(
+              (message) => message.kind === 'plan' && message.text === (data.markdown || ''),
+            );
+            const existing = existingIndex >= 0 ? messagesWithoutPendingThinking[existingIndex] : undefined;
+            const planMessage: MessageItem = {
+              ...existing,
+              id: data.id,
+              sender: 'agent',
+              kind: 'plan',
+              title: data.title || existing?.title || 'Plan',
+              text: data.markdown || '',
+              isMarkdown: true,
+              thinking: pendingThinking || data.thinking || existing?.thinking,
+              collapsed: false,
+              timestamp: existing?.timestamp || eventTimestamp(data.timestamp),
+            };
+            if (existingIndex < 0) return [...messagesWithoutPendingThinking, planMessage];
+            const updated = [...messagesWithoutPendingThinking];
+            updated[existingIndex] = planMessage;
+            return updated;
+          });
           break;
         }
-        case 'plan_progress': {
-          setPlanData((prev) => ({
-            id: prev?.id || 'default',
-            title: prev?.title || 'Execution Plan',
-            phase: data.phase,
-            total_steps: data.total_steps,
-            steps: data.steps,
-          }));
+        case 'plan_collapse': {
+          setMessages((previous) => previous.map((message) => message.id === data.id
+            ? { ...message, title: data.title || message.title, collapsed: true }
+            : message));
+          break;
+        }
+        case 'plan_expand': {
+          setMessages((previous) => previous.map((message) => message.id === data.id
+            ? { ...message, title: data.title || message.title, collapsed: false }
+            : message));
           break;
         }
 
@@ -429,10 +502,10 @@ export const App: React.FC = () => {
             ...prev,
             {
               id: String(Date.now() + Math.random()),
-              sender: 'agent',
-              text: `⚠️ **Engine Notice**: ${msgText}`,
+              sender: 'system',
+              text: `**Engine Notice**: ${msgText}`,
               isMarkdown: true,
-              timestamp: new Date().toLocaleTimeString(),
+              timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
             },
           ]);
           break;
@@ -445,13 +518,17 @@ export const App: React.FC = () => {
             ...prev,
             {
               id: String(Date.now() + Math.random()),
-              sender: 'agent',
-              text: `⚠️ **Pentesting Engine Disconnected** (Exit code: ${code}).\n\nEnsure PostgreSQL is running (\`docker compose up -d postgres\` or \`make up\`) and your environment is configured.${errDetail}`,
+              sender: 'system',
+              text: `**Pentesting Engine Disconnected** (Exit code: ${code}).\n\nEnsure PostgreSQL is running (\`docker compose up -d postgres\` or \`make up\`) and your environment is configured.${errDetail}`,
               isMarkdown: true,
-              timestamp: new Date().toLocaleTimeString(),
+              timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
             },
           ]);
           setExecutionState('idle');
+          setIsThinking(false);
+          setThinkingBuffer('');
+          thinkingBufferRef.current = '';
+          setActivityMessage(null);
           break;
         }
       }
@@ -479,7 +556,7 @@ export const App: React.FC = () => {
         id: String(Date.now()),
         sender: 'user',
         text: value,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
       },
     ]);
     setPendingPrompt(null);
@@ -497,7 +574,7 @@ export const App: React.FC = () => {
         id: String(Date.now()),
         sender: 'user',
         text,
-        timestamp: new Date().toLocaleTimeString(),
+        timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
       },
     ]);
     if (pendingPrompt) {
@@ -560,16 +637,17 @@ export const App: React.FC = () => {
   };
 
   const handleSelectSession = (sessionId: string) => {
+    setActiveTab('chat');
     if (pendingSelectList) {
       handleSelectListOption(pendingSelectList.requestId, sessionId);
       return;
     }
     if (sessionId.startsWith('scope:')) {
-      handleDirectMessage(`/scope ${sessionId.replace('scope:', '')}`);
+      prepareCommand(`/scope ${sessionId.replace('scope:', '')}`);
     } else if (sessionId.startsWith('hist:')) {
       const sess = sessions.find((s) => s.id === sessionId);
       if (sess) {
-        handleDirectMessage(sess.title);
+        prepareCommand(sess.title);
       }
     } else {
       window.dylen?.sendToEngine({
@@ -580,65 +658,76 @@ export const App: React.FC = () => {
   };
 
   const handleNewSession = () => {
+    setResumeWaiting(false);
+    setExecutionState('idle');
+    setActiveCommands({});
     setActiveTab('chat');
     setCurrentSessionId('');
     setMessages([]);
     setAgentEvents([]);
+    setComposerDraft({ text: '', revision: Date.now() });
+    setStatus((previous) => ({ ...previous, coverage: undefined }));
     setPendingPrompt(null);
     setPendingChoice(null);
     setPendingSelectList(null);
+    setIsThinking(false);
+    setThinkingBuffer('');
+    thinkingBufferRef.current = '';
+    setActivityMessage(null);
     window.dylen?.sendToEngine({ type: 'new_session' });
-  };
-
-  const handlePause = () => {
-    window.dylen?.sendToEngine({ type: 'pause' });
   };
 
   const handleStop = () => {
     window.dylen?.sendToEngine({ type: 'stop' });
   };
 
-  const handleResume = () => {
-    window.dylen?.sendToEngine({ type: 'resume_state' });
+  /** Prepare a command for review in the composer without submitting it. */
+  const prepareCommand = (text: string) => {
+    setActiveTab('chat');
+    setComposerDraft({ text, revision: Date.now() });
   };
 
   return (
     <div className="flex h-screen w-screen overflow-hidden font-sans select-none bg-theme-primary text-theme-main">
       {/* Sidebar: Spans full height on the left, housing native macOS window controls */}
-      <Sidebar
+      {sidebarOpen && <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        status={status}
-        executionState={executionState}
         sessions={sessions}
         currentSessionId={currentSessionId}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         onRefreshSessions={() => window.dylen?.sendToEngine({ type: 'get_catalogs' })}
-        onPause={handlePause}
-        onStop={handleStop}
-        onResume={handleResume}
-      />
+        onCollapse={() => setSidebarOpen(false)}
+        onHelp={() => prepareCommand('/help')}
+      />}
 
       {/* Main Workspace: Top header aligned with sidebar top row */}
       <div className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
         <TitleBar
           currentTheme={currentThemeId}
           themeMode={themeMode}
-          isDark={isDark}
+          sidebarOpen={sidebarOpen}
+          sessionTitle={sessions.find((session) => session.id === currentSessionId)?.title}
+          onOpenSidebar={() => setSidebarOpen(true)}
           splitMode={splitMode}
           activeTab={activeTab}
           onSelectTheme={handleSelectTheme}
           onToggleDark={handleToggleThemeMode}
           onToggleSplit={() => setSplitMode(!splitMode)}
+          onSwapPanels={() => setPanelsSwapped((previous) => !previous)}
         />
 
         <main className="flex-1 flex overflow-hidden">
           {activeTab === 'chat' && (
-            <div className="flex-1 flex h-full overflow-hidden">
-              <div className="flex-1 flex flex-col h-full overflow-hidden">
+            <SplitWorkspace split={splitMode} swapped={panelsSwapped} conversation={
                 <ChatView
+                  key={currentSessionId}
+                  draft={composerDraft}
+                  onDraftConsumed={() => setComposerDraft(null)}
                   messages={messages}
+                  isOnboarding={!status.phase || status.phase === 'onboarding'}
+                  resumeWaiting={resumeWaiting}
                   pendingPrompt={pendingPrompt}
                   pendingChoice={pendingChoice}
                   pendingSelectList={pendingSelectList}
@@ -659,25 +748,11 @@ export const App: React.FC = () => {
                   onSelectListOption={handleSelectListOption}
                   onStopExecution={handleStop}
                 />
-              </div>
-
-              {splitMode && (
-                <div className="w-[45%] h-full flex flex-col overflow-hidden">
-                  <AgentPanel events={agentEvents} />
-                </div>
-              )}
-            </div>
-          )}
-
-          {activeTab === 'plan' && (
-            <PlanView
-              planData={planData}
-              planMarkdown={planMarkdown}
-            />
+              } activity={<AgentPanel events={agentEvents} />} />
           )}
 
           {activeTab === 'coverage' && (
-            <CoverageMatrix />
+            <CoverageMatrix summary={status.coverage} onViewStatus={() => prepareCommand('/status')} />
           )}
         </main>
       </div>

@@ -1,6 +1,6 @@
 # WSTG Information Gathering — technique and signal map
 
-Source: OWASP WSTG v4.2, section 4.1 (WSTG-INFO-01…10). For each item: the
+Source: OWASP WSTG v4.2, section 4.1 (`WSTG-INFO-01`…`10`). For each item: the
 question, how to answer it read-only, what counts as a signal, and which tests it
 seeds.
 
@@ -20,13 +20,13 @@ seeds.
 - **Question:** Which web server/version and reverse proxy sit in front?
 - **Method:** `curl -sSI` twice (normal + bogus path); read `Server`, `Via`,
   `X-Powered-By`; compare 404/500 templates; optional TLS cert.
-- **Signal:** product/version strings, cache headers, default error pages.
+- **Signal:** product/version strings, cache headers (`Age`, `Cache-Control`, `X-Cache`), default error pages.
 - **Seeds:** known-CVE version tests, path normalisation, WAF/caching behaviour.
 
 ## WSTG-INFO-03 — Review webserver metafiles
 
 - **Question:** What do `robots.txt`, `sitemap.xml`, `security.txt` disclose?
-- **Method:** fetch each; read `Disallow`, sitemap URLs, contact/keys.
+- **Method:** fetch each (`curl -sS <url>/robots.txt`); read `Disallow`, sitemap URLs, contact/keys.
 - **Signal:** hidden paths, admin areas, staging hosts.
 - **Seeds:** forced browsing and access-control tests on the disclosed paths.
 
@@ -41,8 +41,8 @@ seeds.
 ## WSTG-INFO-05 — Review webpage content for information leakage
 
 - **Question:** Do HTML/JS/comments leak sensitive details?
-- **Method:** fetch pages and JS; grep for comments, emails, keys, internal
-  hostnames, TODO, version strings, debug flags.
+- **Method:** fetch pages and JS (`curl -sS -L <url>`); grep for comments, emails, keys, internal
+  hostnames, `TODO`, version strings, debug flags.
 - **Signal:** any of the above; developer emails; internal paths.
 - **Seeds:** info-disclosure findings; extra entry points from JS.
 
@@ -66,7 +66,7 @@ seeds.
 ## WSTG-INFO-08 — Fingerprint web application framework
 
 - **Question:** Which framework (and version if visible)?
-- **Method:** cookie names, asset paths, generator meta, distinctive error
+- **Method:** cookie names (`Set-Cookie`), asset paths, generator meta, distinctive error
   pages, headers.
 - **Signal:** framework identity and version hints.
 - **Seeds:** framework-specific issues (e.g. debug endpoints, deserialization).
@@ -82,17 +82,17 @@ seeds.
 
 - **Question:** What tiers/components are involved, within scope?
 - **Method:** distinct in-scope hosts/ports, API tiers, object storage, SSO,
-  third-party services, cloud hints.
+  third-party services, cloud hints (`x-vercel-id`, `cf-ray`, `x-amz-cf-id`, `x-nf-request-id`, `CSP connect-src`, `Alt-Svc`).
 - **Signal:** a component diagram and trust boundaries.
 - **Seeds:** SSRF (server-side fetches), access control across tiers, cloud
-  storage exposure (WSTG-CONF-10/11).
+  storage exposure (`WSTG-CONF-10/11`).
 
 ## Cross-cutting rules
 
 - **Observation vs hypothesis.** Record the evidence for every finding; mark
   inferences as hypotheses with the test that would confirm them.
 - **Economy.** Prefer the request that answers several rows (headers answer
-  02/08/09). Recon is question-driven, not checklist-driven.
+  `WSTG-INFO-02`/`08`/`09`). Recon is question-driven, not checklist-driven.
 - **Read-only.** No auth attempts, payloads, or brute force. Those are testing.
 - **Scope.** Only touch authorized targets; do not pivot to out-of-scope SANs or
   CT hosts.

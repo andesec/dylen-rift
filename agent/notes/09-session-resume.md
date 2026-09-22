@@ -87,3 +87,161 @@ evidence blobs (up to 1 MB).
 - `/resume` only offers to continue plans; it never auto-runs anything.
 - Step results written before this change are already truncated in the database;
   full output survives only in the evidence blobs.
+
+## Desktop UI review (2026-09-21)
+
+UI-only pass in `desktop/src/renderer/src/`; no engine or transport changes.
+The shell now has collapsible navigation, engagement search, an aligned transcript
+and composer, and an activity panel available from the header. The Essential
+palette uses warm neutral surfaces and a restrained green accent in both modes.
+Plan, activity, decisions, and model settings share semantic theme colors.
+
+Removed inert history/voice controls and the hardcoded profile. The composer
+command control and sidebar Help prepare editable commands, rather than silently
+submitting them. Permission labels track the selected preset; reasoning uses a
+keyboard-accessible select. Copy feedback waits for clipboard success. Typing or
+pressing Enter outside a focused choice no longer accepts a default approval.
+
+Coverage previously presented hardcoded sample counts as real results. It now
+renders only `status.coverage`, explains that detailed coverage is unavailable,
+and offers a `/status` draft. Plan and coverage display state clears when a new
+engagement starts or a session-resumed event arrives, preventing old results from
+appearing under the new engagement. No new per-test data contract was added.
+
+Verification: renderer code and diff inspection only, per repository rules.
+No build, typecheck, lint, automated tests, or browser checks were run.
+
+Branding correction requested by the user: use the existing
+`assets/logo/ocean-light.png` and the exact title “Dylen Pen Tester”; no invented
+wordmark or subtitle. UI text uses regular weight, with hierarchy provided by
+size, spacing, and color rather than bold labels.
+
+Follow-up UI preferences: reasoning uses a native stepped range slider (drag,
+arrow keys, and labeled level buttons), not a select. Remove the composer footer
+hints. Activity, copy, and permission controls use icons with tooltips and
+accessible names; model names and reasoning values remain readable.
+
+### Confirmed desktop direction (2026-09-21)
+
+The user confirmed the following before implementation:
+
+| Area | Confirmed behavior |
+|---|---|
+| Conversation | Subtle chat bubbles, user right / agent left, avatars, role labels, timestamps; system notices separated |
+| Model picker | Short model-name list with a checkmark, opened from the model name in the separate effort panel |
+| Thinking | Display incoming chunks immediately; stay open after thinking ends and collapse when the response arrives |
+| Profile footer | Neutral user icon and “You”; no invented identity or account actions |
+| Visual language | Compact tinted surfaces and separators, regular-weight text, existing logo, Phosphor icons exclusively |
+
+Renderer finding: the `write` handler merged every consecutive agent write and
+OR-ed their Markdown flags. Plain-text scope output after a Markdown response was
+therefore parsed as Markdown, including indented headings. Writes now retain
+individual formatting; only an empty thinking entry receives its following
+response. This preserves plain output without inventing a scope parser.
+
+Thinking already arrives through `thinking_chunk` events. The live text was hidden
+inside a closed `details` element; it is now visible. After `thinking_end`, the
+empty response entry stays expanded until its `write` event supplies the response.
+This fixes renderer visibility; upstream stream delivery timing was not inspected
+or verified. New/resumed sessions and engine exit clear live thinking display state.
+
+Phosphor replaces Lucide in the desktop dependencies and every renderer icon import.
+The effort control uses a native range input over a tinted track with stop dots,
+without textual stop labels or model descriptions. No backend files were changed.
+Code inspection only; no build, typecheck, lint, or browser/automated tests were run.
+
+### Follow-up: explicit continuation and compact conversation (2026-09-21)
+
+The latest request authorizes the narrow engine/bridge changes needed to prevent
+automatic work on opening history, improve message tone, and fix the reported
+usage foreign-key failure. This supersedes the earlier UI-only scope for these
+specific issues.
+
+| Area | Requested behavior implemented |
+|---|---|
+| Welcome | Keep the welcome area above the initial greeting until the first user message |
+| Greeting and tone | One Markdown greeting; shared system prompt requests warm, respectful, concise, candid replies |
+| Message metadata | Logo without a visible speaker label; small HH:mm time beneath avatar; copy outside bubble on hover/focus |
+| History | Restore stored content, then wait for a message or Continue before any lifecycle branch runs |
+| Panels | Wider conversation, draggable/keyboard-adjustable separator, header control to swap sides; stacked layout on narrow windows |
+| Themes | Remove the partial Essential green override; preserve the five original palettes and bind Tailwind colors to theme tokens |
+
+Evidence and fixes:
+- `_onboard_chat` emitted four separate writes. It now emits one coherent message
+  at the source, preserving separate formatting for unrelated scope/output writes.
+- `_resume` automatically entered draft-plan and completed-research debrief paths.
+  A user-input gate now precedes all continuation branches; scope and permission
+  checks remain in their existing execution paths.
+- Desktop session selection emitted `session_resumed` before stopping the old
+  flow. When no prompt existed, it launched `_handle_resume` as a detached task,
+  leaving the active flow running. The bridge now cancels and awaits the old flow
+  and tracked side operations before publishing the switch. Stale response IDs
+  cannot answer a different prompt. Scope/history shortcuts prepare drafts.
+- `EngagementFlow.run` retained `engagement`, scope, dispatcher, permission state,
+  usage, and blob routing when changing session IDs. `_ensure_session_row` treated
+  the old engagement as evidence that the new row existed, issuing an UPDATE
+  against an absent row. The next onboarding usage INSERT then violated the FK.
+  Session initialization and switching now share a full state reset, and row
+  creation is governed by the current session's recorded existence. Existing
+  incomplete sessions are marked as persisted before reporting missing onboarding.
+- Onboarding usage is already recorded per model call. Removed the additional
+  cumulative write at authorization, which duplicated those records.
+- Theme mixing came from partial palette overrides in `index.css`, static
+  Tailwind colors, and hardcoded page-body colors. Palette values now come from
+  `themes.css`; the existing saved `essential` alias also selects `focus` in the UI.
+
+Verification: inspected lifecycle order, cancellation and rapid-switch handling,
+stale prompt IDs, new/existing session row creation, theme bindings, component
+props, and pointer/keyboard resizing. No build, typecheck, lint, automated tests,
+browser tests, or live model calls were run. Engine/prompt changes require a
+desktop restart. Provider streaming cadence remains unverified; the renderer
+displays each received thinking chunk and collapses it once the response arrives.
+
+### Inline plan review (2026-09-22)
+
+Removed the separate “Methodology & plan” desktop destination. `plan_mount`
+events now add an expanded, collapsible Markdown plan to the conversation, next
+to the existing review controls. `plan_collapse` and `plan_expand` update that
+inline document, so approval state no longer points the operator at a hidden
+view. The unused plan page, plan-only state, types, and styles were removed.
+
+Verification: renderer event flow and diff inspection only, per repository
+rules. No build, typecheck, lint, automated tests, or browser checks were run.
+
+### Ordered desktop conversation replay (2026-09-22)
+
+The previous resume path did not persist the user-facing conversation. It rebuilt
+the screen in category order from plans, actions, findings, and raw LLM audit
+payloads. The audit parser then classified the onboarding task prompt as an
+operator message and returned the first free-form response part, which could be
+model thinking. Replayed operator messages also went through the assistant write
+event, so their direction and avatar were wrong.
+
+Desktop user messages, Discuss writes, and plan mount/collapse/expand events are
+now redacted and appended in emission order to the existing session
+`transcript.jsonl`. Resume replays those UI events in order. Completed thoughts
+are stored once with the visible response or plan and return in the same collapsed
+accordion; individual streaming chunks are not persisted. Existing sessions
+without ordered UI events use a strict legacy parser that extracts only
+`Operator message` / `User message`
+content and structured `say` fields, ignores thinking parts, and emits operator
+messages through a dedicated user event. That first safe legacy reconstruction
+becomes the ordered transcript for subsequent resumes.
+
+Draft research or testing plans are rendered from their persisted JSON before
+the Continue gate, and repeated mounts of the same plan update the existing
+inline card rather than duplicating it. Rich terminal panels are unwrapped at
+the desktop boundary so invisible box rows and padding do not create oversized
+scope messages.
+
+Verification: inspected event ordering, replay suppression, legacy extraction,
+plan deduplication, user directionality, secret redaction, and malformed
+transcript handling. `git diff --check` passed. No build, typecheck, lint,
+automated tests, browser tests, or live model calls were run.
+
+### Generated content rendering (2026-09-22)
+
+The shared desktop Markdown renderer now supports GitHub-flavored Markdown
+tables and renders fenced Mermaid blocks as themed diagrams. Research and testing
+plan documents include a compact plan-flow diagram. Plans continue to render in
+the Discuss transcript, with their completed thoughts in a nested accordion.

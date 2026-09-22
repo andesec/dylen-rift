@@ -629,6 +629,14 @@ class DylenApp(App[None]):
         panel.mount(Markdown(text, classes="assistant"))
         self._scroll_end(panel)
 
+    def write_user_message(self, text: str) -> None:
+        """Append an operator message to the terminal transcript."""
+        self.write(Text.assemble(("You: ", palette.ACCENT), (text, palette.FOREGROUND)), target="discuss")
+
+    def replay_transcript(self, session_id: str) -> set[str]:
+        """Use the database-backed legacy reconstruction in the terminal UI."""
+        return set()
+
     def write_agent(self, content: object) -> None:
         """Append directly to the agent panel."""
         self.write(content, target="agent")

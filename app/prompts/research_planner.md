@@ -33,12 +33,17 @@ Return a complete plan document with these sections:
 
 Each step has:
 - `ordinal`, `title`;
-- `purpose` — the exact technical question it answers and what signals confirm or clear the hypothesis;
+- `purpose` — the exact technical question it answers and what signals confirm or clear the hypothesis. MUST format all HTTP headers (`Server`, `Via`, `X-Powered-By`), flags (`HttpOnly`, `Secure`), endpoints (`/robots.txt`), directives (`connect-src`), and methods (`HEAD`, `GET`) with inline single backticks;
 - `command` — an exact, literal, copy-pasteable shell command with explicit `--max-time`;
-- `target` — the in-scope URL/host/IP it acts upon;
-- `expected_info` — the observable output and data structure that fulfills the step;
+- `target` — the in-scope URL/host/IP it acts upon (e.g. `https://stage.dylen.app`);
+- `expected_info` — the observable output and data structure that fulfills the step. MUST format all headers, status codes, framework test IDs (`WSTG-INFO-02`), and tokens with inline single backticks;
 - `timeout_seconds` — a bounded timeout (typically 10–30s);
 - `refs` — framework identifiers (e.g. `WSTG-INFO-01`, `WSTG-INFO-02`).
+
+### Step Formatting Quality Bar
+In both `purpose` and `expected_info`, never write raw plain-text header names or tokens.
+- **Correct**: "Reveals web server (`Server`, `Via`, `X-Powered-By`), caching (`Age`, `Cache-Control`), cookie flags (`HttpOnly`, `Secure`, `SameSite`), and CSP (`connect-src`). Look for `WSTG-INFO-02` signatures."
+- **Incorrect**: "Reveals web server (Server, Via, X-Powered-By), caching (Age, Cache-Control), cookie flags (HttpOnly, Secure, SameSite), and CSP (connect-src). Look for WSTG-INFO-02 signatures."
 
 ## Reconnaissance Strategy & Priority Order
 

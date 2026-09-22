@@ -12,22 +12,28 @@ import json
 import logging
 import sys
 import uuid
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from rich.console import Console
+from rich.panel import Panel
 from rich.text import Text
 
 from app.config import dylen_home
 from app.flow import EngagementFlow, ResumeRequest
 from app.providers.catalog import MODEL_CATALOG
+from app.security.redaction import redact
 from app.startup import Runtime
 from app.storage.blobs import BlobStore
+from app.storage.session_dir import append_transcript, read_transcript
 from app.ui.base import LiveStreamController, PlanAccordionController, UI
 
 logger = logging.getLogger(__name__)
+
+_TRANSCRIPT_UI_EVENTS = {"write", "user_message", "plan_mount", "plan_collapse", "plan_expand"}
 
 
 def _serialize_renderable(content: Any) -> str:
@@ -36,9 +42,15 @@ def _serialize_renderable(content: Any) -> str:
         return content
     if isinstance(content, Text):
         return content.plain
+    if isinstance(content, Panel):
+        title = _serialize_renderable(content.title).strip() if content.title is not None else ""
+        body = _serialize_renderable(content.renderable).strip()
+        if title:
+            return f"**{title}**\n\n{body}"
+        return body
     console = Console(file=None, width=120, record=True)
     console.print(content)
-    return console.export_text()
+    return console.export_text().rstrip()
 
 
 class DesktopLiveStreamController(LiveStreamController):
@@ -87,17 +99,78 @@ class DesktopUI(UI):
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
         self._pending_requests: dict[str, asyncio.Future[Any]] = {}
+        self._pending_request_types: dict[str, str] = {}
         self._pause_requested = False
         self._stop_requested = False
         self._execution_state = "idle"
         self.flow: EngagementFlow | None = None
+        self._flow_task: asyncio.Task[None] | None = None
+        self._session_tasks: set[asyncio.Task[Any]] = set()
+        self._requested_session_id: str | None = None
+        self._replaying_transcript = False
+        self._active_thinking: list[str] | None = None
+        self._completed_thinking: str | None = None
 
     def emit(self, event_type: str, data: dict[str, Any]) -> None:
         """Emit a structured event line to stdout."""
-        payload = {"event": event_type, "data": data}
+        event_data = dict(data)
+        if event_type in _TRANSCRIPT_UI_EVENTS and "timestamp" not in event_data:
+            event_data["timestamp"] = datetime.now(timezone.utc).isoformat()
+        if not self._replaying_transcript:
+            self._persist_ui_event(event_type, event_data)
+        payload = {"event": event_type, "data": event_data}
         line = json.dumps(payload)
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
+
+    def _persist_ui_event(self, event_type: str, data: dict[str, Any]) -> None:
+        """Append one redacted user-facing event to the ordered session transcript."""
+        if event_type not in _TRANSCRIPT_UI_EVENTS:
+            return
+        if event_type == "write" and data.get("target", "discuss") != "discuss":
+            return
+        persisted_data = dict(data)
+        has_thinking = event_type in {"write", "plan_mount"} and bool(self._completed_thinking)
+        if has_thinking:
+            persisted_data["thinking"] = self._completed_thinking
+        try:
+            serialized = redact(json.dumps({"event": event_type, "data": persisted_data}, default=str))
+            append_transcript(self.runtime.session_id, {"type": "ui_event", "payload": json.loads(serialized)})
+        except (OSError, TypeError, ValueError):
+            logger.exception("Could not persist desktop transcript event %s", event_type)
+        finally:
+            if has_thinking:
+                self._completed_thinking = None
+
+    def _persist_user_message(self, content: str) -> None:
+        """Persist a locally rendered operator message without emitting it twice."""
+        self._persist_ui_event(
+            "user_message",
+            {"content": content, "timestamp": datetime.now(timezone.utc).isoformat()},
+        )
+
+    def replay_transcript(self, session_id: str) -> set[str]:
+        """Replay ordered desktop conversation events and attached reasoning blocks."""
+        event_types: set[str] = set()
+        self._replaying_transcript = True
+        try:
+            for item in read_transcript(session_id):
+                if item.get("type") != "ui_event":
+                    continue
+                payload = item.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+                event_type = payload.get("event")
+                data = payload.get("data")
+                if event_type not in _TRANSCRIPT_UI_EVENTS or not isinstance(data, dict):
+                    continue
+                self.emit(event_type, data)
+                event_types.add(event_type)
+                if event_type == "plan_mount" and isinstance(data.get("markdown"), str):
+                    event_types.add(f"plan_document:{data['markdown']}")
+        finally:
+            self._replaying_transcript = False
+        return event_types
 
     async def emit_catalogs(self) -> None:
         """Send recent sessions list and available models catalog to desktop client."""
@@ -305,11 +378,16 @@ class DesktopUI(UI):
     def write(self, content: Any, *, target: str = "discuss") -> Any:
         """Append text or renderable to a target panel."""
         text = _serialize_renderable(content)
-        self.emit("write", {"target": target, "content": text, "is_markdown": False})
+        is_md = target == "discuss" or isinstance(content, (str, Panel))
+        self.emit("write", {"target": target, "content": text, "is_markdown": is_md})
 
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:
         """Append markdown text to a target panel."""
         self.emit("write", {"target": target, "content": text, "is_markdown": True})
+
+    def write_user_message(self, text: str) -> None:
+        """Append an operator message with user directionality."""
+        self.emit("user_message", {"content": text})
 
     def write_agent(self, content: Any) -> None:
         """Append content directly to the agent panel."""
@@ -337,14 +415,22 @@ class DesktopUI(UI):
 
     def begin_thinking(self) -> None:
         """Start reasoning block."""
+        self._active_thinking = []
+        self._completed_thinking = None
         self.emit("thinking_start", {})
 
     def append_thinking(self, text: str) -> None:
         """Append reasoning chunk."""
+        if self._active_thinking is not None:
+            self._active_thinking.append(text)
         self.emit("thinking_chunk", {"text": text})
 
     def end_thinking(self) -> None:
         """Close reasoning block."""
+        if self._active_thinking is not None:
+            completed = "".join(self._active_thinking)
+            self._completed_thinking = completed if completed.strip() else None
+        self._active_thinking = None
         self.emit("thinking_end", {})
 
     def activity(self, message: str | None) -> None:
@@ -353,6 +439,9 @@ class DesktopUI(UI):
 
     def set_status(self, **fields: str) -> None:
         """Update status bar metadata."""
+        session_id = fields.get("session_id")
+        if session_id and session_id != self.runtime.session_id:
+            self.runtime = replace(self.runtime, session_id=session_id, blobs=BlobStore(session_id))
         self.emit("status", fields)
 
     def start_live_command(self, command: str) -> LiveStreamController:
@@ -380,11 +469,13 @@ class DesktopUI(UI):
         data["request_id"] = request_id
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending_requests[request_id] = future
+        self._pending_request_types[request_id] = event_type
         self.emit(event_type, data)
         try:
             return await future
         finally:
             self._pending_requests.pop(request_id, None)
+            self._pending_request_types.pop(request_id, None)
 
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
         """Prompt the user for a text response."""
@@ -453,14 +544,32 @@ class DesktopUI(UI):
 
     def request_resume(self, session_id: str) -> None:
         """Interrupt current prompt or execution and switch/start a session."""
-        self.emit("session_resumed", {"session_id": session_id})
-        if self._pending_requests:
-            for req_id, fut in list(self._pending_requests.items()):
-                if not fut.done():
-                    fut.set_exception(ResumeRequest(session_id))
-                    return
-        if self.flow:
-            asyncio.create_task(self.flow._handle_resume(session_id))
+        switching = self._requested_session_id is not None
+        self._requested_session_id = session_id
+        if switching:
+            return
+        if self._flow_task and not self._flow_task.done():
+            self._flow_task.cancel()
+        for task in self._session_tasks:
+            task.cancel()
+
+    def _start_session_task(self, operation: Coroutine[Any, Any, Any]) -> None:
+        """Track side conversations and commands so switching cannot leave them running."""
+        def finished(task: asyncio.Task[Any]) -> None:
+            """Route session switches and report operation failures without raw errors."""
+            self._session_tasks.discard(task)
+            if task.cancelled():
+                return
+            error = task.exception()
+            if isinstance(error, ResumeRequest):
+                self.request_resume(error.session_id)
+            elif error is not None:
+                logger.error("Desktop session action failed", exc_info=(type(error), error, error.__traceback__))
+                self.emit("error", {"message": "I couldn't complete that action. Please try again."})
+
+        task = asyncio.create_task(operation)
+        self._session_tasks.add(task)
+        task.add_done_callback(finished)
 
     def handle_incoming_message(self, message_str: str) -> None:
         """Parse incoming JSON from stdin."""
@@ -474,38 +583,47 @@ class DesktopUI(UI):
         request_id = msg.get("request_id")
         val = msg.get("value")
 
+        if self._requested_session_id is not None and msg_type not in ("resume_session", "new_session"):
+            return
+
         if (msg_type == "response" or msg_type == "action") and self._pending_requests:
-            if request_id and request_id in self._pending_requests:
-                fut = self._pending_requests[request_id]
-                if not fut.done():
+            if request_id:
+                fut = self._pending_requests.get(request_id)
+                if fut is not None and not fut.done():
+                    if self._pending_request_types.get(request_id) == "ask_prompt" and val is not None:
+                        self._persist_user_message(str(val))
                     fut.set_result(val)
             else:
                 for req_id, fut in list(self._pending_requests.items()):
                     if not fut.done():
+                        if self._pending_request_types.get(req_id) == "ask_prompt" and val is not None:
+                            self._persist_user_message(str(val))
                         fut.set_result(val)
                         break
         elif msg_type == "action":
             val_str = str(val or "").strip()
             if not val_str:
                 return
+            self._persist_user_message(val_str)
             if val_str.startswith("/resume"):
                 parts = val_str.split(maxsplit=1)
                 arg = parts[1] if len(parts) > 1 else ""
-                self.request_resume(arg)
+                if self.flow:
+                    self._start_session_task(self.flow._handle_resume(arg))
             elif val_str.startswith("/model"):
                 parts = val_str.split(maxsplit=1)
                 arg = parts[1] if len(parts) > 1 else ""
                 if self.flow:
-                    asyncio.create_task(self.flow._handle_model(arg))
+                    self._start_session_task(self.flow._handle_model(arg))
             elif val_str.startswith("/scope"):
                 parts = val_str.split(maxsplit=1)
                 arg = parts[1] if len(parts) > 1 else ""
                 if self.flow:
-                    asyncio.create_task(self.flow._handle_scope(arg))
+                    self._start_session_task(self.flow._handle_scope(arg))
             elif val_str.startswith("/") and self.flow:
-                asyncio.create_task(self.flow.handle_command(val_str))
+                self._start_session_task(self.flow.handle_command(val_str))
             elif self.flow:
-                asyncio.create_task(self.flow.handle_live_message(val_str))
+                self._start_session_task(self.flow.handle_live_message(val_str))
         elif msg_type in ("get_catalogs", "ready", "get_sessions", "refresh_sessions"):
             asyncio.create_task(self.emit_catalogs())
         elif msg_type == "resume_session":
@@ -529,12 +647,12 @@ class DesktopUI(UI):
                 self.runtime.config.default_model = str(model_id)
                 if self.flow:
                     self.flow.config.default_model = str(model_id)
-                    asyncio.create_task(self.flow._handle_model(model_id))
+                    self._start_session_task(self.flow._handle_model(model_id))
                 self.emit("status", {"model": str(model_id)})
         elif msg_type == "set_permission":
             preset = msg.get("preset")
             if preset and self.flow:
-                asyncio.create_task(self.flow.set_permissions_preset(preset))
+                self._start_session_task(self.flow.set_permissions_preset(preset))
         elif msg_type == "set_mode":
             mode = msg.get("mode")
             if mode and self.flow:
@@ -580,19 +698,33 @@ async def run_desktop_flow(runtime: Runtime) -> None:
     try:
         await ui.emit_catalogs()
         while True:
+            session_id = ui._requested_session_id
+            if session_id is not None:
+                ui._requested_session_id = None
+                ui.runtime = replace(ui.runtime, session_id=session_id, blobs=BlobStore(session_id))
+                ui.clear_pause_request()
+                ui.clear_stop_request()
+                ui.set_execution_state("idle")
+                ui.emit("session_resumed", {"session_id": session_id})
+                await ui.emit_catalogs()
+                if ui._requested_session_id is not None:
+                    continue
             flow = EngagementFlow(ui.runtime, ui)
             ui.flow = flow
+            ui._flow_task = asyncio.create_task(flow.run())
             try:
-                await flow.run()
+                await ui._flow_task
+            except asyncio.CancelledError:
+                if ui._requested_session_id is None:
+                    raise
+            finally:
+                pending_tasks = list(ui._session_tasks)
+                for task in pending_tasks:
+                    task.cancel()
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+                ui.flow = None
+            if ui._requested_session_id is None:
                 break
-            except ResumeRequest as request:
-                ui.runtime = replace(
-                    ui.runtime,
-                    session_id=request.session_id,
-                    blobs=BlobStore(request.session_id),
-                )
-                ui.emit("session_resumed", {"session_id": request.session_id})
-                await ui.emit_catalogs()
     except asyncio.CancelledError:
         raise
     except Exception as exc:

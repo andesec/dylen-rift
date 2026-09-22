@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shield, ShieldAlert, ShieldCheck, Check, X } from 'lucide-react';
+import { Shield, ShieldWarning as ShieldAlert, ShieldCheck, Check, X } from '@phosphor-icons/react';
 
 interface ScopeGatePopoverProps {
   isOpen: boolean;
@@ -54,7 +54,7 @@ export const ScopeGatePopover: React.FC<ScopeGatePopoverProps> = ({
           }}
         >
           <div>
-            <h3 className="font-semibold text-sm" style={{ color: 'rgb(var(--text-main))' }}>
+            <h3 className="text-sm" style={{ color: 'rgb(var(--text-main))' }}>
               ScopeGate Permissions
             </h3>
             <p className="text-[11px] opacity-60 mt-0.5" style={{ color: 'rgb(var(--text-muted))' }}>
@@ -81,7 +81,7 @@ export const ScopeGatePopover: React.FC<ScopeGatePopoverProps> = ({
                   onClose();
                 }}
                 className={`w-full text-left px-3.5 py-3 rounded-xl text-xs flex items-center justify-between transition-all ${
-                  isSelected ? 'font-semibold shadow-sm' : 'hover:bg-white/5 opacity-80 hover:opacity-100'
+                  isSelected ? 'shadow-sm' : 'hover:bg-white/5 opacity-80 hover:opacity-100'
                 }`}
                 style={{
                   backgroundColor: isSelected ? 'rgb(var(--bg-tertiary))' : 'transparent',

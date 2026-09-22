@@ -270,11 +270,15 @@ class EngagementFlow:
     def __init__(self, runtime: Runtime, ui: UI) -> None:
         self.ui = ui
         self.config: AppConfig = runtime.config
-        self.session_id = runtime.session_id
         self.database: Database = runtime.database
         self.repositories: Repositories = runtime.repositories
         self.audit: AuditRepository = runtime.audit
-        self.blobs: BlobStore = runtime.blobs
+        self._reset_session_state(runtime.session_id, runtime.blobs)
+
+    def _reset_session_state(self, session_id: str, blobs: BlobStore) -> None:
+        """Start with isolated engagement, permissions, usage, and history state."""
+        self.session_id = session_id
+        self.blobs = blobs
         self.usage = UsageTracker()
         self.engagement: Engagement | None = None
         self.scope_document: ScopeDocument | None = None
@@ -308,13 +312,9 @@ class EngagementFlow:
                         await self._run_session()
                 break
             except ResumeRequest as req:
-                self.session_id = req.session_id
-                self._cached_discuss_agent = None
-                self._session_history = []
-                self._soft_compact_warned = False
-                self._paused_test_queue = None
-                self._session_row_created = False
-                self.research_observations = []
+                self._reset_session_state(req.session_id, BlobStore(req.session_id))
+                self.ui.clear_pause_request()
+                self.ui.clear_stop_request()
                 self.phase = "resumed"
                 self.ui.set_status(session_id=self.session_id)
                 if hasattr(self.ui, "emit"):
@@ -388,9 +388,9 @@ class EngagementFlow:
         session = await self.repositories.sessions.get(self.session_id)
         if session is None:
             raise EngagementError("Session not found.")
+        self._session_row_created = True
         if session.engagement_id is None:
             raise EngagementError("That session never completed onboarding, so there is nothing to resume.")
-        self._session_row_created = True
         await self._restore_engagement(session)
         self.dispatcher = self._build_dispatcher()
         await self._restore_usage()
@@ -408,6 +408,7 @@ class EngagementFlow:
         self._set_phase("resumed")
         self.ui.set_status(session_id=self.session_id, phase="resumed", model=self.config.default_model)
         self._refresh_status(findings=len(findings))
+        replayed_events = self.ui.replay_transcript(self.session_id)
 
         # 1. Replay Agent activity history into Left Panel & enable dual-panel split mode
         self.ui.set_split_mode(True)
@@ -490,13 +491,27 @@ class EngagementFlow:
             ]
             self.ui.update_plan_progress(phase="research", total_steps=len(research_steps), steps_data=steps_data)
 
-        # 3. Replay Full Conversational & Activity History in Right Panel (Discuss)
+        # 3. Replay legacy conversation state only when no ordered UI transcript exists.
+        if not replayed_events:
+            for call in llm_calls:
+                if call.agent != "onboarding":
+                    continue
+                try:
+                    user_msg = _extract_user_message_from_audit(call.request_payload, agent=call.agent)
+                    say = _extract_say_from_audit(call.response_payload)
+                    if user_msg:
+                        self.ui.write_user_message(user_msg)
+                    if say:
+                        self.ui.write_markdown(say, target="discuss")
+                except Exception:
+                    logger.exception("Failed to parse audited onboarding call for legacy replay")
+
         # 3a. Target Scope & Authorization
-        if self.scope_document is not None:
+        if not replayed_events and self.scope_document is not None:
             self.ui.write(_scope_panel(self.scope_document), target="discuss")
 
         # 3b. Reconnaissance History
-        if research:
+        if not replayed_events and research:
             if research.status == "approved":
                 self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance Plan Approved", palette.FOREGROUND)), target="discuss")
                 for step in research_steps:
@@ -507,15 +522,10 @@ class EngagementFlow:
                     self.ui.write_markdown(step_md, target="discuss")
                 if any(step.status == "done" for step in research_steps):
                     self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance complete.", palette.FOREGROUND)), target="discuss")
-            elif research.status == "draft":
-                self.ui.write(
-                    Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance Plan Generated (Pending Review)", palette.FOREGROUND)),
-                    target="discuss",
-                )
 
         # 3c. Testing Execution History & Findings
         matched_finding_ids: set[int] = set()
-        if testing and testing.status == "approved":
+        if not replayed_events and testing and testing.status == "approved":
             try:
                 plan = TestingPlan.model_validate(testing.body_json)
                 all_catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
@@ -551,15 +561,10 @@ class EngagementFlow:
                         self.ui.write_markdown(f"**{outcome.test_ref} Concluded**: `{outcome.status}` — {outcome.notes or ''}", target="discuss")
             except Exception:
                 logger.exception("Failed to replay testing history")
-        elif testing and testing.status == "draft":
-            self.ui.write(
-                Text.assemble(("✦ ", palette.ACCENT), ("Testing Plan Generated (Pending Review)", palette.FOREGROUND)),
-                target="discuss",
-            )
 
         # 3d. Additional unattached findings if any
         unattached = [f for f in findings if f.id not in matched_finding_ids]
-        if unattached:
+        if not replayed_events and unattached:
             self.ui.write_markdown(f"### 🚨 Confirmed Findings ({len(unattached)})\n", target="discuss")
             for f in unattached:
                 sev_str = str(f.severity or "info").upper()
@@ -572,18 +577,51 @@ class EngagementFlow:
                     f_md += f"\n\n**Remediation**: {f.remediation}"
                 self.ui.write_markdown(f_md, target="discuss")
 
-        # 3e. Replay Audited Conversational / Mentor Chat History
-        for call in llm_calls:
-            if call.agent in ("discuss", "onboarding"):
+        # 3e. Replay legacy discussion turns with user directionality.
+        if not replayed_events:
+            for call in llm_calls:
+                if call.agent != "discuss":
+                    continue
                 try:
-                    user_msg = _extract_user_message_from_audit(call.request_payload)
+                    user_msg = _extract_user_message_from_audit(call.request_payload, agent=call.agent)
                     say = _extract_say_from_audit(call.response_payload)
                     if user_msg:
-                        self.ui.write(Text.assemble(("❯ ", palette.ACCENT), (user_msg, palette.FOREGROUND)), target="discuss")
+                        self.ui.write_user_message(user_msg)
                     if say:
                         self.ui.write_markdown(say, target="discuss")
                 except Exception:
-                    logger.exception("Failed to parse audited call for chat replay")
+                    logger.exception("Failed to parse audited discussion call for legacy replay")
+
+        # A persisted draft must be visible before the operator chooses Continue.
+        if research and research.status == "draft":
+            try:
+                draft_plan = ResearchPlan.model_validate(research.body_json)
+                draft_markdown = _plan_document(draft_plan)
+                if f"plan_document:{draft_markdown}" not in replayed_events:
+                    self.ui.mount_collapsible_plan(
+                        f"📋 {draft_plan.title} [Pending Review]",
+                        draft_markdown,
+                    )
+            except Exception:
+                logger.exception("Failed to restore draft research plan")
+                self.ui.write(Text("The saved research plan could not be displayed.", style=palette.ERROR), target="discuss")
+        elif testing and testing.status == "draft":
+            try:
+                draft_plan = TestingPlan.model_validate(testing.body_json)
+                all_tests = await self.repositories.framework_tests.list_for_version(
+                    draft_plan.framework,
+                    draft_plan.framework_version,
+                )
+                catalog = [test for test in all_tests if test.tier in draft_plan.tiers_in_scope]
+                draft_markdown = _plan_document(draft_plan, catalog=catalog)
+                if f"plan_document:{draft_markdown}" not in replayed_events:
+                    self.ui.mount_collapsible_plan(
+                        f"📋 {draft_plan.title} [Pending Review]",
+                        draft_markdown,
+                    )
+            except Exception:
+                logger.exception("Failed to restore draft testing plan")
+                self.ui.write(Text("The saved testing plan could not be displayed.", style=palette.ERROR), target="discuss")
 
         # 3f. Reconstruct session message history for continuity & prefix cache warm-up
         reconstructed_msgs: list[ModelMessage] = []
@@ -628,6 +666,22 @@ class EngagementFlow:
                     ModelResponse(parts=[TextPart(content="Testing progress and confirmed findings registered.")])
                 )
         self._session_history = reconstructed_msgs
+
+        # Restoring history must never trigger model calls or testing. Wait for
+        # an explicit message before entering any of the continuation branches.
+        self.ui.set_execution_state("idle")
+        if hasattr(self.ui, "emit"):
+            self.ui.emit("resume_waiting", {"waiting": True})
+        try:
+            reply = await self._read_input("Welcome back. Your history is ready. Choose Continue when you're ready, or tell me what you'd like to do.", placeholder="Ask a question, or type continue")
+        finally:
+            if hasattr(self.ui, "emit"):
+                self.ui.emit("resume_waiting", {"waiting": False})
+        if reply.strip().lower() != "continue":
+            if reply.strip():
+                await self.handle_live_message(reply)
+            await self.command_loop()
+            return
 
         # 4. Prompt to continue or resume exact step
         # Case A: Research plan was generated and is pending review (draft)
@@ -791,10 +845,10 @@ class EngagementFlow:
         card = None
         try:
             body = Text()
-            body.append(f"{purpose}\n", style=palette.FOREGROUND)
+            body.append(f"{purpose}\n\n", style=palette.FOREGROUND)
             if target:
-                body.append(f"target   {target}\n", style=palette.MUTED)
-            body.append(f"$ {command}", style=palette.ACCENT)
+                body.append(f"**Target**: `{target}`\n\n", style=palette.MUTED)
+            body.append(f"```bash\n{command}\n```", style=palette.ACCENT)
             card = self.ui.write(Panel(body, title="Action Needs Approval", box=box.SIMPLE, border_style=palette.WARNING), target="discuss")
             choice = await self._choose(
                 "Permission decision",
@@ -1156,10 +1210,6 @@ class EngagementFlow:
             thinking_level=self.config.thinking_level,
         )
         self._session_row_created = True
-        # Onboarding LLM turns happen before the session row exists (and before
-        # authorization), so their usage is persisted only now that the FK target
-        # is present. The per-call audit table has no such dependency.
-        await self._persist_usage()
         self.engagement = engagement
         self.scope_document = document
         self.scope_gate = build_gate(document)
@@ -1197,10 +1247,7 @@ class EngagementFlow:
     async def _onboard_chat(self) -> ScopeDocument:
         """Conversational onboarding driven by the concierge agent."""
         agent = build_onboarding_agent(self.config.default_model, self.config.opencode_api_key)
-        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Let's set up your target.", palette.FOREGROUND)))
-        self.ui.write(Text("  Tell me what you'd like to test (for example, a URL like http://localhost:3000, a host, or an IP).", style=palette.DIM))
-        self.ui.write(Text("  We'll map it out together, plan our tests, and walk through each step.", style=palette.DIM))
-        self.ui.write(Text("  What target would you like to explore today?"))
+        self.ui.write_markdown("Let's set up your target together.\n\nShare the URL, host, or IP address you'd like to test. We'll confirm the scope and permissions, then work through the plan step by step.\n\nWhat would you like to explore?")
         user = await self._read_input("Your reply")
         for turn_idx in range(ONBOARDING_TURNS):
             path = _existing_scope_file(user)
@@ -1542,10 +1589,8 @@ class EngagementFlow:
 
     async def _ensure_session_row(self) -> None:
         """Record the session at the first real message, before any engagement exists."""
-        if self.engagement is not None:
-            await self.repositories.sessions.touch(self.session_id)
-            return
         if self._session_row_created:
+            await self.repositories.sessions.touch(self.session_id)
             return
         await self.repositories.sessions.create(
             session_id=self.session_id,
@@ -2443,19 +2488,6 @@ class EngagementFlow:
             retention=self.config.cache_retention,
         )
 
-    async def _persist_usage(self) -> None:
-        """Persist accumulated token usage once the session row exists."""
-        if self.usage.requests == 0:
-            return
-        await self.repositories.usage.add(
-            session_id=self.session_id,
-            requests=self.usage.requests,
-            input_tokens=self.usage.input_tokens,
-            output_tokens=self.usage.output_tokens,
-            cache_read_tokens=self.usage.cache_read_tokens,
-            cache_write_tokens=self.usage.cache_write_tokens,
-        )
-
     async def _run_agent(self, coro):
         plan, usage, messages = await coro
         self.usage.record(usage)
@@ -2634,6 +2666,14 @@ def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -
         "",
         "---",
         "",
+        "## Plan Flow",
+        "",
+        "```mermaid",
+        *_plan_mermaid_lines(plan, catalog),
+        "```",
+        "",
+        "---",
+        "",
     ]
     if isinstance(plan, TestingPlan):
         framework_label = f"{plan.framework} v{plan.framework_version}"
@@ -2745,6 +2785,33 @@ def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -
     return "\n".join(lines)
 
 
+def _plan_mermaid_lines(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -> list[str]:
+    """Build a compact Mermaid flow for the rendered plan document."""
+    if isinstance(plan, ResearchPlan):
+        lines = ['flowchart TD', '    scope["Authorized scope"]']
+        previous = "scope"
+        for index, step in enumerate(sorted(plan.steps, key=lambda item: item.ordinal), start=1):
+            node = f"step{index}"
+            title = re.sub(r"\s+", " ", step.title).strip().replace('"', "&quot;")
+            lines.append(f'    {node}["{step.ordinal}. {title}"]')
+            lines.append(f"    {previous} --> {node}")
+            previous = node
+        lines.append('    evidence["Evidence & coverage"]')
+        lines.append(f"    {previous} --> evidence")
+        return lines
+
+    framework = re.sub(r"\s+", " ", f"{plan.framework} v{plan.framework_version}").strip().replace('"', "&quot;")
+    inventory = f"{len(catalog)} framework tests" if catalog is not None else "Framework test inventory"
+    return [
+        "flowchart LR",
+        '    scope["Authorized scope"]',
+        f'    framework["{framework}"]',
+        f'    inventory["{inventory}"]',
+        '    evidence["Evidence & coverage"]',
+        "    scope --> framework --> inventory --> evidence",
+    ]
+
+
 def _bullet_list(items: list[str]) -> str:
     """Render a list as Markdown bullets, or a placeholder when empty."""
     if not items:
@@ -2833,94 +2900,74 @@ def _help_table() -> Table:
     return table
 
 
-def _extract_user_message_from_audit(request_payload: str) -> str | None:
-    """Extract human user prompt text from audited LLM request messages."""
+def _extract_user_message_from_audit(request_payload: str, *, agent: str) -> str | None:
+    """Extract only the operator-authored portion of an audited agent request."""
     if not request_payload:
         return None
-    system_prefixes = (
-        "Authorized scope",
-        "Active engagement",
-        "All reconnaissance",
-        "Produce a research plan",
-        "Produce a testing plan",
-        "Confirmed findings",
-    )
     try:
         data = json.loads(request_payload)
-        if isinstance(data, list):
-            for msg in reversed(data):
-                if isinstance(msg, dict):
-                    parts = msg.get("parts", [])
-                    for p in reversed(parts):
-                        if isinstance(p, dict) and p.get("part_kind") == "user-prompt":
-                            content = p.get("content", "")
-                            if isinstance(content, str):
-                                if "User message:\n" in content:
-                                    return content.split("User message:\n", 1)[1].strip()
-                                trimmed = content.strip()
-                                if not any(trimmed.startswith(prefix) for prefix in system_prefixes):
-                                    return trimmed
-                                return None
-        elif isinstance(data, dict):
-            parts = data.get("parts", [])
-            for p in reversed(parts):
-                if isinstance(p, dict) and p.get("part_kind") == "user-prompt":
-                    content = p.get("content", "")
-                    if isinstance(content, str):
-                        if "User message:\n" in content:
-                            return content.split("User message:\n", 1)[1].strip()
-                        trimmed = content.strip()
-                        if not any(trimmed.startswith(prefix) for prefix in system_prefixes):
-                            return trimmed
-                        return None
-    except Exception:
-        pass
-    if "User message:\n" in request_payload:
-        try:
-            extracted = request_payload.split("User message:\n", 1)[1]
-            for delim in ('"}', '",', '"', '\n\n'):
-                if delim in extracted:
-                    extracted = extracted.split(delim, 1)[0]
-            return extracted.replace("\\n", "\n").replace('\\"', '"').strip()
-        except Exception:
-            pass
+    except (json.JSONDecodeError, TypeError):
+        logger.info("Skipping malformed audited %s request during legacy replay", agent)
+        return None
+    messages = data if isinstance(data, list) else [data]
+    for message in reversed(messages):
+        if not isinstance(message, dict):
+            continue
+        parts = message.get("parts")
+        if not isinstance(parts, list):
+            continue
+        for part in reversed(parts):
+            if not isinstance(part, dict) or part.get("part_kind") != "user-prompt":
+                continue
+            content = part.get("content")
+            if not isinstance(content, str):
+                continue
+            for marker in ("User message:\n", "Operator message:\n"):
+                if marker in content:
+                    return content.rsplit(marker, 1)[1].strip() or None
+            trimmed = content.strip()
+            if agent == "onboarding" and not trimmed.startswith(("# Task:", "# Milestone:")):
+                return trimmed or None
+            return None
     return None
 
 
+def _say_from_audit_value(value: object) -> str | None:
+    """Return a structured ``say`` field without treating free-form reasoning as output."""
+    if isinstance(value, dict):
+        say = value.get("say")
+        return say if isinstance(say, str) and say.strip() else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        nested = json.loads(value)
+    except json.JSONDecodeError:
+        return None
+    return _say_from_audit_value(nested)
+
+
 def _extract_say_from_audit(response_payload: str | None) -> str | None:
-    """Extract assistant reply text from audited LLM response payload."""
+    """Extract structured assistant narrative while excluding thinking parts."""
     if not response_payload:
         return None
     try:
         data = json.loads(response_payload)
-        if isinstance(data, dict):
-            parts = data.get("parts", [])
-            for p in parts:
-                if isinstance(p, dict):
-                    content = p.get("content")
-                    if isinstance(content, str):
-                        try:
-                            nested = json.loads(content)
-                            if isinstance(nested, dict) and "say" in nested and nested["say"]:
-                                return nested["say"]
-                        except Exception:
-                            if content.strip():
-                                return content
-                    elif isinstance(content, dict) and "say" in content and content["say"]:
-                        return content["say"]
-                    args = p.get("args") or p.get("arguments")
-                    if isinstance(args, str):
-                        try:
-                            nested_args = json.loads(args)
-                            if isinstance(nested_args, dict) and "say" in nested_args and nested_args["say"]:
-                                return nested_args["say"]
-                        except Exception:
-                            pass
-                    elif isinstance(args, dict) and "say" in args and args["say"]:
-                        return args["say"]
-            if "say" in data and data["say"]:
-                return data["say"]
-    except Exception:
-        pass
+    except (json.JSONDecodeError, TypeError):
+        logger.info("Skipping malformed audited response during legacy replay")
+        return None
+    if not isinstance(data, dict):
+        return None
+    direct = _say_from_audit_value(data)
+    if direct:
+        return direct
+    parts = data.get("parts")
+    if not isinstance(parts, list):
+        return None
+    for part in parts:
+        if not isinstance(part, dict) or part.get("part_kind") in {"thinking", "reasoning"}:
+            continue
+        for field in ("args", "arguments", "content"):
+            say = _say_from_audit_value(part.get(field))
+            if say:
+                return say
     return None
-
