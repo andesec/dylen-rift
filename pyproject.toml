@@ -5,6 +5,7 @@ description = "Console-based pentesting suite that performs the pentest in front
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx>=0.28,<1",
     # v2 bundles the OpenAI + Anthropic SDKs as core (covers chat + responses wire shapes).
     "pydantic-ai>=1.0",
     "sqlalchemy[asyncio]>=2.0",

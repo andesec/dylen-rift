@@ -583,6 +583,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },
+    { name = "httpx" },
     { name = "pydantic-ai" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -604,6 +605,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.13" },
     { name = "asyncpg", specifier = ">=0.29" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "pydantic-ai", specifier = ">=1.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6.0" },

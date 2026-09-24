@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ArrowUp, Square, CaretDown as ChevronDown, CaretRight as ChevronRight, CircleNotch as Loader2, Copy, Check, Shield, ShieldCheck, Hand, ListBullets, ArrowRight, Compass, UserCircle, Info, Brain, Play, ClipboardText } from '@phosphor-icons/react';
+import { ArrowUp, ArrowDown, CaretDown as ChevronDown, CaretRight as ChevronRight, CircleNotch as Loader2, Copy, Check, Shield, ShieldCheck, Hand, ListBullets, ArrowRight, Compass, UserCircle, Info, Brain, Play, ClipboardText } from '@phosphor-icons/react';
 import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption } from '../types';
 import { MarkdownContent } from './MarkdownContent';
+import { CodeEditor } from './CodeEditor';
 import { ModelItem, ModelPickerPopover, getModelReasoningLevels } from './ModelPickerPopover';
 import { ApprovalModal } from './ApprovalModal';
 import { SelectListModal } from './SelectListModal';
@@ -15,6 +16,7 @@ interface ChatViewProps {
   resumeWaiting: boolean;
   pendingPrompt: PendingPrompt | null;
   pendingChoice?: PendingChoice | null;
+  approvalContext?: { purpose: string; target?: string; command: string; verdict: string } | null;
   pendingSelectList?: { requestId: string; title: string; options: ChoiceOption[] } | null;
   activityMessage: string | null;
   isThinking: boolean;
@@ -32,6 +34,7 @@ interface ChatViewProps {
   onSelectChoice?: (requestId: string, key: string) => void;
   onSelectListOption?: (requestId: string, key: string | null) => void;
   onStopExecution?: () => void;
+  onOpenActivity: (actionId: number) => void;
 }
 
 const SLASH_COMMANDS = [
@@ -41,18 +44,17 @@ const SLASH_COMMANDS = [
   { command: '/test', desc: 'Open the testing workflow' },
   { command: '/report', desc: 'Create a report from this engagement' },
   { command: '/usage', desc: 'Review model usage and cache hits' },
-  { command: '/help', desc: 'See available commands' },
 ];
 
 const PERMISSIONS = [
-  { id: 'ask' as const, name: 'Ask for approval', desc: 'Review tool actions before they run.' },
-  { id: 'auto' as const, name: 'Automatic · in scope', desc: 'Allow eligible actions inside the authorized scope.' },
-  { id: 'configured' as const, name: 'Configured rules', desc: 'Use your saved permission rules.' },
+  { id: 'auto' as const, name: 'Standard policy', desc: 'Run bounded discovery automatically; review shell actions.' },
+  { id: 'ask' as const, name: 'Always ask', desc: 'Review every permitted action before it runs.' },
 ];
 
 /** Keep a generated plan beside its review controls in the conversation. */
 const InlinePlanMessage: React.FC<{ message: MessageItem }> = ({ message }) => {
   const [isOpen, setIsOpen] = useState(!message.collapsed);
+  const [view, setView] = useState<'rendered' | 'markdown'>('rendered');
   const title = (message.title || 'Plan').replace(/^▶\s*/, '').replace(/^📋\s*/, '');
 
   useEffect(() => {
@@ -67,11 +69,12 @@ const InlinePlanMessage: React.FC<{ message: MessageItem }> = ({ message }) => {
           <span className="inline-plan-meta"><time>{message.timestamp}</time>{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
         </summary>
         <div className="inline-plan-document markdown-body">
+          <div className="editor-tabs" role="tablist" aria-label="Plan view"><button type="button" role="tab" aria-selected={view === 'rendered'} onClick={() => setView('rendered')}>View</button><button type="button" role="tab" aria-selected={view === 'markdown'} onClick={() => setView('markdown')}>Markdown</button></div>
           {message.thinking && <details className="inline-plan-thinking">
             <summary><span><Brain size={14} />Thoughts</span><ChevronRight size={13} /></summary>
             <div className="reasoning-content">{message.thinking}</div>
           </details>}
-          <MarkdownContent>{message.text}</MarkdownContent>
+          {view === 'rendered' ? <MarkdownContent>{message.text}</MarkdownContent> : <CodeEditor value={message.text} language="markdown" readOnly />}
         </div>
       </details>
     </article>
@@ -79,8 +82,10 @@ const InlinePlanMessage: React.FC<{ message: MessageItem }> = ({ message }) => {
 };
 
 /** Conversation, decisions, and composition share one readable column. */
-export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, messages, isOnboarding, resumeWaiting, pendingPrompt, pendingChoice = null, pendingSelectList = null, activityMessage, isThinking, thinkingBuffer, modelName, thinkingLevel = 'xhigh', permissionsPreset, models, executionState = 'idle', onSelectModel, onSelectThinkingLevel, onSelectPermissionPreset, onSendPrompt, onDirectMessage, onSelectChoice, onSelectListOption, onStopExecution }) => {
+export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, messages, isOnboarding, resumeWaiting, pendingPrompt, pendingChoice = null, approvalContext = null, pendingSelectList = null, activityMessage, isThinking, thinkingBuffer, modelName, thinkingLevel = 'medium', permissionsPreset, models, executionState = 'idle', onSelectModel, onSelectThinkingLevel, onSelectPermissionPreset, onSendPrompt, onDirectMessage, onSelectChoice, onSelectListOption, onStopExecution, onOpenActivity }) => {
   const [inputText, setInputText] = useState('');
+  const [liveThinkingOpen, setLiveThinkingOpen] = useState(true);
+  const [isFollowing, setIsFollowing] = useState(true);
   const [openThinkingMap, setOpenThinkingMap] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -118,13 +123,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
   useEffect(() => {
     const feed = feedRef.current;
     if (!followTranscript.current || !feed) return;
-    const latestMessage = messages[messages.length - 1];
-    if (latestMessage?.kind === 'plan' && !latestMessage.collapsed) {
-      feed.querySelector(`[data-plan-id="${latestMessage.id}"]`)?.scrollIntoView({ block: 'start' });
-      return;
-    }
     feed.scrollTop = feed.scrollHeight;
-  }, [messages, thinkingBuffer, activityMessage]);
+  }, [messages, thinkingBuffer, activityMessage, pendingChoice]);
 
   useEffect(() => {
     /** Close menus without intercepting approval or text-input shortcuts. */
@@ -155,12 +155,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
 
   /** A pending decision must be answered through its explicit choice controls. */
   const handleSubmit = () => {
-    if (!inputText.trim() || hasDecision) return;
-    if (pendingPrompt) onSendPrompt(pendingPrompt.id, inputText.trim());
+    if (!inputText.trim() || pendingSelectList) return;
+    if (pendingPrompt && !pendingChoice) onSendPrompt(pendingPrompt.id, inputText.trim());
     else onDirectMessage(inputText.trim());
     setInputText('');
     setOpenMenu(null);
     followTranscript.current = true;
+    setIsFollowing(true);
   };
 
   /** Report clipboard success only after the platform confirms the write. */
@@ -180,7 +181,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
     <section className="chat-workspace" aria-label="Engagement conversation">
       <div className="transcript-scroll" ref={feedRef} onScroll={() => {
         const feed = feedRef.current;
-        if (feed) followTranscript.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+        if (feed) { const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; followTranscript.current = nearBottom; setIsFollowing(nearBottom); }
       }}>
         <div className={`conversation-column ${isIntroduction ? 'is-introduction' : ''}`}>
           {isIntroduction && (
@@ -190,7 +191,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
               <p>Start with a target. We’ll define the scope, build a plan, and work through it together.</p>
               <div className="welcome-actions">
                 <button type="button" onClick={() => prepareDraft('I’d like to test ')}>Set up a target<ArrowRight size={15} /></button>
-                <button type="button" onClick={() => prepareDraft('/help')}>Explore commands<ArrowRight size={15} /></button>
+                <button type="button" onClick={() => { setOpenMenu('commands'); textareaRef.current?.focus(); }}>Explore commands<ArrowRight size={15} /></button>
               </div>
               <div className="workflow-guide">
                 <span><b>01</b> Define scope</span><span><b>02</b> Review the plan</span><span><b>03</b> Test & learn</span>
@@ -199,8 +200,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
           )}
           {messages.map((message) => {
             if (message.kind === 'plan') return <InlinePlanMessage key={message.id} message={message} />;
+            if (message.kind === 'step_result') {
+              const content = <><span className={`step-result-status status-${message.status === 'ok' || message.status === 'recorded' ? 'success' : message.status === 'skipped' || message.status === 'skipped_by_user' ? 'warning' : 'danger'}`} aria-hidden="true">{message.status === 'ok' || message.status === 'recorded' ? <Check size={14} /> : <Info size={14} />}</span><span className="step-result-copy"><strong>Step {message.ordinal}: {message.title}</strong><small>{message.text}</small></span>{message.actionId != null && <ArrowRight size={15} aria-hidden="true" />}</>;
+              return <article key={message.id} className="transcript-message message-agent step-result-message"><div className="message-meta"><div className="message-avatar" aria-hidden="true"><img src={dylenLogo} alt="" /></div><time>{message.timestamp}</time></div>{message.actionId != null ? <button type="button" className="message-bubble step-result-button" onClick={() => onOpenActivity(message.actionId!)} title="Show this step in Activity" aria-label={`Show step ${message.ordinal}: ${message.title} in Activity`}>{content}</button> : <div className="message-bubble step-result-button">{content}</div>}</article>;
+            }
             // Thinking remains open until its response arrives, then defaults closed.
-            const thinkingOpen = !message.text || Boolean(openThinkingMap[message.id]);
+            const thinkingOpen = openThinkingMap[message.id] ?? true;
             const speaker = message.sender === 'user' ? 'You' : message.sender === 'coach' ? 'Mentor' : message.sender === 'system' ? 'System' : 'Dylen Pen Tester';
             return (
             <article key={message.id} className={`transcript-message message-${message.sender}`} aria-label={`Message from ${speaker}`}>
@@ -211,8 +216,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
               <div className="message-bubble">
               {message.thinking && (
                 <div className="reasoning-block">
-                  <button type="button" className="reasoning-toggle" disabled={!message.text} aria-expanded={thinkingOpen} onClick={() => setOpenThinkingMap((previous) => ({ ...previous, [message.id]: !previous[message.id] }))}>
-                    <Brain size={14} />{message.text ? 'Thoughts' : 'Thinking…'}{message.text && (thinkingOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
+                  <button type="button" className="reasoning-toggle" aria-expanded={thinkingOpen} onClick={() => setOpenThinkingMap((previous) => ({ ...previous, [message.id]: !thinkingOpen }))}>
+                    <Brain size={14} />{message.text ? 'Thoughts' : 'Thinking…'}{thinkingOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                   </button>
                   {thinkingOpen && <div className="reasoning-content">{message.thinking}</div>}
                 </div>
@@ -235,13 +240,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
               <div className="message-avatar" aria-hidden="true"><img src={dylenLogo} alt="" /></div>
               <div className="message-bubble thinking-state">
                 <span><Loader2 size={14} className="animate-spin" />Thinking…</span>
-                {thinkingBuffer && <div className="reasoning-content live-thinking">{thinkingBuffer}</div>}
+                <button type="button" className="reasoning-toggle" aria-expanded={liveThinkingOpen} onClick={() => setLiveThinkingOpen((open) => !open)}>{liveThinkingOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Live reasoning</button>
+                {liveThinkingOpen && thinkingBuffer && <div className="reasoning-content live-thinking">{thinkingBuffer}</div>}
               </div>
             </article>
           )}
           {activityMessage && <div className="activity-status" role="status"><Loader2 size={14} className="animate-spin" />{activityMessage}</div>}
         </div>
       </div>
+      {!isFollowing && <button type="button" className="continue-bottom" onClick={() => { followTranscript.current = true; setIsFollowing(true); if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight; }}><ArrowDown size={14} />Continue to bottom</button>}
       <div className="composer-area" ref={composerRef}>
         <div className="composer-column">
           {resumeWaiting && <div className="resume-notice" role="status">
@@ -249,7 +256,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
             <button type="button" className="quiet-button" disabled={!pendingPrompt || hasDecision} onClick={() => { if (pendingPrompt) onSendPrompt(pendingPrompt.id, 'continue'); }}><Play size={14} />Continue</button>
           </div>}
           {copyError && <p className="composer-notice" role="status">{copyError}</p>}
-          {pendingChoice && onSelectChoice && <ApprovalModal pendingChoice={pendingChoice} onSelectChoice={onSelectChoice} />}
+          {pendingChoice && onSelectChoice && <ApprovalModal pendingChoice={pendingChoice} context={approvalContext} onSelectChoice={onSelectChoice} />}
           {pendingSelectList && onSelectListOption && <SelectListModal requestId={pendingSelectList.requestId} title={pendingSelectList.title} options={pendingSelectList.options} onSelect={onSelectListOption} />}
           <div className="composer-box">
             {openMenu === 'commands' && (
@@ -268,7 +275,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
               id="engagement-message"
               rows={2}
               value={inputText}
-              disabled={hasDecision}
+              disabled={Boolean(pendingSelectList)}
               onChange={(event) => {
                 setInputText(event.target.value);
                 setOpenMenu(event.target.value.startsWith('/') ? 'commands' : null);
@@ -279,7 +286,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                   handleSubmit();
                 }
               }}
-              placeholder={hasDecision ? 'Choose an option above to continue' : pendingPrompt?.placeholder || pendingPrompt?.prompt || (isIntroduction ? 'Enter a URL, host, or IP address…' : 'Ask a question or guide the next step…')}
+              placeholder={pendingChoice ? 'Ask why, or guide the next step. This does not approve the action.' : pendingPrompt?.placeholder || pendingPrompt?.prompt || (isIntroduction ? 'Enter a URL, host, or IP address…' : 'Ask a question or guide the next step…')}
             />
             <div className="composer-toolbar">
               <div className="composer-tools">
@@ -297,7 +304,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                           {preset.id === permissionsPreset.toLowerCase() && <Check size={15} />}
                         </button>
                       ))}
-                      <p className="permission-note">Scope checks always apply. Destructive and stealth actions still require approval.</p>
+                      <p className="permission-note">Scope and policy checks always apply. A denied action cannot be approved from this menu.</p>
                     </div>
                   )}
                 </div>
@@ -311,11 +318,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                   </button>
                   <ModelPickerPopover isOpen={openMenu === 'models'} models={models} currentModelId={modelName} thinkingLevel={thinkingLevel} onClose={() => setOpenMenu(null)} onSelectModel={onSelectModel} onSelectThinkingLevel={onSelectThinkingLevel} />
                 </div>
-                {isRunning && onStopExecution ? (
-                  <button type="button" className="send-button" aria-label="Stop execution" title="Stop execution" onClick={onStopExecution}><Square size={13} weight="fill" /></button>
-                ) : (
-                  <button type="button" className="send-button" aria-label="Send message" title="Send (Enter). Shift + Enter for a new line." disabled={!inputText.trim() || hasDecision} onClick={handleSubmit}><ArrowUp size={18} /></button>
-                )}
+                <button type="button" className="send-button" aria-label="Send message" title="Send (Enter). Shift + Enter for a new line." disabled={!inputText.trim() || Boolean(pendingSelectList)} onClick={handleSubmit}><ArrowUp size={18} /></button>
               </div>
             </div>
           </div>

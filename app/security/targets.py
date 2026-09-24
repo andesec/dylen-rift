@@ -62,6 +62,13 @@ NETWORK_TOOLS = {
     "whatweb",
 }
 
+# These tools have destination-bearing arguments that this parser can audit.
+# Other known network tools remain classified as network-capable and fail closed.
+AUDITABLE_NETWORK_TOOLS = {"curl", "nmap", "dig", "host", "nslookup", "ping", "ping6", "traceroute", "tracepath", "nc", "ncat", "netcat", "openssl"}
+
+# Local analysis commands with no facility for running an arbitrary program.
+LOCAL_TOOLS = {"cat", "head", "tail", "grep", "rg", "cut", "uniq", "wc", "tr", "file", "strings", "xxd", "base64", "sha256sum", "shasum", "jq", "ls", "pwd"}
+
 # Interpreters can reach the network but the destination is not statically visible.
 INTERPRETERS = {"python", "python3", "python2", "perl", "node", "php", "ruby", "lua", "irb", "pwsh", "powershell"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh"}
@@ -97,6 +104,14 @@ def primary_tool(command: str) -> str | None:
     return _basename(commands[0][0])
 
 
+def bounded_dns_lookup_host(command: str) -> str | None:
+    """Recognize only the fixed, single-host DNS lookup eligible for policy approval."""
+    match = re.fullmatch(r"dig \+short \+time=5 \+tries=1 (?:A|AAAA) ([A-Za-z0-9.-]+)", command.strip())
+    if match is None or classify_target(match.group(1)) != "domain":
+        return None
+    return match.group(1).lower()
+
+
 def analyze_command(command: str) -> TargetAnalysis:
     """Analyze a command for network targets and opaque destination constructs."""
     analysis = TargetAnalysis()
@@ -123,6 +138,40 @@ def analyze_command(command: str) -> TargetAnalysis:
             return analysis
         if tool in SHELLS and _has_flag(tokens, "-c"):
             analysis.opaque_reason = f"shell '{tool} -c' can reach the network without a static destination"
+            return analysis
+
+        if tool not in NETWORK_TOOLS and tool not in LOCAL_TOOLS:
+            analysis.opaque_reason = f"tool '{tool}' is not in the destination-auditable command set"
+            return analysis
+        if tool in NETWORK_TOOLS and tool not in AUDITABLE_NETWORK_TOOLS:
+            analysis.opaque_reason = f"tool '{tool}' has destination options that cannot be proven from this command"
+            return analysis
+        if tool == "rg" and any(token == "--pre" or token.startswith("--pre=") for token in tokens[1:]):
+            analysis.opaque_reason = "ripgrep preprocessor can execute an unaudited command"
+            return analysis
+        if tool == "curl" and any(token.startswith("-K") or token in {"--config", "--next", "--libcurl"} or token.startswith(("--config=", "--next=")) for token in tokens[1:]):
+            analysis.opaque_reason = "curl config or chained requests can hide additional destinations"
+            return analysis
+        if tool == "nmap" and any(token.startswith("-iL") or token in {"--script", "--script-args", "--proxies"} or token.startswith(("--script=", "--script-args=", "--proxies=")) for token in tokens[1:]):
+            analysis.opaque_reason = "nmap input files, scripts, or proxies can hide additional destinations"
+            return analysis
+        if tool in {"nc", "ncat", "netcat"} and any(token in {"-e", "-c", "--exec", "--sh-exec", "--proxy"} for token in tokens[1:]):
+            analysis.opaque_reason = "netcat execution or proxy options can reach unaudited destinations"
+            return analysis
+
+        if tool == "wget":
+            analysis.opaque_reason = "wget redirects cannot be rechecked before execution; use typed HTTP discovery"
+            return analysis
+        if tool == "curl":
+            lowered = [token.lower() for token in tokens[1:]]
+            if _has_flag(tokens, "-L") or any(token in {"--location", "--location-trusted", "--resolve", "--connect-to", "--proxy", "-x", "--unix-socket", "--request-target"} or token.startswith(("--resolve=", "--connect-to=", "--proxy=", "--location=")) for token in lowered):
+                analysis.opaque_reason = "curl redirect, proxy, or destination override cannot be rechecked before execution"
+                return analysis
+            if any(token.lower().startswith(("host:", "host=")) for token in tokens[1:]):
+                analysis.opaque_reason = "Host header override can change the logical target"
+                return analysis
+        if tool in {"http", "https", "httpie"} and "--follow" in tokens:
+            analysis.opaque_reason = "HTTP redirects cannot be rechecked before execution"
             return analysis
 
         if _has_wildcard_redirect(tokens):

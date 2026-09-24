@@ -54,8 +54,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium \
     chromium-driver \
     curl \
+    bind9-dnsutils \
     net-tools \
     procps \
+    bubblewrap \
+    zsh \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/.venv /app/.venv
@@ -84,8 +87,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium \
     chromium-driver \
     curl \
+    bind9-dnsutils \
     net-tools \
     procps \
+    bubblewrap \
+    zsh \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv

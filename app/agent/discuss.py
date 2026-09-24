@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pydantic_ai import Agent
 
 from app.agent.deps import build_agent
-from app.agent.prompts import DISCUSS_SYSTEM, render_research_observations, render_scope
+from app.agent.prompts import DISCUSS_SYSTEM, load_prompt, render_research_observations, render_scope
 from app.agent.schemas import DiscussTurnOutput, UnifiedTurn
 from app.security.scope import ScopeEntry
 
@@ -15,6 +15,11 @@ from app.security.scope import ScopeEntry
 def build_discuss_agent(model_id: str, api_key: str) -> Agent:
     """Build the conversational security lead agent."""
     return build_agent(model_id, api_key, DISCUSS_SYSTEM, DiscussTurnOutput, deps_type=type(None))
+
+
+def build_script_review_agent(model_id: str, api_key: str) -> Agent:
+    """Build a discussion agent that only explains saved engagement files."""
+    return build_agent(model_id, api_key, DISCUSS_SYSTEM + "\n\n" + load_prompt("script_review"), DiscussTurnOutput, deps_type=type(None))
 
 
 def build_unified_agent(model_id: str, api_key: str) -> Agent:
@@ -30,12 +35,17 @@ def render_discuss_context(
     observations: Sequence[str] | None = None,
     findings_count: int = 0,
     tests_summary: str | None = None,
+    investigation_state: dict | None = None,
+    experience: str = "professional",
 ) -> str:
     """Render full running engagement context for the discussion agent."""
     parts = [
         render_scope(entries, default_criticality),
         f"Active engagement phase: {phase}",
+        f"Experience: {experience}",
     ]
+    if investigation_state:
+        parts.append(f"Current investigation state: {investigation_state}")
     if findings_count:
         parts.append(f"Confirmed findings so far: {findings_count}")
     if tests_summary:

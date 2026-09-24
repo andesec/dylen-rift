@@ -12,29 +12,30 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.settings import ModelSettings
-from rich.text import Text
 
 from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.prompts import EXECUTOR_SYSTEM, matching_skill_material
 from app.agent.schemas import (
+    Action,
     AgentDecision,
     FindingAction,
     FinishAction,
+    HttpAction,
     RecordTestAction,
     ShellAction,
     action_from_json,
 )
 from app.agent.streaming import run_agent_streamed, sanitize_history
+from app.security.redaction import redact
 from app.storage.models import FrameworkTest, PlanStep
 from app.storage.repositories import Repositories
 from app.tools.dispatch import ActionDispatcher, Observation
-from app.ui import palette
 from app.ui.base import UI
 
 logger = logging.getLogger(__name__)
@@ -67,20 +68,23 @@ async def execute_plan(
     repositories: Repositories,
     ui: UI,
     stop_on_failure: bool = False,
+    progress_steps: Sequence[PlanStep] | None = None,
 ) -> ExecutionSummary:
     """Dispatch each approved plan step in order and record its outcome."""
     summary = ExecutionSummary()
     sorted_steps = sorted(steps, key=lambda item: item.ordinal)
+    visible_steps = sorted(progress_steps or steps, key=lambda item: item.ordinal)
+    progress_index = {step.id: index for index, step in enumerate(visible_steps)}
     steps_data = [
         {
             "ordinal": s.ordinal,
             "title": s.title,
-            "status": "pending",
+            "status": s.status,
             "duration_ms": 0,
         }
-        for s in sorted_steps
+        for s in visible_steps
     ]
-    ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+    ui.update_plan_progress(phase=phase, total_steps=len(visible_steps), steps_data=steps_data)
     ui.set_execution_state("running")
 
     try:
@@ -90,17 +94,18 @@ async def execute_plan(
                 if ui.is_pause_requested():
                     ui.clear_pause_request()
                     ui.set_execution_state("paused")
-                    ui.write(Text("Research paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_agent("Research paused by user.")
                     ui.write_markdown("**Research Paused**: Execution paused at your request.", target="discuss")
                 if ui.is_stop_requested():
                     ui.clear_stop_request()
                     ui.set_execution_state("idle")
-                    ui.write(Text("Research stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_agent("Research stopped by user.")
                     ui.write_markdown("**Research Stopped**: Execution stopped at your request.", target="discuss")
                 return summary
 
-            steps_data[position]["status"] = "running"
-            ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+            display_position = progress_index[step.id]
+            steps_data[display_position]["status"] = "running"
+            ui.update_plan_progress(phase=phase, total_steps=len(visible_steps), steps_data=steps_data)
             started_step = time.monotonic()
             ui.activity(f"{phase.capitalize()} {step.ordinal}: {step.title[:25]}…")
 
@@ -109,33 +114,53 @@ async def execute_plan(
                 step_md += f"\n\n*Objective*: {step.purpose}"
             if step.expected_info:
                 step_md += f"\n\n*Signal to observe*: {step.expected_info}"
-            ui.write_markdown(step_md, target="discuss")
+            if dispatcher.experience == "learning":
+                ui.write_markdown(step_md, target="discuss")
             try:
                 action = action_from_json(step.action_json)
             except Exception:
                 logger.exception("Stored plan step action could not be parsed")
                 await repositories.plans.set_step_status(step.id, "error", "invalid stored action")
-                steps_data[position]["status"] = "error"
-                ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+                steps_data[display_position]["status"] = "error"
+                ui.update_plan_progress(phase=phase, total_steps=len(visible_steps), steps_data=steps_data)
                 continue
+
+            if isinstance(action, ShellAction):
+                current_action = redact(action.command)
+            elif isinstance(action, HttpAction):
+                current_action = redact(f"{action.method} {action.url}")
+            else:
+                current_action = action.kind.upper()
+
+            await dispatcher.publish_state(
+                objective=step.title,
+                hypothesis=step.purpose,
+                expected_signal=step.expected_info or "",
+                current_action=current_action,
+                next_proposed_step=sorted_steps[position + 1].title if position + 1 < len(sorted_steps) else "Review the evidence and choose testing priorities",
+                next_checkpoint="After this observation",
+                scope=step.target or "authorized engagement",
+                experience=dispatcher.experience,
+                status="running",
+            )
 
             if ui.is_pause_requested() or ui.is_stop_requested():
                 summary.stopped_early = True
                 if ui.is_pause_requested():
                     ui.clear_pause_request()
                     ui.set_execution_state("paused")
-                    ui.write(Text("Research paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_agent("Research paused by user.")
                     ui.write_markdown("**Research Paused**: Execution paused at your request.", target="discuss")
                 if ui.is_stop_requested():
                     ui.clear_stop_request()
                     ui.set_execution_state("idle")
-                    ui.write(Text("Research stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_agent("Research stopped by user.")
                     ui.write_markdown("**Research Stopped**: Execution stopped at your request.", target="discuss")
                 return summary
 
             if isinstance(action, ShellAction):
                 def _start_stream(cmd: str) -> Any:
-                    ui.write(Text.assemble((f"{phase} {step.ordinal}  ", palette.MUTED), (step.title, palette.ACCENT)), target="agent")
+                    ui.write_agent(f"{phase} {step.ordinal}  {step.title}")
                     return ui.start_live_command(cmd)
 
                 observation = await dispatcher.dispatch(
@@ -156,6 +181,7 @@ async def execute_plan(
                         phase=phase,
                         ui=ui,
                     )
+                ui.write_observation(observation)
             else:
                 observation = await dispatcher.dispatch(
                     action,
@@ -164,28 +190,36 @@ async def execute_plan(
                     target=step.target,
                 )
                 step_duration_ms = int((time.monotonic() - started_step) * 1000)
-                ui.write(_observation_text(observation), target="agent")
+                ui.write_observation(observation)
 
-            if observation.status in ("ok", "recorded"):
-                ui.write_markdown(_format_step_completion_markdown(step, action, observation), target="discuss")
-            elif observation.status in ("skipped", "skipped_by_user"):
-                ui.write_markdown(f"⊘ **Step {step.ordinal} Skipped**: Step skipped by operator.", target="discuss")
-            elif observation.status in ("denied", "denied_by_user", "scope_denied", "permission_denied"):
-                ui.write_markdown(f"⚠️ **Step {step.ordinal} Notice**: Action denied by scope or permissions ({observation.summary}).", target="discuss")
-            elif observation.status in FAILURE_STATUSES:
-                ui.write_markdown(_format_error_markdown(step, action, observation), target="discuss")
+            ui.write_step_result(
+                ordinal=step.ordinal,
+                title=step.title,
+                status=observation.status,
+                summary=_step_result_summary(action, observation),
+                action_id=observation.action_id,
+            )
 
             saved = observation.persisted or observation.summary
             status_mapped = "done" if observation.status in ("recorded", "ok") else observation.status
             await repositories.plans.set_step_status(step.id, status_mapped, saved)
             summary.observations.append(f"[{step.title}]\n{observation.summary}")
             summary.action_count += 1
+            refs = list(dispatcher.workspace_state.get("evidence_refs", []))
+            if observation.evidence_id is not None:
+                refs.append(observation.evidence_id)
+            await dispatcher.publish_state(
+                evidence_refs=refs,
+                last_evidence=_step_result_summary(action, observation),
+                status=observation.status,
+                unresolved_questions=[] if observation.status == "ok" else [step.expected_info or step.purpose],
+            )
 
-            steps_data[position]["status"] = status_mapped
-            steps_data[position]["duration_ms"] = step_duration_ms
-            ui.update_plan_progress(phase=phase, total_steps=len(sorted_steps), steps_data=steps_data)
+            steps_data[display_position]["status"] = status_mapped
+            steps_data[display_position]["duration_ms"] = step_duration_ms
+            ui.update_plan_progress(phase=phase, total_steps=len(visible_steps), steps_data=steps_data)
 
-            if stop_on_failure and position == 0 and observation.status in (FAILURE_STATUSES - {"denied", "skipped"}):
+            if stop_on_failure and visible_steps and step.id == visible_steps[0].id and observation.status in (FAILURE_STATUSES - {"denied", "skipped"}):
                 ui.write_markdown(
                     "⚠️ **Reconnaissance Interrupted**: Primary reachability probe failed to confirm target availability. Halting further steps to prevent ungrounded operations.",
                     target="discuss",
@@ -234,6 +268,7 @@ async def run_test_matrix(
     test_refs: Sequence[str] | None = None,
     session_history: list[ModelMessage] | None = None,
     usage_tracker: object | None = None,
+    on_progress: Callable[[], Awaitable[None]] | None = None,
 ) -> MatrixSummary:
 
     """Run the framework catalog tier by tier, resolving tests in the requested slice.
@@ -260,7 +295,20 @@ async def run_test_matrix(
     else:
         tier_weights = {tier: idx for idx, tier in enumerate(TIER_ORDER)}
         catalog = [test for test in everything if test.tier in tiers]
-        catalog.sort(key=lambda t: (tier_weights.get(t.tier, 99), t.ordinal))
+        evidence_text = " ".join(observations).lower()
+        def evidence_priority(test: FrameworkTest) -> int:
+            """Advance catalog areas whose attack surface was actually observed."""
+            code = test.category_code.upper()
+            signals = {
+                "INFO": ("robots.txt", "sitemap.xml", "html", "header"),
+                "ATHN": ("login", "signin", "auth"),
+                "ATHZ": ("role", "authorization", "permission"),
+                "SESS": ("cookie", "session", "token"),
+                "CLNT": ("javascript", "bundle", "spa", "script"),
+                "APIT": ("/api", "graphql", "openapi"),
+            }
+            return sum(1 for category, words in signals.items() if category in code and any(word in evidence_text for word in words))
+        catalog.sort(key=lambda t: (-evidence_priority(t), tier_weights.get(t.tier, 99), t.ordinal))
         if limit is not None and limit > 0:
             unresolved = [t for t in catalog if outcomes.get(t.test_ref) in (None, "pending")]
             if unresolved:
@@ -271,7 +319,7 @@ async def run_test_matrix(
     summary.total = len(catalog)
 
     if not catalog:
-        ui.write(Text("No framework tests match the requested selection.", style=palette.WARNING), target="agent")
+        ui.write_agent("No framework tests match the requested selection.")
         ui.write_markdown("No framework tests matched the selected slice or tiers.", target="discuss")
         return summary
 
@@ -307,18 +355,18 @@ async def run_test_matrix(
                 if ui.is_pause_requested():
                     ui.clear_pause_request()
                     ui.set_execution_state("paused")
-                    ui.write(Text("Testing paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_agent("Testing paused by user.")
                     ui.write_markdown(f"**Testing Paused**: Paused before `{test.test_ref}`. {len(summary.remaining_queue)} tests remaining in queue.", target="discuss")
                 if ui.is_stop_requested():
                     ui.clear_stop_request()
                     ui.set_execution_state("idle")
-                    ui.write(Text("Testing stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_agent("Testing stopped by user.")
                     ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user before `{test.test_ref}`.", target="discuss")
                 return summary
 
             if test.tier != current_tier:
                 current_tier = test.tier
-                ui.write(Text.assemble((f"tier {test.tier}  ", palette.SECONDARY), (f"{test.test_ref} — {test.title}", palette.ACCENT)), target="agent")
+                ui.write_agent(f"tier {test.tier}  {test.test_ref} — {test.title}")
                 ui.write_markdown(f"**Starting Tier {test.tier.capitalize()}** — {test.test_ref}", target="discuss")
 
             existing_status = outcomes.get(test.test_ref)
@@ -372,16 +420,17 @@ async def run_test_matrix(
                 if ui.is_pause_requested() or status == "paused":
                     ui.clear_pause_request()
                     ui.set_execution_state("paused")
-                    ui.write(Text("Testing paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_agent("Testing paused by user.")
                     ui.write_markdown(f"**Testing Paused**: Paused during `{test.test_ref}`. {len(summary.remaining_queue)} test(s) remaining in queue.", target="discuss")
                 if ui.is_stop_requested() or status == "stopped":
                     ui.clear_stop_request()
                     ui.set_execution_state("idle")
-                    ui.write(Text("Testing stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_agent("Testing stopped by user.")
                     ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user during `{test.test_ref}`.", target="discuss")
                 return summary
 
-            summary.resolved += 1
+            if status not in {"pending"}:
+                summary.resolved += 1
             if status == "fail":
                 summary.failed += 1
             mapped_exec = "completed" if status in ("pass", "na", "fail", "finish") else status
@@ -391,6 +440,8 @@ async def run_test_matrix(
             steps_data[queue_idx]["status"] = mapped_status
             steps_data[queue_idx]["duration_ms"] = duration_ms
             ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
+            if on_progress is not None:
+                await on_progress()
 
             if status == "finish":
                 summary.finished_early = True
@@ -402,17 +453,17 @@ async def run_test_matrix(
                 if ui.is_pause_requested():
                     ui.clear_pause_request()
                     ui.set_execution_state("paused")
-                    ui.write(Text("Testing paused by user.", style=palette.WARNING), target="agent")
+                    ui.write_agent("Testing paused by user.")
                     ui.write_markdown(f"**Testing Paused**: Paused after `{test.test_ref}`. {len(summary.remaining_queue)} test(s) remaining in queue.", target="discuss")
                 if ui.is_stop_requested():
                     ui.clear_stop_request()
                     ui.set_execution_state("idle")
-                    ui.write(Text("Testing stopped by user.", style=palette.ERROR), target="agent")
+                    ui.write_agent("Testing stopped by user.")
                     ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user after `{test.test_ref}`.", target="discuss")
                 return summary
 
-            if limit is not None and summary.resolved >= limit:
-                ui.write(Text(f"Targeted slice of {limit} test(s) complete.", style=palette.SUCCESS), target="agent")
+            if limit is not None and queue_idx + 1 >= limit:
+                ui.write_agent(f"Targeted slice of {limit} test(s) complete.")
                 ui.write_markdown(f"**Slice Complete**: Finished {limit} framework test(s).", target="discuss")
                 return summary
     finally:
@@ -440,8 +491,8 @@ async def _run_single_test(
     usage_tracker: object | None = None,
 ) -> str:
     """Run one framework test to a recorded conclusion and return its status."""
-    ui.write(Text.assemble((f"  {test.test_ref}  ", palette.MUTED), (test.title, palette.ACCENT)), target="agent")
-    ui.write_markdown(f"**Testing {test.test_ref}**: {test.title}\n\n{test.objective}", target="discuss")
+    ui.write_agent(f"{test.test_ref}  {test.title}")
+    ui.write_markdown(f"**Testing {test.test_ref}**: {test.title}", target="discuss")
     history: list[ModelMessage] = sanitize_history(session_history) or []
     has_prior_history = bool(history)
     next_input = _test_prompt(
@@ -452,12 +503,27 @@ async def _run_single_test(
         include_full_context=not has_prior_history,
     )
     ui.activity(f"Testing {test.test_ref}…")
+    partial_evidence_ids: list[int] = []
+    await dispatcher.publish_state(
+        objective=f"{test.test_ref}: {test.title}", hypothesis=test.objective,
+        expected_signal="Evidence that confirms or clears this framework test",
+        current_action="Choosing the next safe check", next_proposed_step="Continue or conclude from the observation",
+        next_checkpoint="A meaningful observation or decision", experience=dispatcher.experience,
+        unresolved_questions=[test.objective], status="running",
+    )
     try:
         for _ in range(max_turns):
             if ui.is_pause_requested():
                 return "paused"
             if ui.is_stop_requested():
                 return "stopped"
+
+            operator_input = await dispatcher.take_operator_input()
+            if operator_input:
+                next_input += "\n\nOperator input since the last decision:\n" + "\n".join(
+                    f"- {item['message']}" + (f" (direction: {item['guidance']})" if item.get("guidance") else "")
+                    for item in operator_input
+                )
 
             try:
                 result = await run_agent_streamed(
@@ -466,7 +532,7 @@ async def _run_single_test(
             except Exception:
                 logger.exception("Executor turn failed for %s", test.test_ref)
                 await _conclude(repositories, dispatcher.session_id, test.test_ref, "error", "the executor could not continue")
-                ui.write(Text(f"  {test.test_ref}: error", style=palette.ERROR), target="agent")
+                ui.write_agent(f"{test.test_ref}: error")
                 ui.write_markdown(f"**{test.test_ref} Encountered an Error**: The executor could not complete the test.", target="discuss")
                 return "error"
 
@@ -483,13 +549,21 @@ async def _run_single_test(
             if usage_tracker is not None and hasattr(usage_tracker, "record"):
                 usage_tracker.record(result.usage)
             decision: AgentDecision = result.output
-            if decision.say:
+            await dispatcher.publish_state(
+                hypothesis=decision.hypothesis or dispatcher.workspace_state.get("hypothesis", ""),
+                expected_signal=decision.expected_signal or dispatcher.workspace_state.get("expected_signal", ""),
+                unresolved_questions=decision.unresolved_questions or dispatcher.workspace_state.get("unresolved_questions", []),
+                next_proposed_step=decision.next_proposed_step or getattr(decision.action, "purpose", decision.action.kind),
+                current_action=getattr(decision.action, "purpose", decision.action.kind),
+                next_checkpoint=decision.checkpoint,
+            )
+            if decision.say and decision.checkpoint != "continue":
                 ui.write_markdown(decision.say, target="discuss")
             action = decision.action
             if isinstance(action, (RecordTestAction, FindingAction)):
                 action.test_ref = test.test_ref
                 observation = await dispatcher.dispatch(action, phase="testing", target=None)
-                ui.write(_observation_text(observation), target="agent")
+                ui.write_observation(observation)
                 if observation.status == "recorded":
                     if isinstance(action, FindingAction):
                         ui.write_markdown(f"**Finding identified for {test.test_ref}**: {action.title} ({action.severity})\n\n{action.description}", target="discuss")
@@ -501,7 +575,7 @@ async def _run_single_test(
                 continue
             if isinstance(action, FinishAction):
                 ui.write_markdown(action.summary, target="discuss")
-                await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", f"run stopped: {action.summary}")
+                await _conclude(repositories, dispatcher.session_id, test.test_ref, "pending", f"unresolved: {action.summary}", evidence_id=partial_evidence_ids[-1] if partial_evidence_ids else None)
                 return "finish"
 
             if ui.is_pause_requested():
@@ -519,9 +593,10 @@ async def _run_single_test(
                     target=None,
                     on_start_stream=_start_test_stream,
                 )
+                ui.write_observation(observation)
             else:
                 observation = await dispatcher.dispatch(action, phase="testing", target=None)
-                ui.write(_observation_text(observation), target="agent")
+                ui.write_observation(observation)
 
             if ui.is_pause_requested():
                 return "paused"
@@ -529,18 +604,25 @@ async def _run_single_test(
                 return "stopped"
 
             next_input = observation.to_prompt()
+            if observation.evidence_id is not None:
+                partial_evidence_ids.append(observation.evidence_id)
+            await dispatcher.publish_state(
+                last_evidence=_step_result_summary(action, observation),
+                evidence_refs=list(dispatcher.workspace_state.get("evidence_refs", [])) + ([observation.evidence_id] if observation.evidence_id is not None else []),
+                status=observation.status,
+            )
 
-        await _conclude(repositories, dispatcher.session_id, test.test_ref, "skipped", "turn budget exhausted without a conclusion")
-        ui.write(Text(f"  {test.test_ref}: skipped (turn budget)", style=palette.WARNING), target="agent")
-        ui.write_markdown(f"**{test.test_ref} Skipped**: Turn budget exhausted without a conclusion.", target="discuss")
-        return "skipped"
+        await _conclude(repositories, dispatcher.session_id, test.test_ref, "pending", "turn budget exhausted; partial evidence retained", evidence_id=partial_evidence_ids[-1] if partial_evidence_ids else None)
+        ui.write_agent(f"{test.test_ref}: unresolved (turn budget)")
+        ui.write_markdown(f"**{test.test_ref} Unresolved**: Turn budget exhausted. Partial evidence is retained for continuation.", target="discuss")
+        return "pending"
     finally:
         ui.activity(None)
 
 
-async def _conclude(repositories: Repositories, session_id: str, test_ref: str, status: str, notes: str) -> None:
+async def _conclude(repositories: Repositories, session_id: str, test_ref: str, status: str, notes: str, evidence_id: int | None = None) -> None:
     """Record an outcome the executor did not reach on its own."""
-    await repositories.test_outcomes.set(session_id=session_id, test_ref=test_ref, status=status, notes=notes)
+    await repositories.test_outcomes.set(session_id=session_id, test_ref=test_ref, status=status, notes=notes, evidence_id=evidence_id)
 
 
 def _test_prompt(
@@ -585,58 +667,21 @@ def _step_status(status: str) -> str:
     return status
 
 
-def _observation_text(observation: Observation) -> Text:
-    """Render an observation with a structured execution card format.
-
-    The operator sees what the action actually returned, clearly structured
-    with status indicators, bold command headers, and clean output formatting.
-    """
-    if observation.status in _OK_STATUSES:
-        dot_style = palette.SUCCESS
-    elif observation.status in FAILURE_STATUSES:
-        dot_style = palette.ERROR
-    else:
-        dot_style = palette.DIM
-    lines = observation.summary.splitlines() or [""]
-    text = Text()
-    if lines[0].startswith("command: "):
-        cmd = lines[0][len("command: "):]
-        status_line = lines[1] if len(lines) > 1 else observation.status
-        prefix = "$ " if not cmd.startswith("$ ") else ""
-        text.append(f"{prefix}{cmd} ", style=palette.FOREGROUND)
-        text.append(f"[{status_line}]", style=dot_style)
-        output_start = 3 if len(lines) > 2 and lines[2].startswith("output:") else 2
-        body_lines = lines[output_start:]
-        if body_lines:
-            text.append("\n")
-            for bline in body_lines:
-                text.append(f"  {bline}\n", style=palette.MUTED)
-    else:
-        for index, line in enumerate(lines):
-            if index:
-                text.append("\n  ")
-            if index == 0:
-                text.append(line, style=palette.FOREGROUND)
-            else:
-                text.append(line, style=palette.MUTED)
-    return text
-
-
 def _diagnose_failure(status: str, exit_code: int | None, output: str) -> str:
     """Provide a technical diagnosis of why a command or probe failed."""
     out_lower = output.lower()
     if status == "timeout" or exit_code == 28 or "timed out" in out_lower:
-        return "Target host or intermediate network did not respond within the timeout threshold. The target server may be slow, applying rate limiting, dropping SYN packets, or requiring an extended connection timeout."
+        return "The request timed out; the cause is not established."
     if exit_code == 7 or "failed to connect" in out_lower or "connection refused" in out_lower:
-        return "TCP connection refused on target port. The target service may be listening on a different port or protocol (e.g. HTTPS vs HTTP), or incoming traffic is filtered by host firewall rules."
+        return "The tested connection was refused; another service or port has not been verified."
     if exit_code in (35, 60) or "certificate" in out_lower or "ssl" in out_lower or "tls" in out_lower:
-        return "TLS/SSL negotiation failure or untrusted certificate. Target may be using self-signed certificates, SNI hostname mismatch, or legacy TLS cipher suites."
+        return "TLS negotiation or certificate validation failed; the exact cause needs inspection."
     if exit_code == 6 or "could not resolve host" in out_lower:
         return "DNS resolution failure. Target hostname could not be resolved to an IP address."
     if exit_code == 127 or "command not found" in out_lower:
         return "Required CLI binary is not installed in the execution environment."
     if "403" in output or "forbidden" in out_lower:
-        return "HTTP 403 Forbidden received. Target application or WAF is restricting access to this endpoint or user agent."
+        return "HTTP 403 Forbidden was observed; the rejecting layer is not established."
     if "429" in output or "too many requests" in out_lower:
         return "HTTP 429 Rate Limit encountered. Target is throttling requests."
     if "500" in output or "internal server error" in out_lower:
@@ -644,42 +689,20 @@ def _diagnose_failure(status: str, exit_code: int | None, output: str) -> str:
     return f"Command concluded with non-zero status ({status}, exit {exit_code}). Review raw output for diagnostic details."
 
 
-def _format_step_completion_markdown(step: PlanStep, action: Action, observation: Observation) -> str:
-    """Format a comprehensive, readable technical observation debrief for Discuss."""
-    lines = observation.summary.splitlines()
-    output_start = 0
-    for i, l in enumerate(lines):
-        if l.startswith("output:"):
-            output_start = i + 1
-            break
-    body = "\n".join(lines[output_start:]).strip() if output_start > 0 else observation.summary.strip()
-
-    md = f"✓ **Step {step.ordinal} Complete**: {step.title}\n\n"
-    if body and body != "(no output)":
-        md += f"**Observed Output**:\n```\n{body[:2500]}\n```"
-    else:
-        md += "*Command executed successfully with no output returned.*"
-    return md
-
-
-def _format_error_markdown(step: PlanStep, action: Action, observation: Observation) -> str:
-    """Format a comprehensive, technical error debrief for Discuss."""
-    cmd = getattr(action, "command", step.title)
-    exit_info = f"exit {observation.exit_code}" if observation.exit_code is not None else observation.status
-    lines = observation.summary.splitlines()
-    output_start = 0
-    for i, l in enumerate(lines):
-        if l.startswith("output:"):
-            output_start = i + 1
-            break
-    err_snippet = "\n".join(lines[output_start:]).strip() or "(no output or connection dropped)"
-    diagnosis = _diagnose_failure(observation.status, observation.exit_code, err_snippet)
-    return (
-        f"⚠️ **Step {step.ordinal} Failure Notice ({observation.status} / {exit_info})**\n\n"
-        f"**Command**: `{cmd}`\n\n"
-        f"**Error Output**:\n```\n{err_snippet[:2000]}\n```\n\n"
-        f"**Technical Analysis**: {diagnosis}"
-    )
+def _step_result_summary(action: Action, observation: Observation) -> str:
+    """Describe the outcome once without repeating the command or storage reference."""
+    if observation.status in {"ok", "recorded"}:
+        if isinstance(action, HttpAction):
+            match = re.search(r"-> HTTP (\d{3})", observation.summary)
+            return f"HTTP {match.group(1)}" if match else "Completed"
+        if "No matches found." in observation.summary:
+            return "No matches found"
+        return f"Exit {observation.exit_code}" if observation.exit_code is not None else "Completed"
+    if observation.status in {"skipped", "skipped_by_user"}:
+        return "Skipped by operator"
+    if observation.status in {"denied", "denied_by_user", "scope_denied", "permission_denied", "policy_denied"}:
+        return observation.summary[:180]
+    return _diagnose_failure(observation.status, observation.exit_code, observation.summary)
 
 
 async def _attempt_adaptive_recovery(

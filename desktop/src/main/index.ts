@@ -174,7 +174,6 @@ function createWindow() {
   mainWindow.webContents.on('did-finish-load', () => {
     if (pythonBridge) {
       pythonBridge.replayCachedEvents();
-      pythonBridge.send({ type: 'get_catalogs' });
     }
   });
 

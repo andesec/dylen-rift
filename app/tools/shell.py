@@ -7,6 +7,7 @@ permission engine have already run before it is called.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ async def run_shell(command: str, *, timeout_seconds: int = 120, max_output_byte
             command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env={key: value for key, value in os.environ.items() if key.lower() not in {"http_proxy", "https_proxy", "all_proxy", "ftp_proxy"}},
         )
     except OSError as exc:
         return CommandResult(command, None, "", "", _elapsed_ms(started), error=str(exc))

@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from textual import events
@@ -32,8 +33,10 @@ from textual.widgets import Collapsible, Markdown, Static
 from app import PRODUCT_NAME, __version__
 from app.config import history_path
 from app.flow import COMMAND_SUMMARY, COMMANDS, EngagementFlow, ResumeRequest
+from app.security.redaction import redact
 from app.startup import Runtime
 from app.storage.blobs import BlobStore
+from app.tools.dispatch import Observation
 from app.ui import palette
 from app.ui.base import LiveStreamController, PlanAccordionController
 from app.ui.composer import Composer
@@ -291,8 +294,8 @@ class LiveStreamBox(Vertical):
 
     def __init__(self, command: str, **kwargs) -> None:
         super().__init__(**kwargs)
-        self.command = command
-        self._header = Static(f"$ {command} [running...]", classes="stream-header")
+        self.command = redact(command)
+        self._header = Static(f"$ {self.command} [running...]", classes="stream-header")
         self._text_widget = Static("", markup=False, classes="stream-text")
         self._scroll = VerticalScroll(self._text_widget, classes="stream-box")
         self._buffer = ""
@@ -304,7 +307,7 @@ class LiveStreamBox(Vertical):
     def append_chunk(self, text: str) -> None:
         clean = text.replace("\r\n", "\n").replace("\r", "\n")
         self._buffer += clean
-        self._text_widget.update(self._buffer)
+        self._text_widget.update(redact(self._buffer))
         self._scroll.scroll_end(animate=False)
         if self.app is not None and hasattr(self.app, "_scroll_end_agent"):
             self.app._scroll_end_agent()
@@ -633,13 +636,42 @@ class DylenApp(App[None]):
         """Append an operator message to the terminal transcript."""
         self.write(Text.assemble(("You: ", palette.ACCENT), (text, palette.FOREGROUND)), target="discuss")
 
-    def replay_transcript(self, session_id: str) -> set[str]:
+    def replay_transcript(self, session_id: str, action_commands: dict[int, str] | None = None) -> set[str]:
         """Use the database-backed legacy reconstruction in the terminal UI."""
         return set()
 
     def write_agent(self, content: object) -> None:
         """Append directly to the agent panel."""
         self.write(content, target="agent")
+
+    def write_observation(self, observation: Observation, *, replayed: bool = False) -> None:
+        """Style an action result for the terminal activity panel."""
+        status_style = palette.SUCCESS if observation.status in {"ok", "recorded", "answered", "finished"} else palette.ERROR if observation.status in {"error", "timeout", "denied", "scope_denied", "permission_denied"} else palette.DIM
+        entry = Text()
+        entry.append(redact(observation.command or observation.kind), style=palette.FOREGROUND)
+        entry.append(f"  [{observation.status}]", style=status_style)
+        entry.append("\n")
+        entry.append(redact(observation.output or observation.persisted or observation.summary), style=palette.MUTED)
+        self.write(entry, target="agent")
+
+    def write_step_result(self, *, ordinal: int, title: str, status: str, summary: str, action_id: int | None) -> None:
+        """Show one compact step result in the terminal conversation."""
+        self.write_markdown(f"**Step {ordinal}: {title}** — {summary}", target="discuss")
+
+    def show_approval_context(self, *, purpose: str, target: str | None, command: str, verdict: str) -> Any:
+        """Render approval facts in the terminal and return the removable card."""
+        body = Text()
+        body.append(f"{redact(purpose)}\n\n", style=palette.FOREGROUND)
+        if target:
+            body.append(f"Target: {redact(target)}\n\n", style=palette.MUTED)
+        body.append(f"Policy verdict: {redact(verdict)}\n\n", style=palette.MUTED)
+        body.append(redact(command), style=palette.ACCENT)
+        return self.write(Panel(body, title="Action Needs Approval", border_style=palette.WARNING), target="discuss")
+
+    def clear_approval_context(self, card: Any) -> None:
+        """Remove the terminal approval card after the decision."""
+        if card is not None and card.is_mounted:
+            card.remove()
 
     def write_discuss(self, content: object) -> None:
         """Append directly to the discuss panel."""

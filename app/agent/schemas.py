@@ -22,6 +22,41 @@ class ShellAction(BaseModel):
     timeout_seconds: int = 120
 
 
+class HttpAction(BaseModel):
+    """Bounded, read-only HTTP discovery with a deterministic policy decision."""
+
+    kind: Literal["http"] = "http"
+    url: str
+    method: Literal["GET", "HEAD"] = "GET"
+    purpose: str
+    timeout_seconds: int = Field(default=15, ge=1, le=30)
+
+
+class WriteFileAction(BaseModel):
+    """Save a small source or notes file in this engagement's private workspace."""
+
+    kind: Literal["write_file"] = "write_file"
+    name: str
+    content: str
+    purpose: str
+
+
+class ReadFileAction(BaseModel):
+    """Read one source or notes file from this engagement's workspace."""
+
+    kind: Literal["read_file"] = "read_file"
+    name: str
+
+
+class RunScriptAction(BaseModel):
+    """Request operator approval to run one saved Python or shell script offline."""
+
+    kind: Literal["run_script"] = "run_script"
+    name: str
+    purpose: str
+    timeout_seconds: int = Field(default=30, ge=1, le=120)
+
+
 OutcomeStatus = Literal["pass", "na", "skipped", "blocked", "error"]
 
 
@@ -36,6 +71,7 @@ class RecordTestAction(BaseModel):
     test_ref: str
     status: OutcomeStatus
     notes: str
+    evidence_id: int | None = None
 
 
 class FindingAction(BaseModel):
@@ -49,6 +85,7 @@ class FindingAction(BaseModel):
     impact: str
     remediation: str | None = None
     test_ref: str | None = None
+    evidence_id: int | None = None
 
 
 class AskUserAction(BaseModel):
@@ -66,7 +103,7 @@ class FinishAction(BaseModel):
 
 
 Action = Annotated[
-    Union[ShellAction, RecordTestAction, FindingAction, AskUserAction, FinishAction],
+    Union[ShellAction, HttpAction, WriteFileAction, ReadFileAction, RunScriptAction, RecordTestAction, FindingAction, AskUserAction, FinishAction],
     Field(discriminator="kind"),
 ]
 
@@ -77,6 +114,11 @@ class AgentDecision(BaseModel):
     """One executor turn: optional narration plus exactly one action."""
 
     say: str | None = None
+    hypothesis: str | None = None
+    expected_signal: str | None = None
+    unresolved_questions: list[str] = Field(default_factory=list)
+    next_proposed_step: str | None = None
+    checkpoint: Literal["continue", "change_course", "ask_operator", "conclude"] = "continue"
     action: Action
 
 
@@ -98,7 +140,9 @@ class PlanStep(BaseModel):
     ordinal: int
     title: str
     purpose: str
-    command: str
+    command: str = ""
+    http_url: str | None = None
+    http_method: Literal["GET", "HEAD"] = "GET"
     target: str | None = None
     expected_info: str | None = None
     timeout_seconds: int = 120
@@ -229,16 +273,21 @@ def plan_from_yaml(text: str, model_cls: type[Plan]) -> Plan:
 
 
 def shell_step_rows(plan: ResearchPlan) -> list[dict]:
-    """Map a research plan's steps to ``plan_steps`` storage rows (shell actions)."""
+    """Map research steps to stored typed HTTP or reviewed shell actions."""
     rows: list[dict] = []
     for step in plan.steps:
-        action = ShellAction(command=step.command, purpose=step.purpose, timeout_seconds=step.timeout_seconds)
+        if step.http_url:
+            action = HttpAction(url=step.http_url, method=step.http_method, purpose=step.purpose, timeout_seconds=min(step.timeout_seconds, 30))
+        elif step.command:
+            action = ShellAction(command=step.command, purpose=step.purpose, timeout_seconds=step.timeout_seconds)
+        else:
+            raise ValueError(f"Plan step {step.ordinal} has no executable action")
         rows.append(
             {
                 "ordinal": step.ordinal,
                 "title": step.title,
                 "purpose": step.purpose,
-                "action_kind": "shell",
+                "action_kind": action.kind,
                 "action_json": action_to_json(action),
                 "target": step.target,
                 "expected_info": step.expected_info,

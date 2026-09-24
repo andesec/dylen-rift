@@ -27,6 +27,7 @@ class Engagement(Base):
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="active")
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     authorized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     authorization_statement: Mapped[str] = mapped_column(Text, nullable=False)
@@ -78,6 +79,9 @@ class Session(Base):
     model: Mapped[str] = mapped_column(Text, nullable=False)
     thinking_level: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="active")
+    experience: Mapped[str] = mapped_column(Text, nullable=False, default="professional")
+    investigation_state: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    policy_version: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Plan(Base):

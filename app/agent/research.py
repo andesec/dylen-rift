@@ -29,8 +29,8 @@ def research_prompt(entries: Sequence[ScopeEntry], default_criticality: str, gui
         parts.append(f"# Methodology — research-planning\n\n{material}")
     parts.append(render_scope(entries, default_criticality))
     parts.append(
-        "Produce the research plan document with concrete shell steps. The first step must verify the primary target is "
-        "reachable. Keep steps short and non-destructive."
+        "Produce a concise research plan. The first typed HTTP step must verify that the authorized URL is reachable. "
+        "Keep later steps conditional on what that response actually reveals."
     )
     if guidance:
         parts.append(f"User guidance and requirements:\n{guidance}")
@@ -58,4 +58,3 @@ async def generate_research_plan(
         thinking=thinking,
     )
     return result.output, result.usage, result.all_messages()
-

@@ -27,7 +27,7 @@ DEFAULT_CACHE_RETENTION = "24h"
 DEFAULT_LOG_LEVEL = "INFO"
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://dylen:dylen_password@localhost:5432/dylen-pt"
 
-THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+THINKING_LEVELS = ("off", "on", "minimal", "low", "medium", "high", "xhigh")
 
 ENV_API_KEY = "OPENCODE_API_KEY"
 ENV_DATABASE_URL = "DYLEN_PT_DATABASE_URL"

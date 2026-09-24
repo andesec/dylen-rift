@@ -49,6 +49,18 @@ class UI(Protocol):
     def write_agent(self, content: Any) -> None:
         """Append a Rich renderable or plain text directly to the agent panel."""
 
+    def write_observation(self, observation: Any, *, replayed: bool = False) -> None:
+        """Present one action result with its status and saved output."""
+
+    def write_step_result(self, *, ordinal: int, title: str, status: str, summary: str, action_id: int | None) -> None:
+        """Present a concise plan step result linked to its action when supported."""
+
+    def show_approval_context(self, *, purpose: str, target: str | None, command: str, verdict: str) -> Any:
+        """Present the same approval decision data on this UI surface."""
+
+    def clear_approval_context(self, card: Any) -> None:
+        """Remove a completed approval decision from this UI surface."""
+
     def write_discuss(self, content: Any) -> None:
         """Append a Rich renderable or plain text directly to the discuss panel."""
 
@@ -88,7 +100,7 @@ class UI(Protocol):
     def update_plan_progress(self, *, phase: str, total_steps: int, steps_data: Sequence[dict[str, Any]]) -> None:
         """Update the fixed collapsible progress tracker in the discuss panel."""
 
-    def replay_transcript(self, session_id: str) -> set[str]:
+    def replay_transcript(self, session_id: str, action_commands: dict[int, str] | None = None) -> set[str]:
         """Replay ordered user-facing events and return the emitted event types."""
 
     async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
@@ -130,5 +142,3 @@ class UI(Protocol):
 
     def set_execution_state(self, state: str) -> None:
         """Update the execution state: 'idle' (hidden), 'running' (pause/stop), or 'paused' (resume/stop)."""
-
-

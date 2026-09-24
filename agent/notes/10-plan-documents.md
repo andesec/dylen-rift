@@ -29,6 +29,24 @@ compact `render_plan_summary`.
 Action observations now render in full (command, status, captured output) via
 `_observation_text` in `app/agent/executor.py`.
 
+## 2026-09-23 — Adaptive action and evidence updates
+
+Research steps may contain a typed `http_url`/`http_method` action or a reviewed shell command. Typed HTTP discovery is bounded by the copied engagement policy and an exact ScopeGate origin; transport connects to the vetted resolved IP. The executor also supports engagement-local `write_file`, `read_file`, and approval-gated offline `run_script` actions for small analysis scripts. A tested-clean outcome or finding must cite an explicit evidence ID in the current session. The live conversation shows compact, evidence-linked results; raw output remains in Activity. The full plan document and methodology fields remain available in the YAML editor and rendered view.
+
+## 2026-09-23 — Activity presentation boundary
+
+The action dispatcher now returns separate command and output fields with each observation. The executor sends the observation through one UI method without applying Rich styling. Desktop persists and replays that structured event; its Activity component controls cards, expansion, code highlighting, wrapping, and colors. The terminal UI styles the same observation locally. Session resume reconstructs older action rows and their retained evidence through the same UI method instead of composing Rich panels in the flow; reconstructed rows are transient so they do not duplicate on each resume.
+
+Approval presentation also uses one UI method. The flow sends purpose, target, command, and verdict once; desktop renders its decision area and terminal renders its own card. The flow no longer emits a separate desktop event and Rich approval panel for the same decision.
+
+## 2026-09-24 — Research execution fails immediately after approval
+
+Session `ses_99155156cae4be0bf2ff63bf93697c0a` logged an `AttributeError` at `app/agent/executor.py:109` on the first research step. `execute_plan()` reads `step.command` while `step` is an ORM `app.storage.models.PlanStep`, which stores its typed action in `action_json` and has no `command` attribute. The model-facing `app.agent.schemas.PlanStep` does have `command`; `shell_step_rows()` converts that into the stored action. The invalid read was added with the investigation snapshot's `current_action` update and occurs before `action_from_json()` or dispatch.
+
+Database inspection found one approved research plan with seven pending steps and zero actions for that session. Approval persisted successfully, but no research action ran. Continuing that plan will enter the same executor path until it reads the stored action representation. No code fix or automated test was made during this investigation.
+
+The follow-up repair in `app/agent/executor.py` parses `action_json` before publishing the current action. It uses the validated shell command or HTTP method and URL, redacted for the persisted investigation snapshot. Other validated action kinds use their kind label. The existing invalid-action error path remains in place. Verification was by inspecting the updated execution and resume paths; no automated or browser tests were run.
+
 ## Why these sections
 
 Synthesised from:

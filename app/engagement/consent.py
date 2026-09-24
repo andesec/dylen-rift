@@ -1,7 +1,7 @@
-"""Typed authorization/consent gate.
+"""Authorization record for an explicitly confirmed engagement.
 
-The learner must type an exact phrase; the resulting authorization is recorded
-with timestamp and authorizer. M1 deliberately has no cryptography here.
+The operator confirms the displayed targets with one deliberate button press.
+The authorization is recorded with a timestamp and authorizer.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ AUTHORIZATION_PHRASE = "I am authorized to test these targets"
 
 @dataclass(frozen=True)
 class Authorization:
-    """A recorded typed authorization."""
+    """A recorded explicit authorization."""
 
     authorized: bool
     phrase: str

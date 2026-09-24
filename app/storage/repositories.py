@@ -149,15 +149,13 @@ class SessionRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
-    async def create(
-        self, *, session_id: str, model: str, thinking_level: str, engagement_id: uuid.UUID | None = None
-    ) -> Session:
+    async def create(self, *, session_id: str, model: str, thinking_level: str, experience: str = "professional", engagement_id: uuid.UUID | None = None) -> Session:
         """Insert a session row, before or after the engagement exists."""
         async with self._session_factory() as session:
             record = (
                 await session.execute(
                     insert(Session)
-                    .values(id=session_id, engagement_id=engagement_id, model=model, thinking_level=thinking_level)
+                    .values(id=session_id, engagement_id=engagement_id, model=model, thinking_level=thinking_level, experience=experience)
                     .returning(Session)
                 )
             ).scalar_one()
@@ -165,7 +163,7 @@ class SessionRepository:
             return record
 
     async def attach_engagement(
-        self, session_id: str, *, engagement_id: uuid.UUID, model: str, thinking_level: str
+        self, session_id: str, *, engagement_id: uuid.UUID, model: str, thinking_level: str, experience: str = "professional"
     ) -> None:
         """Attach the engagement to a session row, inserting it if absent."""
         async with self._session_factory() as session:
@@ -185,7 +183,7 @@ class SessionRepository:
             if updated is None:
                 await session.execute(
                     insert(Session).values(
-                        id=session_id, engagement_id=engagement_id, model=model, thinking_level=thinking_level
+                        id=session_id, engagement_id=engagement_id, model=model, thinking_level=thinking_level, experience=experience
                     )
                 )
             await session.commit()
@@ -218,6 +216,30 @@ class SessionRepository:
             await session.execute(
                 update(Session).where(Session.id == session_id).values(status=status, last_seen_at=_now())
             )
+            await session.commit()
+
+    async def set_workspace(self, session_id: str, *, experience: str | None = None, investigation_state: dict | None = None, policy_version: str | None = None) -> None:
+        """Persist changed workspace fields without discarding the others."""
+        values: dict = {"last_seen_at": _now()}
+        if experience is not None:
+            values["experience"] = experience
+        if investigation_state is not None:
+            values["investigation_state"] = investigation_state
+        if policy_version is not None:
+            values["policy_version"] = policy_version
+        async with self._session_factory() as session:
+            await session.execute(update(Session).where(Session.id == session_id).values(**values))
+            await session.commit()
+
+    async def set_model_preferences(self, session_id: str, *, model: str | None = None, thinking_level: str | None = None) -> None:
+        """Persist the model and reasoning effort used when this session resumes."""
+        values: dict = {"last_seen_at": _now()}
+        if model is not None:
+            values["model"] = model
+        if thinking_level is not None:
+            values["thinking_level"] = thinking_level
+        async with self._session_factory() as session:
+            await session.execute(update(Session).where(Session.id == session_id).values(**values))
             await session.commit()
 
 
@@ -374,6 +396,15 @@ class ActionRepository:
         async with self._session_factory() as session:
             result = await session.execute(
                 select(Action).where(Action.session_id == session_id).order_by(Action.seq)
+            )
+            return list(result.scalars().all())
+
+    async def list_for_engagement(self, engagement_id: uuid.UUID) -> list[Action]:
+        """Return engagement actions for shared discovery budget decisions."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Action).join(Session, Action.session_id == Session.id)
+                .where(Session.engagement_id == engagement_id).order_by(Action.id)
             )
             return list(result.scalars().all())
 
@@ -589,6 +620,22 @@ class EvidenceRepository:
                 .limit(1)
             )
             return result.scalar_one_or_none()
+
+    async def get_for_session(self, session_id: str, evidence_id: int) -> EvidenceRecord | None:
+        """Resolve an explicit evidence reference within the current session."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(EvidenceRecord).where(EvidenceRecord.session_id == session_id, EvidenceRecord.id == evidence_id)
+            )
+            return result.scalar_one_or_none()
+
+    async def list_for_session(self, session_id: str) -> list[EvidenceRecord]:
+        """Return evidence in creation order for provenance and discovery decisions."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(EvidenceRecord).where(EvidenceRecord.session_id == session_id).order_by(EvidenceRecord.id)
+            )
+            return list(result.scalars().all())
 
 
 class CoverageRepository:

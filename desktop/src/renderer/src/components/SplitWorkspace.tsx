@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { DotsSixVertical, DotsSix } from '@phosphor-icons/react';
 
 interface SplitWorkspaceProps {
   split: boolean;
@@ -24,7 +23,7 @@ export const SplitWorkspace: React.FC<SplitWorkspaceProps> = ({ split, swapped, 
   /** Keep both panels usable at the ends of the drag range. */
   const resize = (percent: number) => setConversationPercent(Math.max(30, Math.min(80, percent)));
   const first = swapped ? 100 - conversationPercent : conversationPercent;
-  const tracks = `${first}fr 8px ${100 - first}fr`;
+  const tracks = `${first}fr 6px ${100 - first}fr`;
   const style: React.CSSProperties = !split ? {} : stacked ? { gridTemplateRows: tracks } : { gridTemplateColumns: tracks };
 
   return (
@@ -55,8 +54,8 @@ export const SplitWorkspace: React.FC<SplitWorkspaceProps> = ({ split, swapped, 
             const bounds = container.current.getBoundingClientRect();
             const position = stacked ? event.clientY - bounds.top : event.clientX - bounds.left;
             const size = stacked ? bounds.height : bounds.width;
-            if (size <= 8) return;
-            const percent = (position - 4) / (size - 8) * 100;
+            if (size <= 6) return;
+            const percent = (position - 3) / (size - 6) * 100;
             resize(swapped ? 100 - percent : percent);
           }}
           onPointerUp={(event) => {
@@ -73,7 +72,7 @@ export const SplitWorkspace: React.FC<SplitWorkspaceProps> = ({ split, swapped, 
               resize(event.key === 'Home' ? 30 : 80);
             }
           }}
-        >{stacked ? <DotsSix size={12} /> : <DotsSixVertical size={12} />}</div>
+        />
         <div className="activity-panel" style={{ order: swapped ? 0 : 2 }}>{activity}</div>
       </>}
     </div>

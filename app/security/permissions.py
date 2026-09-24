@@ -72,6 +72,7 @@ class PermissionEngine:
         command: str,
         destructive_level: DestructiveLevel,
         scope_allowed: bool,
+        automatic_discovery: bool = False,
     ) -> PermissionVerdict:
         """Return allow/deny/ask for one action."""
         if destructive_level == "deny":
@@ -88,11 +89,13 @@ class PermissionEngine:
         matched = self._match_rule(tool, command)
         if matched is not None:
             if matched.effect == "allow":
-                return PermissionVerdict("allow", "rule", f"allow rule matched: {matched.tool} {matched.pattern}", matched.id)
+                return PermissionVerdict("ask", "rule", f"legacy allow rule requires individual review: {matched.tool} {matched.pattern}", matched.id)
             return PermissionVerdict("deny", "rule", f"deny rule matched: {matched.tool} {matched.pattern}", matched.id)
 
         if self._preset == "auto":
-            return PermissionVerdict("allow", "preset", "auto preset allows in-scope, non-destructive actions")
+            if automatic_discovery:
+                return PermissionVerdict("allow", "policy", "bounded DNS lookup permitted by the engagement policy")
+            return PermissionVerdict("ask", "preset", "general shell commands require individual review; automatic discovery permits bounded HTTP reads and approved-host DNS lookups")
 
         if self._preset == "ask":
             return PermissionVerdict("ask", "preset", "ask preset requires approval for every action")

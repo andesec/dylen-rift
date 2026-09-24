@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from app.security.targets import analyze_command, classify_target, strip_host_port
+from app.security.targets import analyze_command, bounded_dns_lookup_host, classify_target, strip_host_port
 
 ScopeKind = Literal["domain", "wildcard", "cidr", "ip", "url"]
 Decision = Literal["allow", "deny"]
@@ -88,6 +88,10 @@ class ScopeGate:
 
     async def check(self, target: str) -> ScopeDecision:
         """Check a single target and return an allow/deny verdict."""
+        return await self._check_target(target, dns_lookup=False)
+
+    async def _check_target(self, target: str, *, dns_lookup: bool) -> ScopeDecision:
+        """Permit URL-host matching only for the vetted DNS command path."""
         kind = classify_target(target)
         if kind is None:
             return ScopeDecision(target, "unknown", reason="target is not a recognizable URL, host, IP, or CIDR")
@@ -98,11 +102,11 @@ class ScopeGate:
         if hard is not None:
             return ScopeDecision(target, kind, reason=f"hard-deny pattern matched: {hard}", rule_matched=f"hard-deny:{hard}")
 
-        excluded = self._match_entries(target, host, kind, self._excluded)
+        excluded = self._match_entries(target, host, kind, self._excluded, dns_lookup=dns_lookup)
         if excluded is not None:
             return ScopeDecision(target, kind, reason=f"target is excluded: {excluded.value}", rule_matched=f"excluded:{excluded.kind}:{excluded.value}")
 
-        matched = self._match_entries(target, host, kind, self._allowed)
+        matched = self._match_entries(target, host, kind, self._allowed, dns_lookup=dns_lookup)
         if matched is None:
             return ScopeDecision(target, kind, reason="target is not in the authorized scope")
 
@@ -111,6 +115,9 @@ class ScopeGate:
             resolved = self._resolved_ips(host)
             if not resolved and not _is_ip(host):
                 return ScopeDecision(target, kind, reason=f"could not resolve host '{host}'", rule_matched=_rule(matched))
+            hard_ip = self._match_resolved_hard_deny(resolved)
+            if hard_ip is not None:
+                return ScopeDecision(target, kind, resolved, "deny", f"resolved IP is hard-denied: {hard_ip}", f"hard-deny-ip:{hard_ip}")
             ip_excluded = self._match_resolved_exclusions(resolved)
             if ip_excluded is not None:
                 return ScopeDecision(target, kind, resolved, "deny", f"resolved IP is excluded: {ip_excluded}", "excluded-ip")
@@ -123,6 +130,11 @@ class ScopeGate:
 
     async def check_command(self, command: str) -> ScopeDecision:
         """Check every statically extracted target in a shell command."""
+        dns_host = bounded_dns_lookup_host(command)
+        if dns_host is not None:
+            decision = await self._check_target(dns_host, dns_lookup=True)
+            return ScopeDecision(command, "command", decision.resolved_ips, decision.decision, decision.reason, decision.rule_matched)
+
         analysis = analyze_command(command)
         if analysis.is_opaque:
             return ScopeDecision(
@@ -167,10 +179,10 @@ class ScopeGate:
                 return pattern
         return None
 
-    def _match_entries(self, target: str, host: str, kind: str, entries: Sequence[ScopeEntry]) -> ScopeEntry | None:
+    def _match_entries(self, target: str, host: str, kind: str, entries: Sequence[ScopeEntry], *, dns_lookup: bool = False) -> ScopeEntry | None:
         """Return the first entry matching the target, if any."""
         for entry in entries:
-            if _entry_matches(entry, target, host, kind):
+            if _entry_matches(entry, target, host, kind, dns_lookup=dns_lookup):
                 return entry
         return None
 
@@ -191,6 +203,14 @@ class ScopeGate:
                     return entry.value
         return None
 
+    def _match_resolved_hard_deny(self, resolved: Sequence[str]) -> str | None:
+        """Reject a hostname whose DNS answer reaches a hard-denied IP range."""
+        for ip in resolved:
+            for entry in self._hard_deny:
+                if entry.kind in {"ip", "cidr"} and _ip_matches(ip, entry.pattern):
+                    return entry.pattern
+        return None
+
     def _resolved_ips_allowed(self, resolved: Sequence[str]) -> bool:
         """When IP/CIDR scope is declared, require every resolved IP to match it."""
         ranges = [entry for entry in self._allowed if entry.kind in {"ip", "cidr"}]
@@ -204,7 +224,7 @@ def _rule(entry: ScopeEntry) -> str:
     return f"{entry.kind}:{entry.value}"
 
 
-def _entry_matches(entry: ScopeEntry, target: str, host: str, kind: str) -> bool:
+def _entry_matches(entry: ScopeEntry, target: str, host: str, kind: str, *, dns_lookup: bool = False) -> bool:
     """Return True when a scope entry authorizes the target."""
     entry_value = entry.value.lower()
     if entry.kind == "domain":
@@ -217,9 +237,9 @@ def _entry_matches(entry: ScopeEntry, target: str, host: str, kind: str) -> bool
     if entry.kind == "cidr":
         return kind in {"ip", "cidr"} and _ip_matches(host, entry_value)
     if entry.kind == "url":
-        if kind == "url":
-            return _origin(target) == _origin(entry.value)
-        return _url_host(entry_value) == host
+        if dns_lookup and kind == "domain":
+            return host == _url_host(entry.value)
+        return kind == "url" and _origin(target) == _origin(entry.value)
     return False
 
 

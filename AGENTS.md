@@ -143,6 +143,11 @@ Key invariants:
 - Prefer simpler, straightforward solutions.
 - Keep prompts concise and limited to information the task requires; prefer direct, positive instructions describing desired behavior.
 - Surface cache-hit rate and cost; do not hide provider cost behavior from the user.
+- Show commands and results as readable text by default; open an editor only when the operator asks for it.
+- Keep step updates concise and link them to their Activity item instead of repeating the full result in Discuss.
+- Use "evidence" only for actual proof records. Label routine execution items as steps, actions, or results.
+- Use icons for secondary controls that save space, with accessible names and tooltips. Keep consequential approval choices explicit in text.
+- Make pending decisions visually prominent with the theme accent and clear focus states.
 
 ## Coding Standards
 

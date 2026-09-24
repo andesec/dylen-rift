@@ -1,5 +1,5 @@
 import React from 'react';
-import { Columns, Sun, Moon, Laptop, ArrowsLeftRight, SidebarSimple as PanelLeftOpen } from '@phosphor-icons/react';
+import { Columns, Sun, Moon, Laptop, ArrowsLeftRight, SidebarSimple as PanelLeftOpen, Compass, CaretDown, CaretRight, Square } from '@phosphor-icons/react';
 import { THEMES } from '../theme';
 
 interface TitleBarProps {
@@ -8,7 +8,16 @@ interface TitleBarProps {
   splitMode: boolean;
   sidebarOpen: boolean;
   activeTab: 'chat' | 'coverage';
-  sessionTitle?: string;
+  experience?: 'professional' | 'learning';
+  nowTitle: string;
+  nowOpen: boolean;
+  canStop: boolean;
+  canEditPolicy: boolean;
+  onToggleNow: () => void;
+  onStop: () => void;
+  onEditPolicy: () => void;
+  onOpenFiles: () => void;
+  onSelectExperience: (experience: 'professional' | 'learning') => void;
   onSelectTheme: (themeId: string) => void;
   onToggleDark: () => void;
   onToggleSplit: () => void;
@@ -17,15 +26,18 @@ interface TitleBarProps {
 }
 
 /** Keep workspace context primary and appearance controls secondary. */
-export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, splitMode, sidebarOpen, activeTab, sessionTitle, onSelectTheme, onToggleDark, onToggleSplit, onSwapPanels, onOpenSidebar }) => {
-  const titles = { chat: 'Conversation', coverage: 'Coverage' };
+export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, splitMode, sidebarOpen, activeTab, experience, nowTitle, nowOpen, canStop, canEditPolicy, onToggleNow, onStop, onEditPolicy, onOpenFiles, onSelectExperience, onSelectTheme, onToggleDark, onToggleSplit, onSwapPanels, onOpenSidebar }) => {
   return (
     <header className={`workspace-header app-region-drag ${sidebarOpen ? '' : 'sidebar-hidden'}`}>
       <div className="workspace-breadcrumb app-region-no-drag">
         {!sidebarOpen && <button type="button" className="icon-button" onClick={onOpenSidebar} aria-label="Open sidebar" title="Open sidebar"><PanelLeftOpen size={17} /></button>}
-        <span className="breadcrumb-session" title={sessionTitle}>{sessionTitle || 'New engagement'}</span><span className="breadcrumb-divider">/</span><strong>{titles[activeTab]}</strong>
+        {activeTab === 'chat' && <button type="button" className="header-now app-region-no-drag" aria-expanded={nowOpen} onClick={onToggleNow}><Compass size={14} /><span><b>Now</b> · {nowTitle}</span>{nowOpen ? <CaretDown size={13} /> : <CaretRight size={13} />}</button>}
       </div>
       <div className="header-actions app-region-no-drag">
+        {activeTab === 'chat' && canStop && <button type="button" className="now-stop" onClick={onStop}><Square size={12} weight="fill" />Stop</button>}
+        {activeTab === 'chat' && <button type="button" className="header-policy" disabled={!canEditPolicy} title={canEditPolicy ? 'Edit engagement policy' : 'Set up a target to edit its policy'} onClick={onEditPolicy}>Policy</button>}
+        {activeTab === 'chat' && <button type="button" className="header-policy" onClick={onOpenFiles}>Files</button>}
+        <div className="experience-switch" aria-label="Experience mode"><button type="button" aria-pressed={experience === 'professional'} onClick={() => onSelectExperience('professional')}>Professional</button><button type="button" aria-pressed={experience === 'learning'} onClick={() => onSelectExperience('learning')}>Learning</button></div>
         {activeTab === 'chat' && splitMode && <button type="button" className="icon-button" onClick={onSwapPanels} aria-label="Swap conversation and activity" title="Swap panels"><ArrowsLeftRight size={15} /></button>}
         {activeTab === 'chat' && <button type="button" className="icon-button" onClick={onToggleSplit} aria-pressed={splitMode} aria-label={splitMode ? 'Hide activity panel' : 'Show activity panel'} title={splitMode ? 'Hide activity panel' : 'Show activity panel'}><Columns size={15} /></button>}
         <select aria-label="Color theme" value={currentTheme} onChange={(event) => onSelectTheme(event.target.value)} className="theme-select">{Object.values(THEMES).map((theme) => <option key={theme.id} value={theme.id}>{theme.name}</option>)}</select>

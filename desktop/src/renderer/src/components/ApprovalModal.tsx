@@ -1,12 +1,14 @@
 import React, { useEffect } from 'react';
+import { Info } from '@phosphor-icons/react';
 import { PendingChoice } from '../types';
 
 interface ApprovalModalProps {
   pendingChoice: PendingChoice | null;
+  context?: { purpose: string; target?: string; command: string; verdict: string } | null;
   onSelectChoice: (requestId: string, key: string) => void;
 }
 
-export const ApprovalModal: React.FC<ApprovalModalProps> = ({ pendingChoice, onSelectChoice }) => {
+export const ApprovalModal: React.FC<ApprovalModalProps> = ({ pendingChoice, context, onSelectChoice }) => {
   useEffect(() => {
     if (!pendingChoice) return;
 
@@ -34,10 +36,18 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({ pendingChoice, onS
   return (
     <div className="decision-panel" role="region" aria-label="Decision needed">
       <div>
+        <div className="decision-eyebrow"><Info size={15} aria-hidden="true" />Decision needed</div>
         {/* Question Text */}
         <p className="decision-question">
           {pendingChoice.question}
         </p>
+        {context && <div className="decision-context">
+          <p><strong>Purpose</strong><span>{context.purpose}</span></p>
+          {context.target && <p><strong>Exact target</strong><span>{context.target}</span></p>}
+          <p><strong>Policy verdict</strong><span>{context.verdict}</span></p>
+          <p><strong>Recommendation</strong><span>Review the exact target and expected effect before allowing once.</span></p>
+          <details><summary>Technical detail</summary><code>{context.command}</code></details>
+        </div>}
 
         {/* Action Buttons Row */}
         <div className="decision-options">

@@ -10,33 +10,45 @@ recorded too and must link evidence.
 from __future__ import annotations
 
 import logging
+import asyncio
+import hashlib
+import shutil
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Protocol
+from html.parser import HTMLParser
+from typing import Any, Protocol
+from urllib.parse import urljoin, urlsplit
+
+import httpx
 
 from app.agent.schemas import (
     Action,
     AskUserAction,
     FindingAction,
     FinishAction,
+    HttpAction,
+    ReadFileAction,
     RecordTestAction,
+    RunScriptAction,
     ShellAction,
+    WriteFileAction,
     action_to_json,
 )
 from app.engagement.models import Engagement
 from app.security.destructive import classify
-from app.security.permissions import PermissionEngine, PermissionRuleSpec, PermissionVerdict
-from app.security.redaction import redact
+from app.security.permissions import PermissionEngine, PermissionVerdict
+from app.security.policy import CANARY_PATH, DiscoveryPolicy
+from app.security.redaction import redact, redact_headers
 from app.security.scope import ScopeGate
-from app.security.targets import analyze_command, primary_tool
+from app.security.targets import analyze_command, bounded_dns_lookup_host, primary_tool
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
 from app.storage.repositories import Repositories
 from app.storage.session_dir import append_transcript
 from app.tools.shell import run_shell
+from app.tools.workspace import read_workspace_file, run_workspace_script, workspace_path, write_workspace_file
 
 OBSERVATION_PROMPT_LIMIT = 4000
 OBSERVATION_SAVE_LIMIT = 100_000
@@ -60,6 +72,9 @@ class Observation:
     action_id: int | None = None
     evidence_id: int | None = None
     exit_code: int | None = None
+    command: str | None = None
+    output: str | None = None
+    scope_rule: str | None = None
 
     def to_prompt(self) -> str:
         """Render the observation as the model's next input."""
@@ -75,8 +90,40 @@ class Approver(Protocol):
     async def ask(self, question: str) -> str:
         """Return the operator's free-text answer."""
 
+    def is_stop_requested(self) -> bool:
+        """Return whether the operator canceled pending execution."""
+
 
 DEFAULT_APPROVER: Approver | None = None
+
+
+class _ObservedLinks(HTMLParser):
+    """Collect literal HTML links from one captured response."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Retain href/src values from markup, never inferred paths."""
+        for key, value in attrs:
+            if key in {"href", "src"} and value:
+                self.links.add(value)
+
+
+class _PinnedScopeTransport(httpx.AsyncHTTPTransport):
+    """Connect to the IP vetted by ScopeGate while retaining Host and TLS SNI."""
+
+    def __init__(self, resolved_ip: str, *, limits: httpx.Limits) -> None:
+        super().__init__(limits=limits)
+        self.resolved_ip = resolved_ip
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """Prevent a second DNS lookup from changing the approved destination."""
+        hostname = request.url.host
+        request.extensions["sni_hostname"] = hostname
+        request.url = request.url.copy_with(host=self.resolved_ip)
+        return await super().handle_async_request(request)
 
 
 def _now() -> datetime:
@@ -105,6 +152,10 @@ class ActionDispatcher:
         blobs: BlobStore,
         audit: AuditRepository,
         approver: Approver | None = None,
+        discovery_policy: DiscoveryPolicy | None = None,
+        workspace_state: dict | None = None,
+        on_workspace_change: Callable[[dict], None] | None = None,
+        experience: str = "professional",
     ) -> None:
         self.session_id = session_id
         self.engagement = engagement
@@ -114,6 +165,40 @@ class ActionDispatcher:
         self.blobs = blobs
         self.audit = audit
         self.approver = approver
+        self.discovery_policy = discovery_policy
+        self.workspace_state = workspace_state or {}
+        self.on_workspace_change = on_workspace_change
+        self.experience = experience
+        self._discovery_rate_lock = asyncio.Lock()
+        self._http_semaphore = asyncio.Semaphore(discovery_policy.max_concurrency if discovery_policy else 1)
+        self._last_discovery_request_at = 0.0
+
+    def set_discovery_policy(self, policy: DiscoveryPolicy) -> None:
+        """Apply a confirmed policy and its new concurrency limit."""
+        self.discovery_policy = policy
+        self._http_semaphore = asyncio.Semaphore(policy.max_concurrency)
+
+    async def publish_state(self, **changes: object) -> None:
+        """Persist the current investigation snapshot and notify the workspace."""
+        self.workspace_state = {**self.workspace_state, **changes}
+        if self.discovery_policy is not None:
+            self.workspace_state["policy_version"] = self.discovery_policy.fingerprint()
+        await self.repos.sessions.set_workspace(self.session_id, investigation_state=self.workspace_state)
+        if self.on_workspace_change is not None:
+            self.on_workspace_change(self.workspace_state)
+
+    async def queue_operator_input(self, message: str, guidance: str | None = None) -> None:
+        """Preserve the operator's reasoning or direction for the next test decision."""
+        pending = list(self.workspace_state.get("pending_operator_input", []))
+        pending.append({"message": message[:1000], "guidance": (guidance or "")[:1000]})
+        await self.publish_state(pending_operator_input=pending[-5:])
+
+    async def take_operator_input(self) -> list[dict[str, str]]:
+        """Consume queued operator input exactly once before the next agent turn."""
+        pending = list(self.workspace_state.get("pending_operator_input", []))
+        if pending:
+            await self.publish_state(pending_operator_input=[])
+        return pending
 
     async def dispatch(
         self,
@@ -135,6 +220,10 @@ class ActionDispatcher:
                 on_chunk=on_chunk,
                 on_start_stream=on_start_stream,
             )
+        if isinstance(action, HttpAction):
+            return await self._http(action, phase=phase, plan_step_id=plan_step_id)
+        if isinstance(action, (WriteFileAction, ReadFileAction, RunScriptAction)):
+            return await self._workspace_file(action, phase=phase, plan_step_id=plan_step_id)
         if isinstance(action, RecordTestAction):
             return await self._record_test(action)
         if isinstance(action, FindingAction):
@@ -144,6 +233,84 @@ class ActionDispatcher:
         if isinstance(action, FinishAction):
             return Observation(kind="finish", status="finished", summary=action.summary)
         return Observation(kind=getattr(action, "kind", "unknown"), status="error", summary="unsupported action")
+
+    async def _workspace_file(self, action: WriteFileAction | ReadFileAction | RunScriptAction, *, phase: str, plan_step_id: int | None) -> Observation:
+        """Gate one engagement-local file action and retain its audit trail."""
+        try:
+            path = workspace_path(self.engagement.id, action.name)
+            if isinstance(action, RunScriptAction):
+                source = read_workspace_file(self.engagement.id, action.name)
+                if shutil.which("bwrap") is None:
+                    raise RuntimeError("Offline script sandbox is unavailable.")
+                if self.approver is None:
+                    raise RuntimeError("Script execution requires operator approval.")
+            elif isinstance(action, ReadFileAction):
+                source = read_workspace_file(self.engagement.id, action.name)
+            else:
+                source = action.content
+                if len(source.encode("utf-8")) > 65_536:
+                    raise ValueError("Engagement file exceeds the size limit.")
+        except (OSError, UnicodeError, ValueError, RuntimeError):
+            logger.exception("Engagement file action rejected")
+            await self.audit.append(engagement_id=self.engagement.id, event_type="workspace_file_denied", session_id=self.session_id, payload={"kind": action.kind, "name": redact(action.name)})
+            return Observation(action.kind, "denied", "The engagement file is unavailable, unsupported, or outside the workspace.")
+
+        action_row = await self.repos.actions.create(
+            session_id=self.session_id, plan_step_id=plan_step_id,
+            seq=await self.repos.actions.next_seq(self.session_id), kind=action.kind,
+            request={"kind": action.kind, "name": action.name, "sha256": hashlib.sha256(source.encode("utf-8")).hexdigest()},
+        )
+        await self.repos.scope_decisions.add(
+            session_id=self.session_id, action_id=action_row.id, target_raw=str(path),
+            target_kind="engagement_file", resolved_ips=[], decision="allow",
+            reason="file is confined to this engagement workspace", rule_matched="engagement_workspace",
+        )
+        await self.audit.append(
+            engagement_id=self.engagement.id, event_type="scope_decision", session_id=self.session_id,
+            payload={"action_id": action_row.id, "kind": action.kind, "name": action.name, "decision": "allow"},
+        )
+
+        if isinstance(action, RunScriptAction):
+            command = f"Run offline script {action.name}\n\n{source}"
+            choice = await self._approve(action_row.id, ShellAction(command=command, purpose=action.purpose), str(path), "script runs without network access and cannot write outside its temporary sandbox")
+            if choice != "once" or self.approver is None or self.approver.is_stop_requested():
+                verdict = PermissionVerdict("deny", "user", "operator did not approve this script run")
+                await self._record_permission(action_row.id, verdict, destructive_level="none")
+                await self._finish_action(action_row.id, "denied_by_user", None)
+                return Observation(action.kind, "denied", "Script did not run.", action_id=action_row.id)
+            await self._record_permission(action_row.id, PermissionVerdict("allow", "user", "approved once"), destructive_level="none")
+            try:
+                result = await run_workspace_script(self.engagement.id, action.name, source, action.timeout_seconds)
+            except (OSError, RuntimeError, ValueError):
+                logger.exception("Offline script runner failed for %s", action.name)
+                await self._finish_action(action_row.id, "error", None)
+                return Observation(action.kind, "error", "Offline script could not run.", action_id=action_row.id)
+            await self.repos.actions.finish(action_row.id, status="timeout" if result.timed_out else ("ok" if result.exit_code == 0 else "error"), exit_code=result.exit_code, duration_ms=result.duration_ms, started_at=_now())
+            output = redact(result.stdout + ("\n" + result.stderr if result.stderr else ""))
+            blob = self.blobs.put_text(output)
+            empty = self.blobs.put_text("")
+            evidence = await self.repos.evidence.add(
+                session_id=self.session_id, action_id=action_row.id, kind="script", command=f"offline {action.name}",
+                exit_code=result.exit_code, stdout_hash=blob.sha256, stdout_path=str(blob.path), stdout_bytes=blob.size,
+                stderr_hash=empty.sha256, stderr_path=str(empty.path), stderr_bytes=0,
+                redacted_summary=f"offline {action.name} -> exit {result.exit_code}", meta={"phase": phase, "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest()},
+            )
+            await self.audit.append(engagement_id=self.engagement.id, event_type="script_executed", session_id=self.session_id, payload={"action_id": action_row.id, "name": action.name, "exit_code": result.exit_code})
+            return Observation(action.kind, "ok" if result.exit_code == 0 else "error", truncate(f"evidence #{evidence.id}: offline {action.name} -> exit {result.exit_code}\n{output}", OBSERVATION_PROMPT_LIMIT), action_id=action_row.id, evidence_id=evidence.id, exit_code=result.exit_code, command=f"offline {action.name}", output=truncate(output, OBSERVATION_SAVE_LIMIT))
+
+        if isinstance(action, WriteFileAction):
+            try:
+                write_workspace_file(self.engagement.id, action.name, source)
+            except (OSError, ValueError):
+                logger.exception("Could not save engagement file %s", action.name)
+                await self._finish_action(action_row.id, "error", None)
+                return Observation(action.kind, "error", "Engagement file could not be saved.", action_id=action_row.id)
+        await self._record_permission(action_row.id, PermissionVerdict("allow", "workspace", "engagement-local file action"), destructive_level="none")
+        await self._finish_action(action_row.id, "ok", 0)
+        await self.audit.append(engagement_id=self.engagement.id, event_type="workspace_file_action", session_id=self.session_id, payload={"action_id": action_row.id, "kind": action.kind, "name": action.name})
+        if isinstance(action, ReadFileAction):
+            return Observation(action.kind, "ok", truncate(f"Engagement file {action.name}:\n{redact(source)}", OBSERVATION_PROMPT_LIMIT), action_id=action_row.id)
+        return Observation(action.kind, "ok", f"Saved {action.name} in this engagement's workspace.", action_id=action_row.id)
 
     async def _shell(
         self,
@@ -159,7 +326,9 @@ class ActionDispatcher:
         command = action.command
         destructive = classify(command)
         tool = primary_tool(command)
+        dns_host = bounded_dns_lookup_host(command)
         scope = await self.scope_gate.check_command(command)
+        url_dns_lookup = dns_host is not None and bool(scope.rule_matched and scope.rule_matched.startswith("url:"))
         analysis = analyze_command(command)
         resolved_target = target or (analysis.targets[0] if analysis.targets else None)
 
@@ -197,22 +366,37 @@ class ActionDispatcher:
             )
             await self._record_permission(action_row.id, scope_verdict, destructive_level=destructive.level)
             await self._finish_action(action_row.id, "scope_denied", None)
-            return await self._deny_observation(action_row.id, "ScopeGate denied the action", scope.reason)
+            return await self._deny_observation(action_row.id, "Action blocked by scope", scope.reason, command=command, scope_rule=scope.rule_matched)
+
+        if url_dns_lookup and (self.discovery_policy is None or not self.discovery_policy.automatic_dns_lookup):
+            reason = "DNS lookup is disabled in this engagement's policy"
+            await self._record_permission(action_row.id, PermissionVerdict("deny", "policy", reason), destructive_level=destructive.level)
+            await self._finish_action(action_row.id, "policy_denied", None)
+            return await self._deny_observation(action_row.id, "Action blocked by policy", reason, command=command, scope_rule=scope.rule_matched)
 
         verdict = self.permission_engine.resolve(
             tool=tool,
             command=command,
             destructive_level=destructive.level,
             scope_allowed=True,
+            automatic_discovery=url_dns_lookup,
         )
         if verdict.decision == "deny":
             await self._record_permission(action_row.id, verdict, destructive_level=destructive.level)
             await self._finish_action(action_row.id, "permission_denied", None)
-            return await self._deny_observation(action_row.id, "Permission denied the action", verdict.reason)
+            return await self._deny_observation(action_row.id, "Action blocked by permissions", verdict.reason, command=command, scope_rule=scope.rule_matched)
+
+        if verdict.source == "policy" and self.discovery_policy is not None:
+            prior_actions = await self.repos.actions.list_for_engagement(self.engagement.id)
+            if self._auto_discovery_count(prior_actions, action_row.id) >= self.discovery_policy.max_auto_requests:
+                reason = "automatic discovery request budget is exhausted"
+                await self._record_permission(action_row.id, PermissionVerdict("deny", "policy", reason), destructive_level=destructive.level)
+                await self._finish_action(action_row.id, "policy_denied", None)
+                return await self._deny_observation(action_row.id, "Action blocked by policy", reason, command=command, scope_rule=scope.rule_matched)
 
         if verdict.decision == "ask":
             choice = await self._approve(action_row.id, action, resolved_target, verdict.reason)
-            if choice == "deny":
+            if choice not in {"once", "skip"}:
                 await self.repos.permission_decisions.add(
                     session_id=self.session_id,
                     action_id=action_row.id,
@@ -222,7 +406,7 @@ class ActionDispatcher:
                     decision_source="user",
                 )
                 await self._finish_action(action_row.id, "denied_by_user", None)
-                return await self._deny_observation(action_row.id, "User denied the action", "the user declined to run it")
+                return await self._deny_observation(action_row.id, "Action declined", "the operator declined to run it", command=command, scope_rule=scope.rule_matched)
             if choice == "skip":
                 await self.repos.permission_decisions.add(
                     session_id=self.session_id,
@@ -240,46 +424,169 @@ class ActionDispatcher:
                     payload={"action_id": action_row.id, "reason": "user skipped"},
                 )
                 self._transcript("action_skipped", {"action_id": action_row.id, "reason": "user skipped"})
-                return Observation("shell", "skipped", f"Step skipped by user: {action.command}", action_id=action_row.id)
-            if choice == "engagement":
-                parts = command.strip().split()
-                base_bin = Path(parts[0]).name if parts else "*"
-                pattern = f"{base_bin} *" if base_bin != "*" else "*"
-                rule_row = await self.repos.permission_rules.add(
-                    engagement_id=self.engagement.id,
-                    tool=tool or "*",
-                    pattern=pattern,
-                    effect="allow",
-                    source="user",
-                )
-                self.permission_engine.add_rule(
-                    PermissionRuleSpec(
-                        tool=tool or "*",
-                        pattern=pattern,
-                        effect="allow",
-                        id=rule_row.id,
-                        source="user",
-                    )
-                )
+                return Observation("shell", "skipped", "Step skipped by user", action_id=action_row.id, command=redact(command), output="Step skipped by user")
             await self.repos.permission_decisions.add(
                 session_id=self.session_id,
                 action_id=action_row.id,
                 preset=self.permission_engine.preset,
                 matched_rule_id=verdict.matched_rule_id,
                 decision="allow",
-                decision_source="user" if choice == "once" else "user-rule",
+                decision_source="user",
             )
         else:
             await self._record_permission(action_row.id, verdict, destructive_level=destructive.level)
 
-        return await self._execute(
-            action_row.id,
-            action,
-            phase=phase,
-            target=resolved_target,
-            on_chunk=on_chunk,
-            on_start_stream=on_start_stream,
+        if self.approver is not None and self.approver.is_stop_requested():
+            await self._finish_action(action_row.id, "canceled", None)
+            return Observation("shell", "denied", "Action canceled before execution", action_id=action_row.id, command=redact(command), output="Action canceled before execution", scope_rule=scope.rule_matched)
+
+        if dns_host is not None and self.discovery_policy is not None:
+            async with self._http_semaphore:
+                await self._wait_for_discovery_slot(self.discovery_policy)
+                if self.approver is not None and self.approver.is_stop_requested():
+                    await self._finish_action(action_row.id, "canceled", None)
+                    observation = Observation("shell", "denied", "Action canceled before execution", action_id=action_row.id, command=redact(command), output="Action canceled before execution")
+                else:
+                    observation = await self._execute(action_row.id, action, phase=phase, target=resolved_target, on_chunk=on_chunk, on_start_stream=on_start_stream)
+        else:
+            observation = await self._execute(action_row.id, action, phase=phase, target=resolved_target, on_chunk=on_chunk, on_start_stream=on_start_stream)
+        return replace(observation, scope_rule=scope.rule_matched)
+
+    async def _http(self, action: HttpAction, *, phase: str, plan_step_id: int | None) -> Observation:
+        """Run one policy-bounded HTTP read, with scope checked before any request."""
+        scope = await self.scope_gate.check(action.url)
+        action_row = await self.repos.actions.create(
+            session_id=self.session_id,
+            plan_step_id=plan_step_id,
+            seq=await self.repos.actions.next_seq(self.session_id),
+            kind="http",
+            request=action_to_json(action),
         )
+        await self.repos.scope_decisions.add(
+            session_id=self.session_id, action_id=action_row.id, target_raw=action.url,
+            target_kind=scope.target_kind, resolved_ips=scope.resolved_ips,
+            decision=scope.decision, reason=scope.reason, rule_matched=scope.rule_matched,
+        )
+        await self.audit.append(
+            engagement_id=self.engagement.id, event_type="scope_decision", session_id=self.session_id,
+            payload={"target": action.url, "decision": scope.decision, "reason": scope.reason},
+        )
+        if not scope.allowed:
+            await self._finish_action(action_row.id, "scope_denied", None)
+            return await self._deny_observation(action_row.id, "HTTP action blocked by scope", scope.reason, kind="http", command=f"{action.method} {action.url}", scope_rule=scope.rule_matched)
+        if not scope.resolved_ips:
+            await self._finish_action(action_row.id, "scope_denied", None)
+            return await self._deny_observation(action_row.id, "HTTP action blocked by scope", "no vetted destination IP is available", kind="http", command=f"{action.method} {action.url}", scope_rule=scope.rule_matched)
+
+        policy = self.discovery_policy
+        if policy is None:
+            await self._finish_action(action_row.id, "policy_denied", None)
+            return await self._deny_observation(action_row.id, "HTTP action blocked by policy", "no validated policy is loaded", kind="http", command=f"{action.method} {action.url}", scope_rule=scope.rule_matched)
+
+        previous = await self.repos.actions.list_for_engagement(self.engagement.id)
+        prior_http = [row for row in previous if row.kind == "http" and row.id != action_row.id and row.status not in {"scope_denied", "policy_denied", "denied_by_user", "canceled"}]
+        prior_evidence = await self.repos.evidence.list_for_session(self.session_id)
+        observed_paths = {
+            path for row in prior_evidence if row.kind == "http"
+            for path in row.meta_json.get("observed_paths", [])
+        }
+        canary_used = any(urlsplit(row.request_json.get("url", "")).path == CANARY_PATH for row in prior_http)
+        baseline_paths = {urlsplit(scope.rule_matched[4:]).path or "/"} if scope.rule_matched and scope.rule_matched.startswith("url:") else set()
+        allowed, reason = policy.verdict(action.url, action.method, observed_paths, canary_used, baseline_paths)
+        if not allowed or (self.permission_engine.preset != "ask" and self._auto_discovery_count(previous, action_row.id) >= policy.max_auto_requests):
+            reason = reason if not allowed else "automatic discovery request budget is exhausted"
+            verdict = PermissionVerdict("deny", "policy", reason)
+            await self._record_permission(action_row.id, verdict, destructive_level="none")
+            await self._finish_action(action_row.id, "policy_denied", None)
+            return await self._deny_observation(action_row.id, "HTTP action blocked by policy", reason, kind="http", command=f"{action.method} {action.url}", scope_rule=scope.rule_matched)
+
+        if self.permission_engine.preset == "ask":
+            choice = await self._approve(action_row.id, ShellAction(command=f"{action.method} {action.url}", purpose=action.purpose), action.url, f"policy permits: {reason}; Always ask requires approval")
+            if choice != "once":
+                await self.repos.permission_decisions.add(
+                    session_id=self.session_id, action_id=action_row.id, preset="ask",
+                    matched_rule_id=None, decision="skip" if choice == "skip" else "deny", decision_source="user",
+                )
+                await self._finish_action(action_row.id, "skipped_by_user" if choice == "skip" else "denied_by_user", None)
+                return Observation("http", "skipped" if choice == "skip" else "denied", "HTTP action canceled before execution", action_id=action_row.id, command=redact(f"{action.method} {action.url}"), output="HTTP action canceled before execution", scope_rule=scope.rule_matched)
+            verdict = PermissionVerdict("allow", "user", "approved once")
+        else:
+            verdict = PermissionVerdict("allow", "policy", reason)
+        await self._record_permission(action_row.id, verdict, destructive_level="none")
+        if self.approver is not None and self.approver.is_stop_requested():
+            await self._finish_action(action_row.id, "canceled", None)
+            return Observation("http", "denied", "HTTP action canceled before execution", action_id=action_row.id, command=redact(f"{action.method} {action.url}"), output="HTTP action canceled before execution", scope_rule=scope.rule_matched)
+
+        async with self._http_semaphore:
+            await self._wait_for_discovery_slot(policy)
+            if self.approver is not None and self.approver.is_stop_requested():
+                await self._finish_action(action_row.id, "canceled", None)
+                return Observation("http", "denied", "HTTP action canceled before execution", action_id=action_row.id, command=redact(f"{action.method} {action.url}"), output="HTTP action canceled before execution", scope_rule=scope.rule_matched)
+            started = _now()
+            start_mono = time.monotonic()
+            body = bytearray()
+            try:
+                limits = httpx.Limits(max_connections=policy.max_concurrency)
+                async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=action.timeout_seconds, transport=_PinnedScopeTransport(scope.resolved_ips[0], limits=limits)) as client:
+                    async with client.stream(action.method, action.url) as response:
+                        if int(response.headers.get("content-length", "0")) > policy.max_response_bytes:
+                            raise ValueError("response exceeds the policy size cap")
+                        async for chunk in response.aiter_bytes():
+                            body.extend(chunk)
+                            if len(body) > policy.max_response_bytes:
+                                raise ValueError("response exceeds the policy size cap")
+                        status_code = response.status_code
+                        headers = redact_headers(dict(response.headers))
+                        content_type = response.headers.get("content-type", "")
+            except (httpx.HTTPError, ValueError):
+                logger.exception("Bounded HTTP discovery failed for %s", action.url)
+                await self._finish_action(action_row.id, "error", None)
+                return Observation("http", "error", "HTTP discovery failed or exceeded the configured response cap", action_id=action_row.id, command=redact(f"{action.method} {action.url}"), output="HTTP discovery failed or exceeded the configured response cap", scope_rule=scope.rule_matched)
+
+        text_body = body.decode("utf-8", errors="replace")
+        links = _ObservedLinks()
+        observed: set[str] = set()
+        if status_code == 200 and "text/html" in content_type.lower():
+            links.feed(text_body[:100_000])
+            source = urlsplit(action.url)
+            for link in list(links.links)[:1000]:
+                resolved = urlsplit(urljoin(action.url, link))
+                if (resolved.scheme, resolved.netloc) == (source.scheme, source.netloc) and not resolved.query and not resolved.fragment:
+                    observed.add(resolved.path or "/")
+        duration_ms = int((time.monotonic() - start_mono) * 1000)
+        await self.repos.actions.finish(action_row.id, status="ok", exit_code=0, duration_ms=duration_ms, started_at=started)
+        blob = self.blobs.put_bytes(bytes(body))
+        empty = self.blobs.put_text("")
+        summary = redact(f"{action.method} {action.url} -> HTTP {status_code}")
+        evidence = await self.repos.evidence.add(
+            session_id=self.session_id, action_id=action_row.id, kind="http", command=redact(f"{action.method} {action.url}"),
+            exit_code=0, stdout_hash=blob.sha256, stdout_path=str(blob.path), stdout_bytes=blob.size,
+            stderr_hash=empty.sha256, stderr_path=str(empty.path), stderr_bytes=0, redacted_summary=summary,
+            meta={"status_code": status_code, "headers": headers, "phase": phase, "observed_paths": sorted(observed), "policy_version": policy.fingerprint()},
+        )
+        await self.audit.append(
+            engagement_id=self.engagement.id, event_type="action_executed", session_id=self.session_id,
+            payload={"action_id": action_row.id, "kind": "http", "target": action.url, "status_code": status_code, "policy_version": policy.fingerprint()},
+        )
+        header_text = "\n".join(f"{key}: {value}" for key, value in headers.items())
+        result_text = redact(f"evidence #{evidence.id}: {summary}\nheaders:\n{header_text}\nbody:\n{text_body}")
+        return Observation("http", "ok", truncate(result_text, OBSERVATION_PROMPT_LIMIT), persisted=truncate(result_text, OBSERVATION_SAVE_LIMIT), action_id=action_row.id, evidence_id=evidence.id, exit_code=0, command=redact(f"{action.method} {action.url}"), output=truncate(redact(f"headers:\n{header_text}\nbody:\n{text_body}"), OBSERVATION_SAVE_LIMIT), scope_rule=scope.rule_matched)
+
+    def _auto_discovery_count(self, actions: list[Any], current_action_id: int) -> int:
+        """Count prior bounded network actions against the shared engagement budget."""
+        excluded = {"scope_denied", "policy_denied", "permission_denied", "denied_by_user", "canceled", "skipped_by_user"}
+        return sum(1 for row in actions if row.id != current_action_id and row.status not in excluded and (row.kind == "http" or (row.kind == "shell" and bounded_dns_lookup_host(str(row.request_json.get("command") or "")) is not None)))
+
+    async def _wait_for_discovery_slot(self, policy: DiscoveryPolicy) -> None:
+        """Apply the same pacing to bounded HTTP reads and DNS lookups."""
+        async with self._discovery_rate_lock:
+            minimum_interval = policy.min_interval_seconds
+            if self.engagement.rate_limit_rps and self.engagement.rate_limit_rps > 0:
+                minimum_interval = max(minimum_interval, 1 / self.engagement.rate_limit_rps)
+            wait = minimum_interval - (time.monotonic() - self._last_discovery_request_at)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._last_discovery_request_at = time.monotonic()
 
     async def _execute(
         self,
@@ -306,7 +613,8 @@ class ActionDispatcher:
         start_mono = time.monotonic()
         result = await run_shell(action.command, timeout_seconds=action.timeout_seconds, on_chunk=chunk_cb)
         dur_ms = int((time.monotonic() - start_mono) * 1000)
-        status = "timeout" if result.timed_out else ("ok" if result.exit_code == 0 else "error")
+        no_matches = primary_tool(action.command) in {"rg", "grep"} and result.exit_code == 1 and not result.stderr.strip() and not result.stdout.strip()
+        status = "timeout" if result.timed_out else ("ok" if result.exit_code == 0 or no_matches else "error")
 
         if stream is not None and hasattr(stream, "finish"):
             try:
@@ -338,7 +646,7 @@ class ActionDispatcher:
             stderr_path=str(stderr_blob.path),
             stderr_bytes=stderr_blob.size,
             redacted_summary=summary,
-            meta={"timed_out": result.timed_out, "target": target, "phase": phase},
+            meta={"timed_out": result.timed_out, "target": target, "phase": phase, "no_matches": no_matches},
         )
 
         await self.audit.append(
@@ -351,12 +659,12 @@ class ActionDispatcher:
 
         output = redact(result.stdout + ("\n" + result.stderr if result.stderr else ""))
         header = (
-            f"command: {redact(action.command)}\n"
+            f"evidence #{evidence.id}\ncommand: {redact(action.command)}\n"
             f"status: {status} (exit {result.exit_code})\n"
             f"output:\n"
         )
-        summary_text = header + (truncate(output, OBSERVATION_PROMPT_LIMIT) or "(no output)")
-        saved_text = header + (truncate(output, OBSERVATION_SAVE_LIMIT) or "(no output)")
+        summary_text = header + (truncate(output, OBSERVATION_PROMPT_LIMIT) or ("No matches found." if no_matches else "(no output)"))
+        saved_text = header + (truncate(output, OBSERVATION_SAVE_LIMIT) or ("No matches found." if no_matches else "(no output)"))
         return Observation(
             "shell",
             status,
@@ -365,6 +673,8 @@ class ActionDispatcher:
             action_id=action_id,
             evidence_id=evidence.id,
             exit_code=result.exit_code,
+            command=redact(action.command),
+            output=truncate(output, OBSERVATION_SAVE_LIMIT) or ("No matches found." if no_matches else "(no output)"),
         )
 
     async def _record_test(self, action: RecordTestAction) -> Observation:
@@ -376,7 +686,11 @@ class ActionDispatcher:
         """
         if action.status in {"pass", "na"} and not action.notes.strip():
             return Observation("record_test", "rejected", "a pass or na outcome requires a reason in notes")
-        evidence = await self.repos.evidence.latest_for_session(self.session_id)
+        if action.status == "pass" and action.evidence_id is None:
+            return Observation("record_test", "rejected", "a tested-clean outcome requires an explicit evidence ID")
+        evidence = await self.repos.evidence.get_for_session(self.session_id, action.evidence_id) if action.evidence_id is not None else None
+        if action.evidence_id is not None and evidence is None:
+            return Observation("record_test", "rejected", "the cited evidence is not part of this session")
         action_row = await self.repos.actions.create(
             session_id=self.session_id,
             plan_step_id=None,
@@ -407,9 +721,9 @@ class ActionDispatcher:
 
     async def _finding(self, action: FindingAction, *, plan_step_id: int | None) -> Observation:
         """Record a confirmed finding and mark its linked test failed."""
-        evidence = await self.repos.evidence.latest_for_session(self.session_id)
+        evidence = await self.repos.evidence.get_for_session(self.session_id, action.evidence_id) if action.evidence_id is not None else None
         if evidence is None:
-            return Observation("record_finding", "rejected", "a finding requires a linked evidence record")
+            return Observation("record_finding", "rejected", "a finding requires an explicit evidence ID from this session")
 
         action_row = await self.repos.actions.create(
             session_id=self.session_id,
@@ -512,7 +826,7 @@ class ActionDispatcher:
         """Finish an action that did not (or will not) run a command."""
         await self.repos.actions.finish(action_id, status=status, exit_code=exit_code, duration_ms=0, started_at=_now())
 
-    async def _deny_observation(self, action_id: int, headline: str, reason: str) -> Observation:
+    async def _deny_observation(self, action_id: int, headline: str, reason: str, *, kind: str = "shell", command: str | None = None, scope_rule: str | None = None) -> Observation:
         """Build and audit a denial observation."""
         await self.audit.append(
             engagement_id=self.engagement.id,
@@ -520,8 +834,9 @@ class ActionDispatcher:
             session_id=self.session_id,
             payload={"action_id": action_id, "reason": redact(reason)},
         )
-        self._transcript("action_denied", {"action_id": action_id, "reason": reason})
-        return Observation("shell", "denied", f"{headline}: {reason}", action_id=action_id)
+        self._transcript("action_denied", {"action_id": action_id, "reason": redact(reason)})
+        message = redact(f"{headline}: {reason}")
+        return Observation(kind, "denied", message, action_id=action_id, command=redact(command) if command else None, output=message, scope_rule=scope_rule)
 
     def _transcript(self, event_type: str, payload: dict) -> None:
         """Append one ordered replay event, tolerating a missing directory."""

@@ -245,3 +245,26 @@ The shared desktop Markdown renderer now supports GitHub-flavored Markdown
 tables and renders fenced Mermaid blocks as themed diagrams. Research and testing
 plan documents include a compact plan-flow diagram. Plans continue to render in
 the Discuss transcript, with their completed thoughts in a nested accordion.
+# 2026-09-23 — Collaborative workspace session state
+
+The session row now stores Professional/Learning experience, the current investigation snapshot, and the engagement discovery-policy version. The desktop model and reasoning controls update the session row, so a resumed session restores its own selections. The selected model remains the saved global default; reasoning effort is session-specific, leaving Medium as the built-in default for new sessions. The engagement workspace lives under `~/.dylen-pt/engagements/<engagement-id>/workspace/`; saved files persist across sessions of that engagement, while script discussion answers replay from the session transcript. Script runs require a fresh operator approval and use an offline read-only sandbox when Bubblewrap is available.
+
+## 2026-09-24 — Continue after an execution failure
+
+In session `ses_99155156cae4be0bf2ff63bf93697c0a`, research execution failed immediately after plan approval. The running desktop engine did not restart after the executor code fix: its log has the original startup and failure, followed by a later Discuss model call for the operator's `continue` message. The database still had an approved research plan with seven pending steps and no action rows. The failure path had entered `command_loop()`, whose `_to_command_loop()` marked the phase `done`; the command loop then sent the plain `continue` message to Discuss rather than inspecting the saved plan. The model consequently described the engagement as complete.
+
+The flow now routes exact `continue` requests from the command loop, live messages, and `/continue` to a shared continuation handler. That handler reads the latest approved research plan, asks for explicit continuation, then runs its pending steps through the existing gated executor; it also retains paused-testing behavior. The command-loop phase stays `research` while approved research steps remain pending. The existing fresh-session resume gate is unchanged. Verification was by code-path and session-state inspection; no automated or browser tests or live target actions were run.
+
+## 2026-09-24 — Learning choice, blocked research, and Activity links
+
+An experience selected before the first session row is now carried into session creation and engagement attachment; a selection made during desktop startup is retained through restore. Research steps denied by scope, policy, or permissions remain incomplete. Continue asks before retrying those steps and keeps completed steps intact in the progress view.
+
+The desktop transcript now stores compact step results with action IDs so selecting a Discuss result locates and briefly highlights its Activity card. Action results show plain text by default; the output editor opens on request. Older ordered transcripts without action IDs stay readable, and an older Activity result missing its command receives the command from its saved action during replay.
+
+The bounded `dig +short +time=5 +tries=1 A|AAAA <approved URL host>` path uses the engagement discovery policy and ScopeGate together, then the normal permission rules. Existing validated policy files gain an explicit DNS allowance when loaded unless they already state a value. DNS and HTTP share the automatic discovery request budget, pacing, and concurrency limit. Other shell commands retain their existing approval behavior.
+
+## 2026-09-24 — Desktop input and startup restoration
+
+The Discuss composer had stopped destructuring its send and choice callbacks, so Enter and the send button raised a renderer error, while approval/select controls had no handler. The desktop catalog was requested at startup by the bridge, main window, and renderer, each time scanning session files; catalog responses also overwrote the selected session ID, while New engagement cleared the visible conversation before the engine switched.
+
+The composer now receives the send and choice callbacks. Desktop startup waits for the renderer's ready signal and lists resumable database sessions immediately. It no longer scans session directories or transcripts for entries that cannot be resumed. Main and renderer no longer issue duplicate startup catalog requests; repeated ready signals from React Strict Mode are idempotent, while a renderer reload requests a fresh catalog. Catalog updates do not replace an active session ID, and a new-session request leaves the current view intact until the engine confirms the switch. The desktop records the last selected session and restores it on launch when it has an authorized engagement; on first use it selects the most recently used authorized session. The experience switch uses an accent-tinted selected state. Policy, Help, and Review status buttons invoke dedicated engine actions without placing slash commands in Discuss; Policy is disabled until an engagement is loaded, and the welcome command button opens the command menu.

@@ -6,6 +6,8 @@ import { AgentPanel, AgentEventItem, CommandStreamItem } from './components/Agen
 import { ModelItem } from './components/ModelPickerPopover';
 import { CoverageMatrix } from './components/CoverageMatrix';
 import { SplitWorkspace } from './components/SplitWorkspace';
+import { PlanEditor } from './components/PlanEditor';
+import { EngagementFiles } from './components/EngagementFiles';
 import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption, StatusState } from './types';
 
 declare global {
@@ -24,6 +26,20 @@ const eventTimestamp = (value?: string) => {
   const timestamp = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   return timestamp.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
 };
+
+const latestResultText = (value?: string) => value?.replace(/^#\d+:\s*/, '').replace(/^evidence #\d+:\s*/, '');
+// A full page reload gets a new ID; React Strict Mode repeats effects with the same ID.
+const rendererInstanceId = `${Date.now()}-${Math.random()}`;
+
+interface PolicyChatEntry {
+  id: string;
+  sender: 'user' | 'assistant';
+  text: string;
+  diff?: string;
+  proposed?: string;
+  base?: string;
+  applied?: boolean;
+}
 
 export const App: React.FC = () => {
   const [currentThemeId, setCurrentThemeId] = useState<string>(
@@ -50,6 +66,7 @@ export const App: React.FC = () => {
 
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [agentEvents, setAgentEvents] = useState<AgentEventItem[]>([]);
+  const [activityFocus, setActivityFocus] = useState<{ actionId: number; nonce: number } | null>(null);
   const [activeCommands, setActiveCommands] = useState<Record<string, CommandStreamItem>>({});
 
   const [sessions, setSessions] = useState<SessionThread[]>([]);
@@ -115,6 +132,22 @@ export const App: React.FC = () => {
 
   const [pendingPrompt, setPendingPrompt] = useState<PendingPrompt | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PendingChoice | null>(null);
+  const [approvalContext, setApprovalContext] = useState<{ purpose: string; target?: string; command: string; verdict: string } | null>(null);
+  const [pendingEdit, setPendingEdit] = useState<{ id: string; text: string; isPolicy: boolean } | null>(null);
+  const [policyChat, setPolicyChat] = useState<PolicyChatEntry[]>([]);
+  const [policyChatInput, setPolicyChatInput] = useState('');
+  const [policyChatBusy, setPolicyChatBusy] = useState(false);
+  const [policyChatError, setPolicyChatError] = useState<string | null>(null);
+  const pendingPolicyRequest = React.useRef<{ id: string; base: string } | null>(null);
+  const policyChatHistory = React.useRef<HTMLDivElement>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
+  const [selectedWorkspaceFile, setSelectedWorkspaceFile] = useState<{ name: string; content: string } | null>(null);
+  const pendingWorkspaceSave = React.useRef<{ name: string; content: string } | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [scriptDiscussion, setScriptDiscussion] = useState<{ name: string; question: string; answer: string }[]>([]);
+  const [nowOpen, setNowOpen] = useState(false);
+  const lastObjectiveRef = React.useRef('');
   const [pendingSelectList, setPendingSelectList] = useState<{
     requestId: string;
     title: string;
@@ -124,13 +157,18 @@ export const App: React.FC = () => {
   const [status, setStatus] = useState<StatusState>({
     model: 'deepseek-v4.1-flash',
     phase: 'scoping',
-    permissions: 'ask',
+    permissions: 'auto',
     coverage: '0%',
   });
   const [executionState, setExecutionState] = useState<string>('idle');
   const [activityMessage, setActivityMessage] = useState<string | null>(null);
   const [isThinking, setIsThinking] = useState(false);
   const [thinkingBuffer, setThinkingBuffer] = useState('');
+
+  useEffect(() => {
+    const history = policyChatHistory.current;
+    if (history) history.scrollTop = history.scrollHeight;
+  }, [policyChat, policyChatBusy]);
 
   // Dynamic system appearance listener
   useEffect(() => {
@@ -210,27 +248,40 @@ export const App: React.FC = () => {
             setSessions(data.sessions);
           }
           if (data.current_id) {
-            setCurrentSessionId(data.current_id);
+            setCurrentSessionId((current) => current || data.current_id);
           }
           break;
         }
 
         case 'session_resumed': {
+          pendingWorkspaceSave.current = null;
+          setFilesOpen(false);
+          setWorkspaceFiles([]);
+          setSelectedWorkspaceFile(null);
+          setScriptDiscussion([]);
+          setWorkspaceError(null);
           setResumeWaiting(false);
           setExecutionState('idle');
           setActiveCommands({});
           setCurrentSessionId(data.session_id);
           setMessages([]);
           setAgentEvents([]);
+          setActivityFocus(null);
           setComposerDraft(null);
           setPendingPrompt(null);
           setPendingChoice(null);
+          setApprovalContext(null);
+          setPendingEdit(null);
+          pendingPolicyRequest.current = null;
+          setPolicyChat([]);
+          setPolicyChatBusy(false);
+          lastObjectiveRef.current = '';
           setPendingSelectList(null);
           setIsThinking(false);
           setThinkingBuffer('');
           thinkingBufferRef.current = '';
           setActivityMessage(null);
-          setStatus((previous) => ({ ...previous, coverage: undefined }));
+          setStatus((previous) => ({ ...previous, phase: 'scoping', coverage: undefined, now: undefined, experience: undefined, policy_version: undefined }));
           break;
         }
 
@@ -276,6 +327,49 @@ export const App: React.FC = () => {
           break;
         }
 
+        case 'observation': {
+          const observation = {
+            kind: String(data.kind || 'action'),
+            status: String(data.status || 'unknown'),
+            command: data.command || undefined,
+            output: String(data.output || ''),
+            evidenceId: data.evidence_id ?? undefined,
+            exitCode: data.exit_code ?? undefined,
+            actionId: data.action_id ?? undefined,
+            scopeRule: data.scope_rule || undefined,
+          };
+          setAgentEvents((previous) => {
+            const last = previous[previous.length - 1];
+            if (last?.type === 'command' && !last.observation && last.commandStream?.command === observation.command) {
+              const updated = [...previous];
+              updated[updated.length - 1] = { ...last, observation };
+              return updated;
+            }
+            return [...previous, {
+              id: String(Date.now() + Math.random()),
+              type: 'observation',
+              observation,
+              timestamp: eventTimestamp(data.timestamp),
+            }];
+          });
+          break;
+        }
+
+        case 'step_result': {
+          setMessages((previous) => [...previous, {
+            id: String(Date.now() + Math.random()),
+            sender: 'agent',
+            kind: 'step_result',
+            title: String(data.title || 'Step result'),
+            ordinal: Number(data.ordinal || 0),
+            status: String(data.status || ''),
+            actionId: data.action_id ?? undefined,
+            text: String(data.summary || ''),
+            timestamp: eventTimestamp(data.timestamp),
+          }]);
+          break;
+        }
+
         case 'user_message': {
           setMessages((previous) => [
             ...previous,
@@ -317,7 +411,7 @@ export const App: React.FC = () => {
               ...prev,
               [data.id]: {
                 ...existing,
-                output: existing.output + data.text,
+                output: data.replace ? data.text : existing.output + data.text,
               },
             };
           });
@@ -328,7 +422,7 @@ export const App: React.FC = () => {
                     ...ev,
                     commandStream: {
                       ...ev.commandStream,
-                      output: ev.commandStream.output + data.text,
+                      output: data.replace ? data.text : ev.commandStream.output + data.text,
                     },
                   }
                 : ev
@@ -384,7 +478,7 @@ export const App: React.FC = () => {
           break;
         }
         case 'thinking_chunk': {
-          thinkingBufferRef.current += (data.text || '');
+          thinkingBufferRef.current = data.replace ? (data.text || '') : thinkingBufferRef.current + (data.text || '');
           setThinkingBuffer(thinkingBufferRef.current);
           break;
         }
@@ -413,6 +507,71 @@ export const App: React.FC = () => {
         }
         case 'status': {
           setStatus((prev) => ({ ...prev, ...data }));
+          if (data.now?.objective && data.now.objective !== lastObjectiveRef.current) {
+            lastObjectiveRef.current = data.now.objective;
+            setAgentEvents((prev) => [...prev, {
+              id: `objective-${Date.now()}-${Math.random()}`,
+              type: 'objective',
+              content: data.now.objective,
+              timestamp: eventTimestamp(data.timestamp),
+            }]);
+          }
+          break;
+        }
+        case 'approval_context': {
+          setApprovalContext(data.purpose ? data as { purpose: string; target?: string; command: string; verdict: string } : null);
+          break;
+        }
+        case 'edit_text': {
+          const initial = String(data.initial || '');
+          setPendingEdit({ id: data.request_id, text: initial, isPolicy: initial.includes('automatic_methods:') });
+          pendingPolicyRequest.current = null;
+          setPolicyChat([]);
+          setPolicyChatInput('');
+          setPolicyChatBusy(false);
+          setPolicyChatError(null);
+          break;
+        }
+        case 'policy_proposal': {
+          const pending = pendingPolicyRequest.current;
+          if (!pending || pending.id !== data.request_id) break;
+          pendingPolicyRequest.current = null;
+          setPolicyChatBusy(false);
+          setPolicyChat((previous) => [...previous, { id: `${data.request_id}-response`, sender: 'assistant', text: String(data.reason || 'Suggested policy change'), diff: String(data.diff || ''), proposed: data.diff ? String(data.proposed || '') : undefined, base: pending.base }]);
+          break;
+        }
+        case 'policy_proposal_error': {
+          if (pendingPolicyRequest.current?.id !== data.request_id) break;
+          pendingPolicyRequest.current = null;
+          setPolicyChatBusy(false);
+          setPolicyChatError(String(data.message || 'The suggestion could not be prepared.'));
+          break;
+        }
+        case 'workspace_files': {
+          setWorkspaceFiles(Array.isArray(data.files) ? data.files : []);
+          setWorkspaceError(data.error || null);
+          break;
+        }
+        case 'workspace_file': {
+          setSelectedWorkspaceFile({ name: data.name, content: data.content || '' });
+          setWorkspaceError(null);
+          break;
+        }
+        case 'workspace_error': {
+          pendingWorkspaceSave.current = null;
+          setWorkspaceError(data.message || 'The engagement file could not be opened or saved.');
+          break;
+        }
+        case 'workspace_saved': {
+          if (pendingWorkspaceSave.current?.name === data.name) {
+            setSelectedWorkspaceFile(pendingWorkspaceSave.current);
+            pendingWorkspaceSave.current = null;
+          }
+          setWorkspaceError(null);
+          break;
+        }
+        case 'script_answer': {
+          setScriptDiscussion((previous) => [...previous, { name: data.name, question: data.question, answer: data.answer }]);
           break;
         }
         case 'split_mode': {
@@ -473,7 +632,7 @@ export const App: React.FC = () => {
               text: data.markdown || '',
               isMarkdown: true,
               thinking: pendingThinking || data.thinking || existing?.thinking,
-              collapsed: false,
+              collapsed: true,
               timestamp: existing?.timestamp || eventTimestamp(data.timestamp),
             };
             if (existingIndex < 0) return [...messagesWithoutPendingThinking, planMessage];
@@ -540,8 +699,7 @@ export const App: React.FC = () => {
       }
     });
 
-    window.dylen.sendToEngine({ type: 'ready' });
-    window.dylen.sendToEngine({ type: 'get_catalogs' });
+    window.dylen.sendToEngine({ type: 'ready', instance_id: rendererInstanceId });
 
     return () => {
       unsubscribe();
@@ -577,7 +735,7 @@ export const App: React.FC = () => {
         timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
       },
     ]);
-    if (pendingPrompt) {
+    if (pendingPrompt && !pendingChoice) {
       const pId = pendingPrompt.id;
       setPendingPrompt(null);
       window.dylen?.sendToEngine({
@@ -596,6 +754,7 @@ export const App: React.FC = () => {
 
   const handleSelectChoice = (requestId: string, key: string) => {
     setPendingChoice(null);
+    setApprovalContext(null);
     window.dylen?.sendToEngine({
       type: 'response',
       request_id: requestId,
@@ -636,6 +795,39 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleSelectExperience = (experience: 'professional' | 'learning') => {
+    setStatus((prev) => ({ ...prev, experience }));
+    window.dylen?.sendToEngine({ type: 'set_experience', experience });
+  };
+
+  const handleOpenActivity = (actionId: number) => {
+    setActiveTab('chat');
+    setSplitMode(true);
+    setActivityFocus((previous) => ({ actionId, nonce: (previous?.nonce ?? 0) + 1 }));
+  };
+
+  const handlePolicyChatSubmit = () => {
+    const request = policyChatInput.trim();
+    if (!request || !pendingEdit || policyChatBusy) return;
+    const requestId = `policy-${Date.now()}-${Math.random()}`;
+    pendingPolicyRequest.current = { id: requestId, base: pendingEdit.text };
+    setPolicyChat((previous) => [...previous, { id: requestId, sender: 'user', text: request }]);
+    setPolicyChatInput('');
+    setPolicyChatError(null);
+    setPolicyChatBusy(true);
+    window.dylen?.sendToEngine({ type: 'policy_propose', request_id: requestId, source: pendingEdit.text, request });
+  };
+
+  const handleApplyPolicySuggestion = (entry: PolicyChatEntry) => {
+    if (!pendingEdit || !entry.proposed || entry.base !== pendingEdit.text) {
+      setPolicyChatError('The draft changed after this suggestion. Ask again using the current draft.');
+      return;
+    }
+    setPendingEdit({ ...pendingEdit, text: entry.proposed });
+    setPolicyChat((previous) => previous.map((item) => item.id === entry.id ? { ...item, applied: true } : item));
+    setPolicyChatError(null);
+  };
+
   const handleSelectSession = (sessionId: string) => {
     setActiveTab('chat');
     if (pendingSelectList) {
@@ -658,22 +850,6 @@ export const App: React.FC = () => {
   };
 
   const handleNewSession = () => {
-    setResumeWaiting(false);
-    setExecutionState('idle');
-    setActiveCommands({});
-    setActiveTab('chat');
-    setCurrentSessionId('');
-    setMessages([]);
-    setAgentEvents([]);
-    setComposerDraft({ text: '', revision: Date.now() });
-    setStatus((previous) => ({ ...previous, coverage: undefined }));
-    setPendingPrompt(null);
-    setPendingChoice(null);
-    setPendingSelectList(null);
-    setIsThinking(false);
-    setThinkingBuffer('');
-    thinkingBufferRef.current = '';
-    setActivityMessage(null);
     window.dylen?.sendToEngine({ type: 'new_session' });
   };
 
@@ -699,7 +875,7 @@ export const App: React.FC = () => {
         onNewSession={handleNewSession}
         onRefreshSessions={() => window.dylen?.sendToEngine({ type: 'get_catalogs' })}
         onCollapse={() => setSidebarOpen(false)}
-        onHelp={() => prepareCommand('/help')}
+        onHelp={() => { setActiveTab('chat'); window.dylen?.sendToEngine({ type: 'help' }); }}
       />}
 
       {/* Main Workspace: Top header aligned with sidebar top row */}
@@ -708,7 +884,16 @@ export const App: React.FC = () => {
           currentTheme={currentThemeId}
           themeMode={themeMode}
           sidebarOpen={sidebarOpen}
-          sessionTitle={sessions.find((session) => session.id === currentSessionId)?.title}
+          experience={status.experience}
+          nowTitle={status.now?.objective || ((!status.phase || status.phase === 'onboarding' || status.phase === 'scoping') ? 'Define the authorized target' : 'Choose the next objective')}
+          nowOpen={nowOpen}
+          canStop={executionState !== 'idle' || Boolean(pendingChoice)}
+          canEditPolicy={Boolean(status.policy_version)}
+          onToggleNow={() => setNowOpen((open) => !open)}
+          onStop={handleStop}
+          onEditPolicy={() => window.dylen?.sendToEngine({ type: 'policy_edit' })}
+          onOpenFiles={() => { setFilesOpen(true); window.dylen?.sendToEngine({ type: 'workspace_files' }); }}
+          onSelectExperience={handleSelectExperience}
           onOpenSidebar={() => setSidebarOpen(true)}
           splitMode={splitMode}
           activeTab={activeTab}
@@ -718,6 +903,12 @@ export const App: React.FC = () => {
           onSwapPanels={() => setPanelsSwapped((previous) => !previous)}
         />
 
+        {activeTab === 'chat' && nowOpen && <section className="now-panel is-open" aria-label="Current investigation">
+          {status.now?.hypothesis && <p className="now-hypothesis">{status.now.hypothesis}</p>}
+          <div className="now-grid"><div><span>Current action</span><strong>{status.now?.current_action || activityMessage || 'Waiting for a decision'}</strong></div><div><span>Latest result</span><strong>{latestResultText(status.now?.last_evidence) || 'No result yet'}</strong></div><div><span>Next checkpoint</span><strong>{status.now?.next_checkpoint || status.now?.next_proposed_step || 'After the next observation'}</strong></div></div>
+          <div className="now-footer"><span>Scope: {status.now?.scope || 'Confirm target before testing'}</span>{status.policy_version && <span>Policy {status.policy_version}</span>}{status.now?.unresolved_questions?.length ? <span>{status.now.unresolved_questions.length} open question{status.now.unresolved_questions.length === 1 ? '' : 's'}</span> : null}</div>
+        </section>}
+
         <main className="flex-1 flex overflow-hidden">
           {activeTab === 'chat' && (
             <SplitWorkspace split={splitMode} swapped={panelsSwapped} conversation={
@@ -726,16 +917,17 @@ export const App: React.FC = () => {
                   draft={composerDraft}
                   onDraftConsumed={() => setComposerDraft(null)}
                   messages={messages}
-                  isOnboarding={!status.phase || status.phase === 'onboarding'}
+                  isOnboarding={!status.phase || status.phase === 'onboarding' || status.phase === 'scoping'}
                   resumeWaiting={resumeWaiting}
                   pendingPrompt={pendingPrompt}
                   pendingChoice={pendingChoice}
+                  approvalContext={approvalContext}
                   pendingSelectList={pendingSelectList}
                   activityMessage={activityMessage}
                   isThinking={isThinking}
                   thinkingBuffer={thinkingBuffer}
                   modelName={status.model || 'deepseek-v4.1-flash'}
-                  thinkingLevel={status.thinking_level || 'xhigh'}
+                  thinkingLevel={status.thinking_level || 'medium'}
                   permissionsPreset={status.permissions || 'ask'}
                   models={models}
                   executionState={executionState}
@@ -747,13 +939,37 @@ export const App: React.FC = () => {
                   onSelectChoice={handleSelectChoice}
                   onSelectListOption={handleSelectListOption}
                   onStopExecution={handleStop}
+                  onOpenActivity={handleOpenActivity}
                 />
-              } activity={<AgentPanel events={agentEvents} />} />
+              } activity={<AgentPanel events={agentEvents} focusAction={activityFocus} />} />
           )}
 
           {activeTab === 'coverage' && (
-            <CoverageMatrix summary={status.coverage} onViewStatus={() => prepareCommand('/status')} />
+            <CoverageMatrix summary={status.coverage} rows={status.coverage_matrix || []} onViewStatus={() => { setActiveTab('chat'); window.dylen?.sendToEngine({ type: 'status' }); }} />
           )}
+          {pendingEdit && <div className="editor-backdrop" role="dialog" aria-modal="true" aria-label="Edit YAML">
+            <div className={`editor-panel ${pendingEdit.isPolicy ? 'has-policy-chat' : ''}`}>
+              <header><h2>{pendingEdit.isPolicy ? 'Edit engagement policy' : 'Edit plan'}</h2><p>Review the complete YAML before saving. Changes are checked and confirmed before they take effect.</p></header>
+              <div className="policy-editor-layout">
+                <PlanEditor value={pendingEdit.text} onChange={(value) => setPendingEdit((current) => current ? { ...current, text: value } : current)} />
+                {pendingEdit.isPolicy && <aside className="policy-chat" aria-label="Policy editing chat">
+                  <header><strong>Ask for a change</strong><p>Describe what you want. Suggestions update the draft only when you apply them.</p></header>
+                  <div className="policy-chat-history" aria-live="polite" ref={policyChatHistory}>
+                    {policyChat.length === 0 && <p className="policy-chat-empty">For example: “Limit automatic requests to 20.”</p>}
+                    {policyChat.map((entry) => <div key={entry.id} className={`policy-chat-entry is-${entry.sender}`}><p>{entry.text}</p>{entry.diff && <pre>{entry.diff}</pre>}{entry.proposed && <button type="button" disabled={entry.applied} onClick={() => handleApplyPolicySuggestion(entry)}>{entry.applied ? 'Added to draft' : 'Apply to draft'}</button>}</div>)}
+                    {policyChatBusy && <p className="policy-chat-working">Preparing a suggestion…</p>}
+                  </div>
+                  {policyChatError && <p className="policy-chat-error" role="alert">{policyChatError}</p>}
+                  <form onSubmit={(event) => { event.preventDefault(); handlePolicyChatSubmit(); }}><label htmlFor="policy-chat-input">Requested change</label><textarea id="policy-chat-input" value={policyChatInput} onChange={(event) => setPolicyChatInput(event.target.value)} disabled={policyChatBusy} rows={3} placeholder="Describe a policy change…" /><button type="submit" disabled={policyChatBusy || !policyChatInput.trim()}>Suggest change</button></form>
+                </aside>}
+              </div>
+              <footer>
+                <button type="button" onClick={() => { window.dylen?.sendToEngine({ type: 'response', request_id: pendingEdit.id, value: null }); pendingPolicyRequest.current = null; setPendingEdit(null); }}>Cancel</button>
+                <button type="button" onClick={() => { window.dylen?.sendToEngine({ type: 'response', request_id: pendingEdit.id, value: pendingEdit.text }); pendingPolicyRequest.current = null; setPendingEdit(null); }}>Save changes</button>
+              </footer>
+            </div>
+          </div>}
+          {filesOpen && <EngagementFiles key={currentSessionId} files={workspaceFiles} selected={selectedWorkspaceFile} discussion={scriptDiscussion} error={workspaceError} onClose={() => setFilesOpen(false)} onOpen={(name) => window.dylen?.sendToEngine({ type: 'workspace_read', name })} onSave={(name, content) => { pendingWorkspaceSave.current = { name, content }; window.dylen?.sendToEngine({ type: 'workspace_save', name, content }); }} onAsk={(name, question) => window.dylen?.sendToEngine({ type: 'script_question', name, question })} onRun={(name) => { setFilesOpen(false); window.dylen?.sendToEngine({ type: 'workspace_run', name }); }} />}
         </main>
       </div>
     </div>

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 import uuid
 from collections.abc import Coroutine, Sequence
@@ -18,22 +19,54 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+from pydantic import ValidationError
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
 from app.config import dylen_home
+from app.agent.schemas import RunScriptAction
 from app.flow import EngagementFlow, ResumeRequest
 from app.providers.catalog import MODEL_CATALOG
 from app.security.redaction import redact
 from app.startup import Runtime
 from app.storage.blobs import BlobStore
 from app.storage.session_dir import append_transcript, read_transcript
+from app.tools.workspace import list_workspace_files, read_workspace_file, write_workspace_file
 from app.ui.base import LiveStreamController, PlanAccordionController, UI
 
 logger = logging.getLogger(__name__)
 
-_TRANSCRIPT_UI_EVENTS = {"write", "user_message", "plan_mount", "plan_collapse", "plan_expand"}
+_TRANSCRIPT_UI_EVENTS = {"write", "observation", "step_result", "user_message", "plan_mount", "plan_collapse", "plan_expand", "script_answer"}
+_ACTIVE_SESSION_FILE = "desktop-active-session"
+
+
+async def _initial_desktop_session(runtime: Runtime) -> str:
+    """Reopen the last desktop session, or the latest authorized one on first use."""
+    path = dylen_home() / _ACTIVE_SESSION_FILE
+    try:
+        saved = path.read_text(encoding="utf-8").strip() if path.exists() else ""
+    except OSError:
+        logger.exception("Could not read the active desktop session")
+        saved = ""
+    if re.fullmatch(r"ses_[0-9a-f]{32}", saved):
+        session = await runtime.repositories.sessions.get(saved)
+        if session is not None and session.engagement_id is not None:
+            return saved
+    for session, _ in await runtime.repositories.sessions.list_recent(limit=100):
+        if session.engagement_id is not None:
+            return session.id
+    return runtime.session_id
+
+
+def _remember_desktop_session(session_id: str) -> None:
+    """Keep the selected session available across desktop restarts."""
+    try:
+        (dylen_home() / _ACTIVE_SESSION_FILE).write_text(session_id, encoding="utf-8")
+    except OSError:
+        logger.exception("Could not save the active desktop session")
 
 
 def _serialize_renderable(content: Any) -> str:
@@ -59,10 +92,12 @@ class DesktopLiveStreamController(LiveStreamController):
     def __init__(self, stream_id: str, bridge: DesktopUI) -> None:
         self._stream_id = stream_id
         self._bridge = bridge
+        self._output = ""
 
     def append_chunk(self, text: str) -> None:
-        """Stream a chunk of stdout/stderr to the frontend."""
-        self._bridge.emit("command_chunk", {"id": self._stream_id, "text": text})
+        """Stream redacted snapshots so secrets split across chunks stay hidden."""
+        self._output = (self._output + text)[:100_000]
+        self._bridge.emit("command_chunk", {"id": self._stream_id, "text": redact(self._output), "replace": True})
 
     def finish(self, status: str, exit_code: int | None = None, duration_ms: int | None = None) -> None:
         """Finalize the command stream."""
@@ -104,6 +139,9 @@ class DesktopUI(UI):
         self._stop_requested = False
         self._execution_state = "idle"
         self.flow: EngagementFlow | None = None
+        self._pending_experience: str | None = None
+        self._renderer_ready = asyncio.Event()
+        self._renderer_instance_id: str | None = None
         self._flow_task: asyncio.Task[None] | None = None
         self._session_tasks: set[asyncio.Task[Any]] = set()
         self._requested_session_id: str | None = None
@@ -111,12 +149,12 @@ class DesktopUI(UI):
         self._active_thinking: list[str] | None = None
         self._completed_thinking: str | None = None
 
-    def emit(self, event_type: str, data: dict[str, Any]) -> None:
+    def emit(self, event_type: str, data: dict[str, Any], *, persist: bool = True) -> None:
         """Emit a structured event line to stdout."""
         event_data = dict(data)
         if event_type in _TRANSCRIPT_UI_EVENTS and "timestamp" not in event_data:
             event_data["timestamp"] = datetime.now(timezone.utc).isoformat()
-        if not self._replaying_transcript:
+        if persist and not self._replaying_transcript:
             self._persist_ui_event(event_type, event_data)
         payload = {"event": event_type, "data": event_data}
         line = json.dumps(payload)
@@ -149,7 +187,7 @@ class DesktopUI(UI):
             {"content": content, "timestamp": datetime.now(timezone.utc).isoformat()},
         )
 
-    def replay_transcript(self, session_id: str) -> set[str]:
+    def replay_transcript(self, session_id: str, action_commands: dict[int, str] | None = None) -> set[str]:
         """Replay ordered desktop conversation events and attached reasoning blocks."""
         event_types: set[str] = set()
         self._replaying_transcript = True
@@ -164,8 +202,14 @@ class DesktopUI(UI):
                 data = payload.get("data")
                 if event_type not in _TRANSCRIPT_UI_EVENTS or not isinstance(data, dict):
                     continue
+                if event_type == "observation" and not data.get("command") and data.get("action_id") is not None:
+                    command = (action_commands or {}).get(data["action_id"])
+                    if command:
+                        data = {**data, "command": redact(command)}
                 self.emit(event_type, data)
                 event_types.add(event_type)
+                if event_type == "observation" and data.get("action_id") is not None:
+                    event_types.add(f"observation_action:{data['action_id']}")
                 if event_type == "plan_mount" and isinstance(data.get("markdown"), str):
                     event_types.add(f"plan_document:{data['markdown']}")
         finally:
@@ -174,6 +218,7 @@ class DesktopUI(UI):
 
     async def emit_catalogs(self) -> None:
         """Send recent sessions list and available models catalog to desktop client."""
+        active_session = await self.runtime.repositories.sessions.get(self.runtime.session_id)
         # 1. Models catalog
         models_list = [
             {
@@ -237,7 +282,7 @@ class DesktopUI(UI):
             "models_catalog",
             {
                 "models": models_list,
-                "current": self.runtime.config.default_model,
+                "current": active_session.model if active_session is not None else self.runtime.config.default_model,
             },
         )
 
@@ -261,75 +306,9 @@ class DesktopUI(UI):
         except Exception as exc:
             logger.debug("Database session lookup: %s", exc)
 
-        # Filesystem session directories (~/.dylen-pt/sessions/ and ~/.dylen/sessions/)
-        candidate_dirs = [
-            dylen_home() / "sessions",
-            Path.home() / ".dylen" / "sessions",
-        ]
-        for s_dir in candidate_dirs:
-            try:
-                if s_dir.exists() and s_dir.is_dir():
-                    for p in sorted(s_dir.iterdir(), key=lambda x: x.stat().st_mtime if x.exists() else 0, reverse=True):
-                        if not p.is_dir() or p.name in seen_ids:
-                            continue
-                        seen_ids.add(p.name)
-                        name_str = f"Engagement {p.name[:8]}"
-                        started_iso = None
-                        last_seen_iso = None
-
-                        try:
-                            stat = p.stat()
-                            from datetime import datetime, timezone
-                            last_seen_iso = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
-                            started_iso = datetime.fromtimestamp(stat.st_ctime, tz=timezone.utc).isoformat()
-                        except Exception:
-                            pass
-
-                        # 1. Try reading state.md
-                        state_file = p / "state.md"
-                        if state_file.exists():
-                            try:
-                                lines = state_file.read_text(encoding="utf-8").splitlines()
-                                for line in lines:
-                                    stripped = line.strip()
-                                    if stripped.startswith("# ") and len(stripped) > 2:
-                                        name_str = stripped.replace("# ", "").strip()
-                                        break
-                                    if stripped.lower().startswith("target:") or stripped.lower().startswith("engagement:"):
-                                        name_str = stripped.split(":", 1)[1].strip()
-                                        break
-                            except Exception:
-                                pass
-
-                        # 2. If title still default, try reading transcript.jsonl
-                        if name_str == f"Engagement {p.name[:8]}":
-                            t_file = p / "transcript.jsonl"
-                            if t_file.exists():
-                                try:
-                                    with open(t_file, encoding="utf-8") as tf:
-                                        for line in tf:
-                                            if not line.strip():
-                                                continue
-                                            ev = json.loads(line.strip())
-                                            if isinstance(ev, dict):
-                                                if ev.get("target"):
-                                                    name_str = f"Target: {ev['target']}"
-                                                    break
-                                                if ev.get("engagement_name"):
-                                                    name_str = str(ev["engagement_name"])
-                                                    break
-                                except Exception:
-                                    pass
-
-                        sessions_data.append({
-                            "id": p.name,
-                            "title": name_str,
-                            "model": self.runtime.config.default_model,
-                            "started_at": started_iso,
-                            "last_seen_at": last_seen_iso,
-                        })
-            except Exception as exc:
-                logger.debug("Filesystem session scan for %s: %s", s_dir, exc)
+        database_count = len(sessions_data)
+        if sessions_data:
+            self.emit("sessions_catalog", {"sessions": sessions_data, "current_id": self.runtime.session_id})
 
         # Also inspect ~/.dylen-pt/scopes and ~/.dylen/scopes
         for sc_dir in [dylen_home() / "scopes", Path.home() / ".dylen" / "scopes"]:
@@ -373,25 +352,51 @@ class DesktopUI(UI):
             except Exception:
                 pass
 
-        self.emit("sessions_catalog", {"sessions": sessions_data, "current_id": self.runtime.session_id})
+        if not database_count or len(sessions_data) != database_count:
+            self.emit("sessions_catalog", {"sessions": sessions_data, "current_id": self.runtime.session_id})
 
     def write(self, content: Any, *, target: str = "discuss") -> Any:
         """Append text or renderable to a target panel."""
-        text = _serialize_renderable(content)
+        text = redact(_serialize_renderable(content))
         is_md = target == "discuss" or isinstance(content, (str, Panel))
         self.emit("write", {"target": target, "content": text, "is_markdown": is_md})
 
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:
         """Append markdown text to a target panel."""
-        self.emit("write", {"target": target, "content": text, "is_markdown": True})
+        self.emit("write", {"target": target, "content": redact(text), "is_markdown": True})
 
     def write_user_message(self, text: str) -> None:
         """Append an operator message with user directionality."""
-        self.emit("user_message", {"content": text})
+        self.emit("user_message", {"content": redact(text)})
 
     def write_agent(self, content: Any) -> None:
         """Append content directly to the agent panel."""
         self.write(content, target="agent")
+
+    def write_observation(self, observation: Any, *, replayed: bool = False) -> None:
+        """Send one structured action result to the activity feed and transcript."""
+        self.emit("observation", {
+            "kind": observation.kind,
+            "status": observation.status,
+            "command": redact(observation.command) if observation.command else None,
+            "output": redact(observation.output or observation.persisted or observation.summary),
+            "action_id": observation.action_id,
+            "evidence_id": observation.evidence_id,
+            "exit_code": observation.exit_code,
+            "scope_rule": redact(observation.scope_rule) if observation.scope_rule else None,
+        }, persist=not replayed)
+
+    def write_step_result(self, *, ordinal: int, title: str, status: str, summary: str, action_id: int | None) -> None:
+        """Keep the conversation concise and link its result to Activity."""
+        self.emit("step_result", {"ordinal": ordinal, "title": redact(title), "status": status, "summary": redact(summary), "action_id": action_id})
+
+    def show_approval_context(self, *, purpose: str, target: str | None, command: str, verdict: str) -> None:
+        """Send approval facts for the desktop decision area."""
+        self.emit("approval_context", {"purpose": redact(purpose), "target": redact(target or ""), "command": redact(command), "verdict": redact(verdict)})
+
+    def clear_approval_context(self, card: Any) -> None:
+        """Clear the desktop decision area after a choice or Stop."""
+        self.emit("approval_context", {})
 
     def write_discuss(self, content: Any) -> None:
         """Append content directly to the discuss panel."""
@@ -420,16 +425,16 @@ class DesktopUI(UI):
         self.emit("thinking_start", {})
 
     def append_thinking(self, text: str) -> None:
-        """Append reasoning chunk."""
+        """Stream a redacted reasoning snapshot so split secrets cannot leak."""
         if self._active_thinking is not None:
             self._active_thinking.append(text)
-        self.emit("thinking_chunk", {"text": text})
+            self.emit("thinking_chunk", {"text": redact("".join(self._active_thinking)), "replace": True})
 
     def end_thinking(self) -> None:
         """Close reasoning block."""
         if self._active_thinking is not None:
             completed = "".join(self._active_thinking)
-            self._completed_thinking = completed if completed.strip() else None
+            self._completed_thinking = redact(completed) if completed.strip() else None
         self._active_thinking = None
         self.emit("thinking_end", {})
 
@@ -447,7 +452,7 @@ class DesktopUI(UI):
     def start_live_command(self, command: str) -> LiveStreamController:
         """Mount a live command stream."""
         stream_id = str(uuid.uuid4())
-        self.emit("command_start", {"id": stream_id, "command": command})
+        self.emit("command_start", {"id": stream_id, "command": redact(command)})
         return DesktopLiveStreamController(stream_id, self)
 
     def mount_collapsible_plan(self, title: str, markdown_text: str) -> PlanAccordionController:
@@ -499,7 +504,7 @@ class DesktopUI(UI):
             "ask_choice",
             {"question": question, "options": options_list, "default": default},
         )
-        return str(res or (options[0][0] if options else ""))
+        return str(res or default or "")
 
     async def select_list(self, title: str, options: Sequence[tuple[str, str]]) -> str | None:
         """Present a modal list selector."""
@@ -571,6 +576,61 @@ class DesktopUI(UI):
         self._session_tasks.add(task)
         task.add_done_callback(finished)
 
+    async def _workspace_message(self, message: dict[str, Any]) -> None:
+        """Serve the engagement file viewer and its script discussion panel."""
+        flow = self.flow
+        engagement = flow.engagement if flow else None
+        if engagement is None:
+            self.emit("workspace_files", {"files": [], "error": "Open an authorized engagement to use files."})
+            return
+        kind = message.get("type")
+        name = str(message.get("name") or "")
+        try:
+            if kind == "workspace_files":
+                self.emit("workspace_files", {"files": list_workspace_files(engagement.id)})
+            elif kind == "workspace_read":
+                self.emit("workspace_file", {"name": name, "content": read_workspace_file(engagement.id, name)})
+            elif kind == "workspace_save":
+                content = str(message.get("content") or "")
+                write_workspace_file(engagement.id, name, content)
+                await flow.audit.append(engagement_id=engagement.id, event_type="workspace_file_saved_by_operator", session_id=flow.session_id, payload={"name": name})
+                self.emit("workspace_saved", {"name": name})
+                self.emit("workspace_files", {"files": list_workspace_files(engagement.id)})
+            elif kind == "script_question":
+                question = str(message.get("question") or "").strip()
+                if question:
+                    answer = await flow.answer_script_question(name, question)
+                    self.emit("script_answer", {"name": name, "question": redact(question), "answer": redact(answer)})
+            elif kind == "workspace_run":
+                if flow.dispatcher is None:
+                    self.emit("workspace_error", {"message": "Start an authorized engagement before running a script."})
+                    return
+                observation = await flow.dispatcher.dispatch(RunScriptAction(name=name, purpose="Analyze local engagement files offline"), phase="analysis")
+                self.write_observation(observation)
+        except (OSError, UnicodeError, ValueError):
+            logger.exception("Engagement workspace operation failed")
+            self.emit("workspace_error", {"message": "The engagement file could not be opened or saved."})
+
+    async def _policy_proposal_message(self, message: dict[str, Any]) -> None:
+        """Return a reviewable policy draft suggestion to the active editor."""
+        request_id = str(message.get("request_id") or "")
+        flow = self.flow
+        if not request_id or flow is None:
+            return
+        if not flow.config.opencode_api_key:
+            self.emit("policy_proposal_error", {"request_id": request_id, "message": "Configure a model to use policy chat. You can still edit the policy directly."})
+            return
+        try:
+            proposed, reason, diff = await flow.propose_policy_edit(str(message.get("source") or ""), str(message.get("request") or ""))
+        except (ValidationError, ValueError, yaml.YAMLError):
+            self.emit("policy_proposal_error", {"request_id": request_id, "message": "The policy draft or requested change is invalid. Review the YAML and try again."})
+            return
+        except Exception:
+            logger.exception("Policy proposal failed")
+            self.emit("policy_proposal_error", {"request_id": request_id, "message": "The policy suggestion could not be prepared. Try again."})
+            return
+        self.emit("policy_proposal", {"request_id": request_id, "reason": redact(reason), "diff": redact(diff), "proposed": redact(proposed)})
+
     def handle_incoming_message(self, message_str: str) -> None:
         """Parse incoming JSON from stdin."""
         try:
@@ -583,10 +643,10 @@ class DesktopUI(UI):
         request_id = msg.get("request_id")
         val = msg.get("value")
 
-        if self._requested_session_id is not None and msg_type not in ("resume_session", "new_session"):
+        if self._requested_session_id is not None and msg_type not in ("resume_session", "new_session", "set_experience"):
             return
 
-        if (msg_type == "response" or msg_type == "action") and self._pending_requests:
+        if msg_type == "response" and self._pending_requests:
             if request_id:
                 fut = self._pending_requests.get(request_id)
                 if fut is not None and not fut.done():
@@ -624,8 +684,25 @@ class DesktopUI(UI):
                 self._start_session_task(self.flow.handle_command(val_str))
             elif self.flow:
                 self._start_session_task(self.flow.handle_live_message(val_str))
-        elif msg_type in ("get_catalogs", "ready", "get_sessions", "refresh_sessions"):
+        elif msg_type == "ready":
+            instance_id = str(msg.get("instance_id") or "")
+            if self._renderer_ready.is_set() and instance_id and instance_id != self._renderer_instance_id:
+                asyncio.create_task(self.emit_catalogs())
+            self._renderer_instance_id = instance_id
+            self._renderer_ready.set()
+        elif msg_type in ("get_catalogs", "get_sessions", "refresh_sessions"):
             asyncio.create_task(self.emit_catalogs())
+        elif msg_type in {"policy_edit", "help", "status"}:
+            if self.flow is None:
+                self.emit("error", {"message": "The session is still opening. Try again in a moment."})
+            elif msg_type == "policy_edit":
+                self._start_session_task(self.flow._handle_policy("edit"))
+            else:
+                self._start_session_task(self.flow.handle_command("/help" if msg_type == "help" else "/status"))
+        elif msg_type in {"workspace_files", "workspace_read", "workspace_save", "script_question", "workspace_run"}:
+            self._start_session_task(self._workspace_message(msg))
+        elif msg_type == "policy_propose":
+            self._start_session_task(self._policy_proposal_message(msg))
         elif msg_type == "resume_session":
             session_id = msg.get("session_id")
             if session_id:
@@ -636,19 +713,12 @@ class DesktopUI(UI):
             self.request_resume(new_id)
         elif msg_type == "set_thinking_level":
             level = msg.get("level")
-            if level:
-                self.runtime.config.thinking_level = str(level)
-                if self.flow:
-                    self.flow.config.thinking_level = str(level)
-                self.emit("status", {"thinking_level": str(level)})
+            if level and self.flow:
+                self._start_session_task(self.flow._apply_thinking(str(level)))
         elif msg_type == "set_model":
             model_id = msg.get("model")
-            if model_id:
-                self.runtime.config.default_model = str(model_id)
-                if self.flow:
-                    self.flow.config.default_model = str(model_id)
-                    self._start_session_task(self.flow._handle_model(model_id))
-                self.emit("status", {"model": str(model_id)})
+            if model_id and self.flow:
+                self._start_session_task(self.flow._handle_model(str(model_id)))
         elif msg_type == "set_permission":
             preset = msg.get("preset")
             if preset and self.flow:
@@ -657,6 +727,16 @@ class DesktopUI(UI):
             mode = msg.get("mode")
             if mode and self.flow:
                 self.flow.set_mode(mode)
+        elif msg_type == "set_experience":
+            experience = msg.get("experience")
+            if experience in {"professional", "learning"}:
+                if self._requested_session_id is not None:
+                    self._pending_experience = experience
+                elif self.flow:
+                    self.flow.select_experience(experience)
+                    self._start_session_task(self.flow.set_experience(experience))
+                else:
+                    self._pending_experience = experience
         elif msg_type == "pause":
             self.request_pause()
             if self._pending_requests:
@@ -669,7 +749,7 @@ class DesktopUI(UI):
             if self._pending_requests:
                 for req_id, fut in list(self._pending_requests.items()):
                     if not fut.done():
-                        fut.set_result("/stop")
+                        fut.set_result("deny" if self._pending_request_types.get(req_id) == "ask_choice" else "/stop")
                         break
         elif msg_type == "resume_state":
             self.clear_pause_request()
@@ -694,14 +774,20 @@ class DesktopUI(UI):
 async def run_desktop_flow(runtime: Runtime) -> None:
     """Run the engagement flow in desktop headless bridge mode."""
     ui = DesktopUI(runtime)
+    initial_id = await _initial_desktop_session(runtime)
+    if initial_id != runtime.session_id:
+        ui.runtime = replace(runtime, session_id=initial_id, blobs=BlobStore(initial_id))
+    _remember_desktop_session(initial_id)
     reader_task = asyncio.create_task(ui.start_stdin_reader())
     try:
+        await ui._renderer_ready.wait()
         await ui.emit_catalogs()
         while True:
             session_id = ui._requested_session_id
             if session_id is not None:
                 ui._requested_session_id = None
                 ui.runtime = replace(ui.runtime, session_id=session_id, blobs=BlobStore(session_id))
+                _remember_desktop_session(session_id)
                 ui.clear_pause_request()
                 ui.clear_stop_request()
                 ui.set_execution_state("idle")
@@ -711,6 +797,9 @@ async def run_desktop_flow(runtime: Runtime) -> None:
                     continue
             flow = EngagementFlow(ui.runtime, ui)
             ui.flow = flow
+            if ui._pending_experience is not None:
+                flow.select_experience(ui._pending_experience)
+                ui._pending_experience = None
             ui._flow_task = asyncio.create_task(flow.run())
             try:
                 await ui._flow_task

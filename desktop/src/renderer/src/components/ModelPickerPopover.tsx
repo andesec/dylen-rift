@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lightning, Check, CaretLeft, CaretRight, ArrowCounterClockwise } from '@phosphor-icons/react';
+import { Check, CaretLeft, CaretRight, ArrowCounterClockwise } from '@phosphor-icons/react';
 
 export interface ReasoningOption {
   key: string;
@@ -153,11 +153,10 @@ export const ModelPickerPopover: React.FC<ModelPickerPopoverProps> = ({ isOpen, 
         </div>
       </> : <div className="effort-panel">
         <div className="effort-heading">
-          <Lightning size={18} aria-hidden="true" />
           <label htmlFor="reasoning-effort">{levels.length ? activeLevel?.label || 'Select effort' : 'No reasoning setting'}</label>
           {currentModel?.defaultReasoning && onSelectThinkingLevel ? (
             <button type="button" className="icon-button" title="Reset effort" aria-label="Reset reasoning effort" onClick={() => onSelectThinkingLevel(currentModel.defaultReasoning!)}><ArrowCounterClockwise size={17} /></button>
-          ) : <span />}
+          ) : null}
         </div>
         <button type="button" className="effort-model" onClick={() => setShowModels(true)} aria-label={`Change model: ${currentModel?.name || currentModelId}`}>
           <span>{currentModel?.name || currentModelId}</span><CaretRight size={13} />

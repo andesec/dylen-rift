@@ -1,7 +1,7 @@
-"""Scope onboarding: interactive entry or scope file, then typed authorization.
+"""Scope onboarding: interactive entry or scope file, then explicit authorization.
 
 Both entry points produce one :class:`ScopeDocument`. Nothing is persisted until
-the learner types the authorization phrase.
+the operator confirms the displayed target scope.
 """
 
 from __future__ import annotations
@@ -16,11 +16,9 @@ from pydantic import ValidationError
 
 from app.config import dylen_home
 from app.engagement.consent import (
-    AUTHORIZATION_PHRASE,
     Authorization,
     authorization_statement,
     build_authorization,
-    verify_confirmation,
 )
 from app.engagement.models import Engagement, ScopeDocument, ScopeTarget
 from app.exceptions import EngagementError
@@ -104,8 +102,17 @@ async def collect_scope(
         raise EngagementError(f"Scope is invalid: {exc.error_count()} validation error(s)") from exc
 
 
-async def confirm_authorization(ask: Ask, document: ScopeDocument, *, write: Notify = print) -> Authorization:
-    """Record confirmation for the target scope."""
+async def confirm_authorization(choose: Choose, document: ScopeDocument, *, write: Notify = print) -> Authorization:
+    """Record an explicit one-click confirmation for the displayed target scope."""
+    declared = [f"{target.kind}: {target.value}" for target in document.targets]
+    write(authorization_statement(document.name, document.operator, declared))
+    decision = await choose(
+        f"Confirm you are authorized to test only these targets: {', '.join(declared)}",
+        [("confirm", "Confirm authorization"), ("cancel", "Cancel")],
+        default="cancel",
+    )
+    if decision != "confirm":
+        raise EngagementError("Authorization was not confirmed. No engagement was created.")
     return build_authorization(document.operator, confirmed=True)
 
 
