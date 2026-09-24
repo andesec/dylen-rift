@@ -1,10 +1,4 @@
-"""Permission engine: ``ask`` / ``auto`` / ``configured`` presets.
-
-ScopeGate always runs first; this engine only decides whether an already
-in-scope, non-hard-denied action runs, prompts, or is blocked. Destructive
-actions are always gated regardless of preset, and "always allow" writes a
-per-engagement rule.
-"""
+"""Resolve an operator-selected preset and engagement-configured rules."""
 
 from __future__ import annotations
 
@@ -75,22 +69,21 @@ class PermissionEngine:
         automatic_discovery: bool = False,
     ) -> PermissionVerdict:
         """Return allow/deny/ask for one action."""
+        matched = self._match_rule(tool, command)
+        if matched is not None and matched.effect == "allow" and scope_allowed:
+            return PermissionVerdict("allow", "rule", f"allow rule matched: {matched.tool} {matched.pattern}", matched.id)
+
         if destructive_level == "deny":
-            return PermissionVerdict("deny", "destructive", "action is on the non-overridable destructive deny list")
+            return PermissionVerdict("ask", "configuration", "the configured action classifier requires individual review")
 
         if destructive_level == "ask":
-            if self._preset == "auto":
-                return PermissionVerdict("deny", "destructive", "destructive actions are denied under the auto preset")
             return PermissionVerdict("ask", "destructive", "destructive action requires explicit approval")
 
         if not scope_allowed:
-            return PermissionVerdict("deny", "scope", "action target is outside the authorized scope")
+            return PermissionVerdict("ask", "scope", "engagement.yaml targets do not include this action's destination")
 
-        matched = self._match_rule(tool, command)
         if matched is not None:
-            if matched.effect == "allow":
-                return PermissionVerdict("ask", "rule", f"legacy allow rule requires individual review: {matched.tool} {matched.pattern}", matched.id)
-            return PermissionVerdict("deny", "rule", f"deny rule matched: {matched.tool} {matched.pattern}", matched.id)
+            return PermissionVerdict("ask", "rule", f"configuration rule requires review: {matched.tool} {matched.pattern}", matched.id)
 
         if self._preset == "auto":
             if automatic_discovery:

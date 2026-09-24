@@ -210,7 +210,6 @@ function createWindow() {
     mainWindow.webContents.on('did-finish-load', function () {
         if (pythonBridge) {
             pythonBridge.replayCachedEvents();
-            pythonBridge.send({ type: 'get_catalogs' });
         }
     });
     mainWindow.on('closed', function () {

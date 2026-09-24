@@ -28,6 +28,7 @@ export interface PendingPrompt {
   prompt: string;
   default?: string;
   placeholder?: string;
+  secret?: boolean;
 }
 
 export interface PendingChoice {
@@ -35,6 +36,12 @@ export interface PendingChoice {
   question: string;
   options: ChoiceOption[];
   default?: string;
+}
+
+export interface WorkspaceFileSelection {
+  name: string;
+  content: string;
+  image_data_url?: string;
 }
 
 export interface StatusState {

@@ -51,6 +51,7 @@ This project performs offensive security testing. These rules are non-negotiable
 - Prefer non-destructive, evidence-preserving behavior. Never exfiltrate target data beyond the evidence needed for a finding.
 - Never introduce cross-engagement learning or data reuse between sessions.
 - Redact tokens, authorization headers, cookies, and API keys in all logs, transcripts, evidence metadata, and reports.
+- Scripts remain exceptional and require review of the exact source hash. Their internal network traffic is not ScopeGate-controlled or included in the managed request count; disclose that limit and never claim guaranteed network isolation.
 - Model refusals are not bugs to route around by disguising intent; use authorized-testing framing and scope proof.
 
 ## Agent Workspace

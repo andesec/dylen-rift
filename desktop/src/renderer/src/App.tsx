@@ -8,7 +8,8 @@ import { CoverageMatrix } from './components/CoverageMatrix';
 import { SplitWorkspace } from './components/SplitWorkspace';
 import { PlanEditor } from './components/PlanEditor';
 import { EngagementFiles } from './components/EngagementFiles';
-import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption, StatusState } from './types';
+import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption, StatusState, WorkspaceFileSelection } from './types';
+import dylenLogo from './assets/logo/ocean-light.png';
 
 declare global {
   interface Window {
@@ -60,6 +61,7 @@ export const App: React.FC = () => {
   const [splitMode, setSplitMode] = useState<boolean>(false);
   const [panelsSwapped, setPanelsSwapped] = useState(false);
   const [resumeWaiting, setResumeWaiting] = useState(false);
+  const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [composerDraft, setComposerDraft] = useState<{ text: string; revision: number } | null>(null);
   const [activeTab, setActiveTab] = useState<'chat' | 'coverage'>('chat');
@@ -132,7 +134,7 @@ export const App: React.FC = () => {
 
   const [pendingPrompt, setPendingPrompt] = useState<PendingPrompt | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PendingChoice | null>(null);
-  const [approvalContext, setApprovalContext] = useState<{ purpose: string; target?: string; command: string; verdict: string } | null>(null);
+  const [approvalContext, setApprovalContext] = useState<{ purpose: string; target?: string; command: string; verdict: string; config_path?: string; config_version?: string; required_change?: string; expected_effect?: string } | null>(null);
   const [pendingEdit, setPendingEdit] = useState<{ id: string; text: string; isPolicy: boolean } | null>(null);
   const [policyChat, setPolicyChat] = useState<PolicyChatEntry[]>([]);
   const [policyChatInput, setPolicyChatInput] = useState('');
@@ -142,7 +144,7 @@ export const App: React.FC = () => {
   const policyChatHistory = React.useRef<HTMLDivElement>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
-  const [selectedWorkspaceFile, setSelectedWorkspaceFile] = useState<{ name: string; content: string } | null>(null);
+  const [selectedWorkspaceFile, setSelectedWorkspaceFile] = useState<WorkspaceFileSelection | null>(null);
   const pendingWorkspaceSave = React.useRef<{ name: string; content: string } | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [scriptDiscussion, setScriptDiscussion] = useState<{ name: string; question: string; answer: string }[]>([]);
@@ -153,6 +155,13 @@ export const App: React.FC = () => {
     title: string;
     options: ChoiceOption[];
   } | null>(null);
+
+  useEffect(() => {
+    setSelectedWorkspaceFile(null);
+    setWorkspaceFiles([]);
+    setWorkspaceError(null);
+    setScriptDiscussion([]);
+  }, [currentSessionId]);
 
   const [status, setStatus] = useState<StatusState>({
     model: 'deepseek-v4.1-flash',
@@ -240,6 +249,11 @@ export const App: React.FC = () => {
           if (data.current) {
             setStatus((prev) => ({ ...prev, model: data.current }));
           }
+          break;
+        }
+
+        case 'session_ready': {
+          setIsInitializing(false);
           break;
         }
 
@@ -519,7 +533,12 @@ export const App: React.FC = () => {
           break;
         }
         case 'approval_context': {
-          setApprovalContext(data.purpose ? data as { purpose: string; target?: string; command: string; verdict: string } : null);
+          if (data.purpose) {
+            setApprovalContext(data as { purpose: string; target?: string; command: string; verdict: string; config_path?: string; config_version?: string; required_change?: string; expected_effect?: string });
+          } else {
+            setApprovalContext(null);
+            setPendingChoice(null);
+          }
           break;
         }
         case 'edit_text': {
@@ -553,7 +572,7 @@ export const App: React.FC = () => {
           break;
         }
         case 'workspace_file': {
-          setSelectedWorkspaceFile({ name: data.name, content: data.content || '' });
+          setSelectedWorkspaceFile({ name: data.name, content: data.content || '', image_data_url: data.image_data_url });
           setWorkspaceError(null);
           break;
         }
@@ -563,8 +582,8 @@ export const App: React.FC = () => {
           break;
         }
         case 'workspace_saved': {
-          if (pendingWorkspaceSave.current?.name === data.name) {
-            setSelectedWorkspaceFile(pendingWorkspaceSave.current);
+          if (pendingWorkspaceSave.current?.name === data.source_name || pendingWorkspaceSave.current?.name === data.name) {
+            setSelectedWorkspaceFile({ name: data.name, content: pendingWorkspaceSave.current.content });
             pendingWorkspaceSave.current = null;
           }
           setWorkspaceError(null);
@@ -584,18 +603,22 @@ export const App: React.FC = () => {
         }
         case 'resume_waiting': {
           setResumeWaiting(Boolean(data.waiting));
+          setIsInitializing(false);
           break;
         }
         case 'ask_prompt': {
+          setIsInitializing(false);
           setPendingPrompt({
             id: data.request_id,
             prompt: data.prompt,
             default: data.default,
             placeholder: data.placeholder,
+            secret: Boolean(data.secret),
           });
           break;
         }
         case 'ask_choice': {
+          setIsInitializing(false);
           setPendingChoice({
             id: data.request_id,
             question: data.question,
@@ -656,6 +679,7 @@ export const App: React.FC = () => {
         }
 
         case 'error': {
+          setIsInitializing(false);
           const msgText = data.message || 'An error occurred in the pentesting engine.';
           setMessages((prev) => [
             ...prev,
@@ -671,6 +695,7 @@ export const App: React.FC = () => {
         }
 
         case 'engine_exit': {
+          setIsInitializing(false);
           const code = data.code ?? 'unknown';
           const errDetail = data.error ? `\n\n\`\`\`\n${data.error}\n\`\`\`` : '';
           setMessages((prev) => [
@@ -699,16 +724,21 @@ export const App: React.FC = () => {
       }
     });
 
+    const safetyTimer = setTimeout(() => {
+      setIsInitializing(false);
+    }, 12000);
+
     window.dylen.sendToEngine({ type: 'ready', instance_id: rendererInstanceId });
 
     return () => {
+      clearTimeout(safetyTimer);
       unsubscribe();
       unsubMenu?.();
     };
   }, []);
 
   const handleSendPrompt = (requestId: string, value: string) => {
-    setMessages((prev) => [
+    if (!pendingPrompt?.secret) setMessages((prev) => [
       ...prev,
       {
         id: String(Date.now()),
@@ -830,6 +860,9 @@ export const App: React.FC = () => {
 
   const handleSelectSession = (sessionId: string) => {
     setActiveTab('chat');
+    setFilesOpen(false);
+    setSelectedWorkspaceFile(null);
+    setWorkspaceFiles([]);
     if (pendingSelectList) {
       handleSelectListOption(pendingSelectList.requestId, sessionId);
       return;
@@ -850,6 +883,9 @@ export const App: React.FC = () => {
   };
 
   const handleNewSession = () => {
+    setFilesOpen(false);
+    setSelectedWorkspaceFile(null);
+    setWorkspaceFiles([]);
     window.dylen?.sendToEngine({ type: 'new_session' });
   };
 
@@ -892,7 +928,7 @@ export const App: React.FC = () => {
           onToggleNow={() => setNowOpen((open) => !open)}
           onStop={handleStop}
           onEditPolicy={() => window.dylen?.sendToEngine({ type: 'policy_edit' })}
-          onOpenFiles={() => { setFilesOpen(true); window.dylen?.sendToEngine({ type: 'workspace_files' }); }}
+          onOpenFiles={() => { setSelectedWorkspaceFile(null); setWorkspaceFiles([]); setWorkspaceError(null); setFilesOpen(true); window.dylen?.sendToEngine({ type: 'workspace_files' }); }}
           onSelectExperience={handleSelectExperience}
           onOpenSidebar={() => setSidebarOpen(true)}
           splitMode={splitMode}
@@ -969,9 +1005,22 @@ export const App: React.FC = () => {
               </footer>
             </div>
           </div>}
-          {filesOpen && <EngagementFiles key={currentSessionId} files={workspaceFiles} selected={selectedWorkspaceFile} discussion={scriptDiscussion} error={workspaceError} onClose={() => setFilesOpen(false)} onOpen={(name) => window.dylen?.sendToEngine({ type: 'workspace_read', name })} onSave={(name, content) => { pendingWorkspaceSave.current = { name, content }; window.dylen?.sendToEngine({ type: 'workspace_save', name, content }); }} onAsk={(name, question) => window.dylen?.sendToEngine({ type: 'script_question', name, question })} onRun={(name) => { setFilesOpen(false); window.dylen?.sendToEngine({ type: 'workspace_run', name }); }} />}
+          {filesOpen && <EngagementFiles key={currentSessionId} files={workspaceFiles} selected={selectedWorkspaceFile} discussion={scriptDiscussion} error={workspaceError} onClose={() => { setFilesOpen(false); setSelectedWorkspaceFile(null); }} onOpen={(name) => window.dylen?.sendToEngine({ type: 'workspace_read', name })} onSave={(name, content) => { pendingWorkspaceSave.current = { name, content }; window.dylen?.sendToEngine({ type: 'workspace_save', name, content }); }} onAsk={(name, question) => window.dylen?.sendToEngine({ type: 'script_question', name, question })} onRun={(name) => { setFilesOpen(false); setSelectedWorkspaceFile(null); window.dylen?.sendToEngine({ type: 'workspace_run', name }); }} />}
         </main>
       </div>
+
+      {isInitializing && (
+        <div className="splash-screen app-region-drag" role="status" aria-live="polite">
+          <div className="splash-brand app-region-no-drag">
+            <img src={dylenLogo} alt="" className="splash-logo" />
+            <h1 className="splash-title">Dylen Pen Tester</h1>
+            <div className="splash-status">
+              <span className="splash-spinner" aria-hidden="true" />
+              <span>Loading session…</span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

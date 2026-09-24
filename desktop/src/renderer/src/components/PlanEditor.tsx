@@ -16,7 +16,7 @@ export const PlanEditor: React.FC<PlanEditorProps> = ({ value, onChange }) => {
       const plan = YAML.parse(value);
       if (!plan || typeof plan !== 'object') return { error: 'Enter a YAML plan to preview it.' };
       if (Array.isArray(plan.automatic_methods)) {
-        return { markdown: `# Engagement discovery policy\n\n- Methods: ${plan.automatic_methods.join(', ')}\n- Requests: ${plan.max_auto_requests}\n- Minimum interval: ${plan.min_interval_seconds} seconds\n- Concurrency: ${plan.max_concurrency}\n- Response cap: ${plan.max_response_bytes} bytes\n- Standard paths: ${(plan.standard_paths || []).join(', ')}\n- Extra exact paths: ${(plan.additional_get_paths || []).join(', ') || 'none'}\n- Observed HTML paths: ${plan.allow_observed_html_paths ? 'allowed' : 'disabled'}\n- Approved-host DNS lookup: ${plan.automatic_dns_lookup ? 'allowed' : 'disabled'}` };
+        return { markdown: `# Engagement configuration\n\n- Permission mode: ${plan.permission_mode}\n- Automatic methods: ${plan.automatic_methods.join(', ')}\n- Paths requiring review: ${(plan.review_paths || []).join(', ') || 'none'}\n- Request limit: ${plan.max_auto_requests}; extension: ${plan.request_extension_size}\n- Response cap: ${plan.max_response_bytes} bytes; extension: ${plan.response_extension_size} bytes\n- Request body limit: ${plan.max_request_body_bytes} bytes\n- Maximum turns per objective: ${plan.max_turns_per_objective}\n- Minimum interval: ${plan.min_interval_seconds} seconds; concurrency: ${plan.max_concurrency}\n- Browser: ${plan.browser_enabled ? 'enabled' : 'disabled'}\n- Scripts: ${plan.scripts_enabled ? 'enabled with review' : 'disabled'}\n- Approved-host DNS lookup: ${plan.automatic_dns_lookup ? 'allowed' : 'disabled'}` };
       }
       const lines = [
         `# ${plan.title || 'Untitled plan'}`,
@@ -26,6 +26,8 @@ export const PlanEditor: React.FC<PlanEditorProps> = ({ value, onChange }) => {
         '## Methodology', plan.methodology || '',
       ];
       if (Array.isArray(plan.assumptions) && plan.assumptions.length) lines.push('## Assumptions', ...plan.assumptions.map((item: string) => `- ${item}`));
+      if (Array.isArray(plan.priority_refs) && plan.priority_refs.length) lines.push('## Initial priorities', 'These references guide the investigation order; they do not reduce framework coverage.', ...plan.priority_refs.map((item: string) => `- \`${item}\``));
+      if (Array.isArray(plan.application_hypotheses) && plan.application_hypotheses.length) lines.push('## Application hypotheses', ...plan.application_hypotheses.map((item: string) => `- ${item}`));
       if (Array.isArray(plan.steps)) {
         lines.push('## Steps');
         for (const step of plan.steps) lines.push(`### ${step.ordinal || ''}. ${step.title || 'Step'}`, step.purpose || '', `Target: \`${step.http_url || step.target || 'unspecified'}\``, step.expected_info || '', step.command ? `Reviewed command: \`${step.command}\`` : '');

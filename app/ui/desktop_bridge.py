@@ -8,6 +8,7 @@ with the engagement flow without requiring a local HTTP server.
 from __future__ import annotations
 
 import asyncio
+from base64 import b64encode
 import json
 import logging
 import re
@@ -34,7 +35,7 @@ from app.security.redaction import redact
 from app.startup import Runtime
 from app.storage.blobs import BlobStore
 from app.storage.session_dir import append_transcript, read_transcript
-from app.tools.workspace import list_workspace_files, read_workspace_file, write_workspace_file
+from app.tools.workspace import is_workspace_image, list_workspace_files, read_workspace_file, read_workspace_image, write_workspace_file
 from app.ui.base import LiveStreamController, PlanAccordionController, UI
 
 logger = logging.getLogger(__name__)
@@ -390,9 +391,18 @@ class DesktopUI(UI):
         """Keep the conversation concise and link its result to Activity."""
         self.emit("step_result", {"ordinal": ordinal, "title": redact(title), "status": status, "summary": redact(summary), "action_id": action_id})
 
-    def show_approval_context(self, *, purpose: str, target: str | None, command: str, verdict: str) -> None:
+    def show_approval_context(
+        self, *, purpose: str, target: str | None, command: str, verdict: str,
+        config_path: str | None = None, config_version: str | None = None,
+        required_change: str | None = None, expected_effect: str | None = None,
+    ) -> None:
         """Send approval facts for the desktop decision area."""
-        self.emit("approval_context", {"purpose": redact(purpose), "target": redact(target or ""), "command": redact(command), "verdict": redact(verdict)})
+        self.emit("approval_context", {
+            "purpose": redact(purpose), "target": redact(target or ""), "command": redact(command),
+            "verdict": redact(verdict), "config_path": redact(config_path or ""),
+            "config_version": redact(config_version or ""), "required_change": redact(required_change or ""),
+            "expected_effect": redact(expected_effect or ""),
+        })
 
     def clear_approval_context(self, card: Any) -> None:
         """Clear the desktop decision area after a choice or Stop."""
@@ -482,11 +492,14 @@ class DesktopUI(UI):
             self._pending_requests.pop(request_id, None)
             self._pending_request_types.pop(request_id, None)
 
-    async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
+    async def ask(
+        self, prompt: str, *, default: str | None = None, placeholder: str | None = None,
+        secret: bool = False,
+    ) -> str:
         """Prompt the user for a text response."""
         res = await self._request_response(
             "ask_prompt",
-            {"prompt": prompt, "default": default, "placeholder": placeholder},
+            {"prompt": prompt, "default": default, "placeholder": placeholder, "secret": secret},
         )
         return str(res or "")
 
@@ -589,23 +602,31 @@ class DesktopUI(UI):
             if kind == "workspace_files":
                 self.emit("workspace_files", {"files": list_workspace_files(engagement.id)})
             elif kind == "workspace_read":
-                self.emit("workspace_file", {"name": name, "content": read_workspace_file(engagement.id, name)})
+                if is_workspace_image(name):
+                    encoded = b64encode(read_workspace_image(engagement.id, name)).decode("ascii")
+                    self.emit("workspace_file", {"name": name, "content": "", "image_data_url": f"data:image/png;base64,{encoded}"})
+                else:
+                    self.emit("workspace_file", {"name": name, "content": read_workspace_file(engagement.id, name)})
             elif kind == "workspace_save":
                 content = str(message.get("content") or "")
-                write_workspace_file(engagement.id, name, content)
+                if re.fullmatch(r"(research|testing)-plan-v[1-9][0-9]*-[A-Za-z0-9_-]{8}\.yaml", name):
+                    saved_name = await flow.save_plan_from_files(name, content)
+                else:
+                    write_workspace_file(engagement.id, name, content)
+                    saved_name = name
                 await flow.audit.append(engagement_id=engagement.id, event_type="workspace_file_saved_by_operator", session_id=flow.session_id, payload={"name": name})
-                self.emit("workspace_saved", {"name": name})
+                self.emit("workspace_saved", {"name": saved_name, "source_name": name})
                 self.emit("workspace_files", {"files": list_workspace_files(engagement.id)})
             elif kind == "script_question":
                 question = str(message.get("question") or "").strip()
                 if question:
-                    answer = await flow.answer_script_question(name, question)
+                    answer = await flow.answer_workspace_file_question(name, question)
                     self.emit("script_answer", {"name": name, "question": redact(question), "answer": redact(answer)})
             elif kind == "workspace_run":
                 if flow.dispatcher is None:
                     self.emit("workspace_error", {"message": "Start an authorized engagement before running a script."})
                     return
-                observation = await flow.dispatcher.dispatch(RunScriptAction(name=name, purpose="Analyze local engagement files offline"), phase="analysis")
+                observation = await flow.dispatcher.dispatch(RunScriptAction(name=name, purpose="Analyze engagement workspace files"), phase="analysis")
                 self.write_observation(observation)
         except (OSError, UnicodeError, ValueError):
             logger.exception("Engagement workspace operation failed")
@@ -781,6 +802,7 @@ async def run_desktop_flow(runtime: Runtime) -> None:
     reader_task = asyncio.create_task(ui.start_stdin_reader())
     try:
         await ui._renderer_ready.wait()
+        ui.emit("session_resumed", {"session_id": initial_id})
         await ui.emit_catalogs()
         while True:
             session_id = ui._requested_session_id

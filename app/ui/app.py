@@ -28,7 +28,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Collapsible, Markdown, Static
+from textual.widgets import Collapsible, Input, Markdown, Static
 
 from app import PRODUCT_NAME, __version__
 from app.config import history_path
@@ -568,6 +568,7 @@ class DylenApp(App[None]):
                 Static("⏵ Resume", id="resume-btn", classes="toolbar-btn"),
                 id="execution-toolbar",
             ),
+            Input(placeholder="Enter secret", password=True, id="secret-input"),
             Composer(placeholder=PLACEHOLDER, id="composer", history_path=history_path()),
             id="control-dock",
         )
@@ -590,6 +591,8 @@ class DylenApp(App[None]):
         self._stop_btn = self.query_one("#stop-btn", Static)
         self._resume_btn = self.query_one("#resume-btn", Static)
         self._composer = self.query_one("#composer", Composer)
+        self._secret_input = self.query_one("#secret-input", Input)
+        self._secret_input.display = False
         self._status_widget = self.query_one("#status", Static)
         self._choice_widget.display = False
         self._plan_progress.display = False
@@ -658,13 +661,23 @@ class DylenApp(App[None]):
         """Show one compact step result in the terminal conversation."""
         self.write_markdown(f"**Step {ordinal}: {title}** — {summary}", target="discuss")
 
-    def show_approval_context(self, *, purpose: str, target: str | None, command: str, verdict: str) -> Any:
+    def show_approval_context(
+        self, *, purpose: str, target: str | None, command: str, verdict: str,
+        config_path: str | None = None, config_version: str | None = None,
+        required_change: str | None = None, expected_effect: str | None = None,
+    ) -> Any:
         """Render approval facts in the terminal and return the removable card."""
         body = Text()
         body.append(f"{redact(purpose)}\n\n", style=palette.FOREGROUND)
         if target:
             body.append(f"Target: {redact(target)}\n\n", style=palette.MUTED)
         body.append(f"Policy verdict: {redact(verdict)}\n\n", style=palette.MUTED)
+        if expected_effect:
+            body.append(f"Expected effect: {redact(expected_effect)}\n\n", style=palette.MUTED)
+        if config_path:
+            body.append(f"Configuration: {redact(config_path)} ({redact(config_version or 'current')})\n\n", style=palette.MUTED)
+        if required_change:
+            body.append(f"Save option: {redact(required_change)}\n\n", style=palette.MUTED)
         body.append(redact(command), style=palette.ACCENT)
         return self.write(Panel(body, title="Action Needs Approval", border_style=palette.WARNING), target="discuss")
 
@@ -921,12 +934,32 @@ class DylenApp(App[None]):
         self._render_topbar()
         self._render_status()
 
-    async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
+    async def ask(
+        self, prompt: str, *, default: str | None = None, placeholder: str | None = None,
+        secret: bool = False,
+    ) -> str:
         """Read composed text from the composer (multi-line allowed)."""
         composer = self._composer
         if composer is None:
             return default or ""
         self._pending = asyncio.get_running_loop().create_future()
+        if secret:
+            secret_input = self.query_one("#secret-input", Input)
+            secret_input.value = default or ""
+            secret_input.placeholder = placeholder or prompt
+            secret_input.display = True
+            composer.display = False
+            self.set_focus(secret_input)
+            self.call_after_refresh(secret_input.focus)
+            try:
+                return await self._pending
+            finally:
+                secret_input.value = ""
+                secret_input.display = False
+                composer.display = True
+                self._pending = None
+                self.set_focus(composer)
+                self.call_after_refresh(composer.focus)
         composer.load_text(default or "")
         composer.placeholder = placeholder or prompt or PLACEHOLDER
         composer.disabled = False
@@ -942,6 +975,11 @@ class DylenApp(App[None]):
         if value.strip():
             self.write(Text.assemble(("❯ ", palette.ACCENT), (value, palette.FOREGROUND)))
         return value
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Resolve a secret prompt without adding the value to transcript or history."""
+        if event.input.id == "secret-input" and self._pending is not None and not self._pending.done():
+            self._pending.set_result(event.value)
 
     async def ask_choice(
         self,

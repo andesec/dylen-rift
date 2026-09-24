@@ -12,10 +12,12 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
@@ -67,6 +69,18 @@ class Database:
     session_factory: async_sessionmaker
 
 
+@lru_cache(maxsize=1)
+def _get_target_head() -> str | None:
+    """Return the migration target head revision without running a migration."""
+    try:
+        from alembic.script import ScriptDirectory
+        cfg = Config()
+        cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+        return ScriptDirectory.from_config(cfg).get_current_head()
+    except Exception:
+        return None
+
+
 def _alembic_config(url: str) -> Config:
     """Build an Alembic config pointed at the bundled migrations and URL."""
     cfg = Config()
@@ -83,17 +97,28 @@ async def init_db(url: str | None = None, *, connect_attempts: int = CONNECT_ATT
     """
     resolved = url or get_database_url()
     engine = create_engine(resolved)
+    target_head = _get_target_head()
+    already_at_head = False
     try:
         for attempt in range(connect_attempts):
             try:
-                async with engine.connect():
+                async with engine.connect() as conn:
+                    if target_head is not None:
+                        try:
+                            result = await conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+                            row = result.first()
+                            if row is not None and row[0] == target_head:
+                                already_at_head = True
+                        except Exception:
+                            pass
                     break
             except Exception:
                 if attempt == connect_attempts - 1:
                     raise
                 await asyncio.sleep(CONNECT_RETRY_SECONDS)
-        # Alembic runs its own event loop internally, so upgrade off-thread.
-        await asyncio.to_thread(command.upgrade, _alembic_config(resolved), "head")
+        if not already_at_head:
+            # Alembic runs its own event loop internally, so upgrade off-thread.
+            await asyncio.to_thread(command.upgrade, _alembic_config(resolved), "head")
     except Exception as exc:
         await engine.dispose()
         logger.exception("Database bootstrap failed")

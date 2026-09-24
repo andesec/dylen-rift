@@ -51,3 +51,11 @@ document; they do not limit it.
   bogus `tested_clean` coverage row.
 - Resume is driven by `test_outcomes`; `/status` renders the per-tier
   pass/fail/N-A matrix from the catalog plus outcomes.
+
+## 2026-09-24 — Catalog selection during planning
+
+Test planning now supplies the catalog named by the latest testing plan, or the
+framework and version declared by the bundled catalog before the first plan.
+The generated plan must name that exact version; it no longer silently defaults
+to `4.2`. The current checkout bundles WSTG v4.2 only, so another version must
+be seeded before it can be selected.

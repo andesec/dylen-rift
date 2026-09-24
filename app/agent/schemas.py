@@ -23,13 +23,58 @@ class ShellAction(BaseModel):
 
 
 class HttpAction(BaseModel):
-    """Bounded, read-only HTTP discovery with a deterministic policy decision."""
+    """Make one explicit HTTP request through the gated, evidence-recording client."""
 
     kind: Literal["http"] = "http"
     url: str
-    method: Literal["GET", "HEAD"] = "GET"
+    method: str = "GET"
     purpose: str
-    timeout_seconds: int = Field(default=15, ge=1, le=30)
+    query_params: dict[str, str | list[str]] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: str | dict | None = None
+    body_format: Literal["form", "json", "raw"] = "raw"
+    identity_ref: str | None = None
+    expected_effect: Literal["inspection", "state_change", "unknown"] = "inspection"
+    timeout_seconds: int = Field(default=15, ge=1, le=120)
+    follow_redirects: bool = False
+
+
+class BrowserAction(BaseModel):
+    """Inspect or interact with a rendered page in an identity-specific browser context."""
+
+    kind: Literal["browser"] = "browser"
+    operation: Literal["navigate", "inspect", "click", "fill", "select", "press", "screenshot", "network"]
+    purpose: str
+    url: str | None = None
+    selector: str | None = None
+    value: str | None = None
+    credential_ref: str | None = None
+    identity_ref: str = "anonymous"
+    expected_effect: Literal["inspection", "state_change", "unknown"] = "inspection"
+    timeout_seconds: int = Field(default=30, ge=1, le=120)
+
+
+class ReadEvidenceAction(BaseModel):
+    """Read bounded text or inspect a browser screenshot retained by this session."""
+
+    kind: Literal["read_evidence"] = "read_evidence"
+    evidence_id: int
+    offset: int = Field(default=0, ge=0)
+    max_chars: int = Field(default=12_000, ge=1, le=30_000)
+
+
+class ReadSkillAction(BaseModel):
+    """Load one selected methodology skill or a named resource."""
+
+    kind: Literal["read_skill"] = "read_skill"
+    skill_name: str
+    resource: str | None = None
+
+
+class ListFilesAction(BaseModel):
+    """List files in the private engagement workspace."""
+
+    kind: Literal["list_files"] = "list_files"
 
 
 class WriteFileAction(BaseModel):
@@ -42,19 +87,23 @@ class WriteFileAction(BaseModel):
 
 
 class ReadFileAction(BaseModel):
-    """Read one source or notes file from this engagement's workspace."""
+    """Read one source or notes file, or inspect a saved PNG screenshot."""
 
     kind: Literal["read_file"] = "read_file"
     name: str
 
 
 class RunScriptAction(BaseModel):
-    """Request operator approval to run one saved Python or shell script offline."""
+    """Request review of one exact saved script source before execution."""
 
     kind: Literal["run_script"] = "run_script"
     name: str
     purpose: str
     timeout_seconds: int = Field(default=30, ge=1, le=120)
+    arguments: list[str] = Field(default_factory=list)
+    intended_targets: list[str] = Field(default_factory=list)
+    expected_effect: Literal["inspection", "state_change", "unknown"] = "unknown"
+    source_sha256: str | None = None
 
 
 OutcomeStatus = Literal["pass", "na", "skipped", "blocked", "error"]
@@ -93,6 +142,9 @@ class AskUserAction(BaseModel):
 
     kind: Literal["ask_user"] = "ask_user"
     question: str
+    suggested_answers: list[str] = Field(default_factory=list)
+    secret: bool = False
+    identity_name: str | None = None
 
 
 class FinishAction(BaseModel):
@@ -102,8 +154,33 @@ class FinishAction(BaseModel):
     summary: str
 
 
+class ApplicationSurface(BaseModel):
+    """One observed application route, form, endpoint, or component."""
+
+    kind: Literal["page", "form", "endpoint", "component", "workflow"]
+    url: str | None = None
+    method: str | None = None
+    label: str
+    details: str = ""
+    identity_ref: str | None = None
+    evidence_ids: list[int] = Field(default_factory=list)
+
+
+class HypothesisUpdate(BaseModel):
+    """Evidence-linked status update for one investigation hypothesis."""
+
+    statement: str
+    status: Literal["open", "supported", "ruled_out", "blocked"] = "open"
+    reason: str = ""
+    evidence_ids: list[int] = Field(default_factory=list)
+
+
 Action = Annotated[
-    Union[ShellAction, HttpAction, WriteFileAction, ReadFileAction, RunScriptAction, RecordTestAction, FindingAction, AskUserAction, FinishAction],
+    Union[
+        ShellAction, HttpAction, BrowserAction, ReadEvidenceAction, ReadSkillAction,
+        ListFilesAction, WriteFileAction, ReadFileAction, RunScriptAction,
+        RecordTestAction, FindingAction, AskUserAction, FinishAction,
+    ],
     Field(discriminator="kind"),
 ]
 
@@ -111,13 +188,20 @@ _ACTION_ADAPTER: TypeAdapter[Action] = TypeAdapter(Action)
 
 
 class AgentDecision(BaseModel):
-    """One executor turn: optional narration plus exactly one action."""
+    """One executor turn with one action and explicit investigation-state deltas."""
 
     say: str | None = None
     hypothesis: str | None = None
     expected_signal: str | None = None
     unresolved_questions: list[str] = Field(default_factory=list)
     next_proposed_step: str | None = None
+    current_objective: str | None = None
+    plan_change_reason: str | None = None
+    application_observation: str | None = None
+    application_surface: ApplicationSurface | None = None
+    hypothesis_update: HypothesisUpdate | None = None
+    evidence_refs: list[int] = Field(default_factory=list)
+    framework_refs: list[str] = Field(default_factory=list)
     checkpoint: Literal["continue", "change_course", "ask_operator", "conclude"] = "continue"
     action: Action
 
@@ -140,11 +224,12 @@ class PlanStep(BaseModel):
     ordinal: int
     title: str
     purpose: str
-    command: str = ""
-    http_url: str | None = None
-    http_method: Literal["GET", "HEAD"] = "GET"
-    target: str | None = None
-    expected_info: str | None = None
+    action: Action | None = Field(default=None, description="Concrete typed action to execute (e.g. HttpAction, BrowserAction, ShellAction). If provided, ensure target URLs and operations are fully populated.")
+    command: str = Field(default="", description="Shell command string if using the shell tool.")
+    http_url: str | None = Field(default=None, description="Target URL if making an HTTP request.")
+    http_method: str = Field(default="GET", description="HTTP method (e.g. GET, POST, OPTIONS).")
+    target: str | None = Field(default=None, description="The specific in-scope host, URL, or endpoint target for this step.")
+    expected_info: str | None = Field(default=None, description="Expected signal, evidence, or observation to capture.")
     timeout_seconds: int = 120
     refs: list[str] = Field(default_factory=list)
 
@@ -183,8 +268,10 @@ class TestingPlan(PlanDocument):
     """
 
     framework: str = "WSTG"
-    framework_version: str = "4.2"
+    framework_version: str
     tiers_in_scope: list[Severity] = Field(default_factory=lambda: ["critical", "high", "medium", "low"])
+    priority_refs: list[str] = Field(default_factory=list)
+    application_hypotheses: list[str] = Field(default_factory=list)
 
 
 Plan = Union[ResearchPlan, TestingPlan]
@@ -273,13 +360,17 @@ def plan_from_yaml(text: str, model_cls: type[Plan]) -> Plan:
 
 
 def shell_step_rows(plan: ResearchPlan) -> list[dict]:
-    """Map research steps to stored typed HTTP or reviewed shell actions."""
+    """Map research plan steps to one stored typed action each."""
     rows: list[dict] = []
     for step in plan.steps:
-        if step.http_url:
+        if step.action is not None:
+            action = step.action
+        elif step.http_url:
             action = HttpAction(url=step.http_url, method=step.http_method, purpose=step.purpose, timeout_seconds=min(step.timeout_seconds, 30))
         elif step.command:
             action = ShellAction(command=step.command, purpose=step.purpose, timeout_seconds=step.timeout_seconds)
+        elif step.target and step.target.startswith(("http://", "https://")):
+            action = HttpAction(url=step.target, method=step.http_method, purpose=step.purpose, timeout_seconds=min(step.timeout_seconds, 30))
         else:
             raise ValueError(f"Plan step {step.ordinal} has no executable action")
         rows.append(

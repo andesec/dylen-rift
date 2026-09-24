@@ -8,9 +8,9 @@ parsed output is rendered.
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, Sequence
 
-from pydantic_ai import Agent, AgentRunResult, AgentRunResultEvent
+from pydantic_ai import Agent, AgentRunResult, AgentRunResultEvent, BinaryContent
 from pydantic_ai.messages import (
     AgentStreamEvent,
     ModelMessage,
@@ -22,18 +22,28 @@ from pydantic_ai.messages import (
     SystemPromptPart,
     ThinkingPart,
     ThinkingPartDelta,
+    UserPromptPart,
 )
 from pydantic_ai.settings import ModelSettings
 
 
 def sanitize_history(messages: list[ModelMessage] | None) -> list[ModelMessage] | None:
-    """Strip any SystemPromptPart from history so that the agent prepends exactly one system prompt at index 0."""
+    """Remove shared system prompts and binary images from retained conversation history."""
     if not messages:
         return None
     cleaned: list[ModelMessage] = []
     for msg in messages:
         if isinstance(msg, ModelRequest):
-            user_parts = [p for p in msg.parts if not isinstance(p, SystemPromptPart)]
+            user_parts = []
+            for part in msg.parts:
+                if isinstance(part, SystemPromptPart):
+                    continue
+                if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
+                    content = [item for item in part.content if not isinstance(item, BinaryContent)]
+                    if not content:
+                        continue
+                    part = part.model_copy(update={"content": content})
+                user_parts.append(part)
             if user_parts:
                 cleaned.append(ModelRequest(parts=user_parts))
         elif isinstance(msg, ModelResponse):
@@ -62,11 +72,15 @@ async def run_agent_streamed(
     settings: ModelSettings | None = None,
     message_history: list[ModelMessage] | None = None,
     thinking: ThinkingSink | None = None,
+    image_inputs: Sequence[tuple[bytes, str]] = (),
 ) -> AgentRunResult:
-    """Run an agent, streaming reasoning to ``thinking``, and return its result."""
+    """Run an agent with streaming reasoning and optional one-turn image inputs."""
     clean_history = sanitize_history(message_history)
+    user_prompt: str | list[str | BinaryContent] = prompt
+    if image_inputs:
+        user_prompt = [prompt, *(BinaryContent(data=data, media_type=media_type) for data, media_type in image_inputs)]
     result: AgentRunResult | None = None
-    async with agent.run_stream_events(prompt, deps=deps, model_settings=settings, message_history=clean_history) as events:
+    async with agent.run_stream_events(user_prompt, deps=deps, model_settings=settings, message_history=clean_history) as events:
         async for event in events:
             if isinstance(event, AgentRunResultEvent):
                 result = event.result

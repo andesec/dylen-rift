@@ -55,7 +55,11 @@ class UI(Protocol):
     def write_step_result(self, *, ordinal: int, title: str, status: str, summary: str, action_id: int | None) -> None:
         """Present a concise plan step result linked to its action when supported."""
 
-    def show_approval_context(self, *, purpose: str, target: str | None, command: str, verdict: str) -> Any:
+    def show_approval_context(
+        self, *, purpose: str, target: str | None, command: str, verdict: str,
+        config_path: str | None = None, config_version: str | None = None,
+        required_change: str | None = None, expected_effect: str | None = None,
+    ) -> Any:
         """Present the same approval decision data on this UI surface."""
 
     def clear_approval_context(self, card: Any) -> None:
@@ -103,7 +107,10 @@ class UI(Protocol):
     def replay_transcript(self, session_id: str, action_commands: dict[int, str] | None = None) -> set[str]:
         """Replay ordered user-facing events and return the emitted event types."""
 
-    async def ask(self, prompt: str, *, default: str | None = None, placeholder: str | None = None) -> str:
+    async def ask(
+        self, prompt: str, *, default: str | None = None, placeholder: str | None = None,
+        secret: bool = False,
+    ) -> str:
         """Read one line of text from the composer."""
 
     async def ask_choice(

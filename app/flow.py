@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
@@ -44,10 +45,20 @@ from app.agent.onboarding import build_onboarding_agent, draft_to_document
 from app.agent.prompts import UNIFIED_SYSTEM_PROMPT, load_prompt, render_scope
 from app.agent.research import build_research_agent, generate_research_plan
 from app.agent.schemas import (
+    Action,
+    BrowserAction,
     DiscussTurnOutput,
+    HttpAction,
     Plan,
+    PlanStep,
+    ReadEvidenceAction,
+    ReadFileAction,
+    ReadSkillAction,
     ResearchPlan,
+    RunScriptAction,
+    ShellAction,
     TestingPlan,
+    WriteFileAction,
     plan_from_yaml,
     plan_to_yaml,
     shell_step_rows,
@@ -71,7 +82,16 @@ from app.exceptions import DylenError, EngagementError
 from app.providers.catalog import MODEL_CATALOG, resolve_model_id
 from app.providers.factory import build_request_settings
 from app.security.permissions import PermissionEngine, PermissionRuleSpec
-from app.security.policy import DiscoveryPolicy, global_policy_path, load_engagement_policy, save_engagement_policy, save_global_policy
+from app.security.policy import (
+    DiscoveryPolicy,
+    engagement_policy_path,
+    global_policy_path,
+    load_global_policy,
+    load_engagement_policy,
+    save_engagement_policy,
+    save_global_policy,
+    scope_document_from_policy,
+)
 from app.security.redaction import redact
 from app.security.scope import HardDenyPattern, ScopeGate
 from app.startup import Runtime
@@ -82,6 +102,7 @@ from app.storage.repositories import Repositories
 from app.storage.session_dir import ensure_session_dir, secure_file
 from app.telemetry.context import audit_session, llm_call_context
 from app.tools.dispatch import OBSERVATION_PROMPT_LIMIT, OBSERVATION_SAVE_LIMIT, ActionDispatcher, Observation, truncate
+from app.tools.workspace import write_workspace_file
 from app.ui import palette
 from app.ui.base import UI
 from app.ui.choice import select_option
@@ -144,8 +165,24 @@ class PolicyChangeProposal(BaseModel):
     min_interval_seconds: float | None = None
     max_auto_requests: int | None = None
     max_response_bytes: int | None = None
-    additional_get_paths: list[str] | None = None
+    request_extension_size: int | None = None
+    response_extension_size: int | None = None
+    max_turns_per_objective: int | None = None
+    max_request_body_bytes: int | None = None
+    automatic_methods: list[str] | None = None
+    review_paths: list[str] | None = None
     automatic_dns_lookup: bool | None = None
+    browser_enabled: bool | None = None
+    browser_timeout_seconds: int | None = None
+    scripts_enabled: bool | None = None
+    script_timeout_seconds: int | None = None
+    permission_mode: Literal["ask", "auto", "configured"] | None = None
+    targets: list[ScopeTarget] | None = None
+    excluded: list[ScopeTarget] | None = None
+    scope_overrides: list[ScopeTarget] | None = None
+    hard_deny: list[HardDenyPattern] | None = None
+    approved_commands: list[str] | None = None
+    permission_rules: list[PermissionRuleSpec] | None = None
 
 
 MISSING_KEY_MESSAGE = "Model provider is not configured. Set OPENCODE_API_KEY to continue."
@@ -364,6 +401,8 @@ class EngagementFlow:
         self.ui.set_execution_state("idle")
         self._set_phase("onboarding")
         self._refresh_status()
+        if hasattr(self.ui, "emit"):
+            self.ui.emit("session_ready", {"session_id": self.session_id})
         try:
             await self.onboard()
             self.dispatcher = self._build_dispatcher()
@@ -376,6 +415,7 @@ class EngagementFlow:
         except (QuitApp, ResumeRequest):
             raise
         except QuitRun:
+            self.ui.clear_stop_request()
             self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
         except EngagementError as exc:
             self.ui.write(Text(str(exc), style=palette.ERROR), target="discuss")
@@ -471,17 +511,28 @@ class EngagementFlow:
             await self.repositories.sessions.set_workspace(self.session_id, experience=self.experience)
         self.investigation_state = session.investigation_state or {}
         self.dispatcher = self._build_dispatcher()
-        await self._restore_usage()
-        await self.repositories.sessions.touch(self.session_id)
-
-        research = await self.repositories.plans.latest(self.session_id, "research")
-        testing = await self.repositories.plans.latest(self.session_id, "testing")
+        (
+            research,
+            testing,
+            actions,
+            outcomes_list,
+            findings,
+            evidence_rows,
+            llm_calls,
+            _,
+            _,
+        ) = await asyncio.gather(
+            self.repositories.plans.latest(self.session_id, "research"),
+            self.repositories.plans.latest(self.session_id, "testing"),
+            self.repositories.actions.list_for_session(self.session_id),
+            self.repositories.test_outcomes.list_for_session(self.session_id),
+            self.repositories.findings.list_for_session(self.session_id),
+            self.repositories.evidence.list_for_session(self.session_id),
+            self.repositories.llm_calls.list_for_session(self.session_id, limit=500, ascending=True),
+            self._restore_usage(),
+            self.repositories.sessions.touch(self.session_id),
+        )
         research_steps = await self.repositories.plans.steps(research.id) if research else []
-        actions = await self.repositories.actions.list_for_session(self.session_id)
-        outcomes_list = await self.repositories.test_outcomes.list_for_session(self.session_id)
-        findings = await self.repositories.findings.list_for_session(self.session_id)
-        evidence_rows = await self.repositories.evidence.list_for_session(self.session_id)
-        llm_calls = await self.repositories.llm_calls.list_for_session(self.session_id, limit=500, ascending=True)
 
         self.ui.clear("all")
         self._set_phase("resumed")
@@ -746,6 +797,7 @@ class EngagementFlow:
         # an explicit message before entering any of the continuation branches.
         self.ui.set_execution_state("idle")
         if hasattr(self.ui, "emit"):
+            self.ui.emit("session_ready", {"session_id": self.session_id})
             self.ui.emit("resume_waiting", {"waiting": True})
         try:
             reply = await self._read_input("Welcome back. Your history is ready. Choose Continue when you're ready, or tell me what you'd like to do.", placeholder="Ask a question, or type continue")
@@ -844,19 +896,19 @@ class EngagementFlow:
         orm = await self.repositories.engagements.get(session.engagement_id)
         if orm is None:
             raise EngagementError("The engagement for this session is missing.")
-        entries = await self.repositories.engagements.list_scope_entries(orm.id)
-        stored_hard_deny = await self.repositories.engagements.list_hard_deny(orm.id)
+        entries, stored_hard_deny = await asyncio.gather(
+            self.repositories.engagements.list_scope_entries(orm.id),
+            self.repositories.engagements.list_hard_deny(orm.id),
+        )
 
         def _target(entry) -> ScopeTarget:
             return ScopeTarget(kind=entry.kind, value=entry.value, criticality=entry.criticality, note=entry.note)
 
-        # Builtins are re-added by build_gate, so only carry user-supplied entries.
         hard_deny = [
             HardDenyPattern(kind=row.kind, pattern=row.pattern, source=row.source, note=row.note)
             for row in stored_hard_deny
-            if row.source != "builtin"
         ]
-        self.scope_document = ScopeDocument(
+        stored_scope = ScopeDocument(
             name=orm.name,
             operator=orm.operator,
             default_criticality=orm.default_criticality,
@@ -876,12 +928,17 @@ class EngagementFlow:
             default_criticality=orm.default_criticality,
             rate_limit_rps=orm.rate_limit_rps,
         )
-        self.scope_gate = build_gate(self.scope_document)
-        self.discovery_policy = load_engagement_policy(self.engagement.id)
         rules: list[PermissionRuleSpec] = []
         for row in await self.repositories.permission_rules.list_for_engagement(self.engagement.id):
             rules.append(PermissionRuleSpec(tool=row.tool, pattern=row.pattern, effect=row.effect, id=row.id, source=row.source))
-        self.permission_engine = PermissionEngine(self.permission_engine.preset, rules)
+        try:
+            self.discovery_policy = load_engagement_policy(self.engagement.id, stored_scope, rules)
+        except (OSError, ValueError, ValidationError) as exc:
+            logger.exception("Engagement configuration could not be loaded")
+            raise EngagementError("The engagement.yaml configuration is invalid. Repair it in the engagement Files view before continuing.") from exc
+        self.scope_document = scope_document_from_policy(self.discovery_policy)
+        self.scope_gate = build_gate(self.scope_document, self.discovery_policy.scope_overrides, self.discovery_policy.approved_commands)
+        self.permission_engine = PermissionEngine(self.discovery_policy.permission_mode, self.discovery_policy.permission_rules)
         self.config.default_model = session.model
         self.config.thinking_level = session.thinking_level
 
@@ -911,45 +968,69 @@ class EngagementFlow:
             question=question, options=options, default=default, write=self.ui.write, ask=self._read_input
         )
 
-    async def ask(self, question: str) -> str:
-        """Approver protocol: read free text from the operator."""
+    async def ask(
+        self, question: str, *, secret: bool = False, default: str | None = None,
+        suggested_answers: list[str] | None = None,
+    ) -> str:
+        """Read an answer without logging secret input or losing suggested choices."""
+        if secret:
+            return await self.ui.ask(question, default=default, secret=True)
+        if suggested_answers:
+            options = [(str(index), answer) for index, answer in enumerate(suggested_answers, start=1)]
+            options.append(("other", "Other"))
+            choice = await self._choose(question, options, default="other")
+            if choice != "other":
+                return suggested_answers[int(choice) - 1]
+            return await self._read_input(question)
         return await self._read_input(question)
 
     def is_stop_requested(self) -> bool:
         """Expose the UI cancellation flag to the action gate."""
         return self.ui.is_stop_requested()
 
-    async def approve_action(self, *, command: str, purpose: str, target: str | None, reason: str) -> str:
-        """Approver protocol: show one action and ask how to proceed."""
+    async def approve_action(
+        self, *, command: str, purpose: str, target: str | None, reason: str,
+        config_path: str | None = None, config_version: str | None = None,
+        required_change: str | None = None, expected_effect: str | None = None,
+        decision_type: str = "action",
+    ) -> str:
+        """Show the controlling configuration and collect one explicit decision."""
         card = None
         try:
-            card = self.ui.show_approval_context(purpose=purpose, target=target, command=command, verdict=reason)
-            choice = await self._choose(
-                "Permission decision",
-                [
-                    ("once", "Allow once"),
-                    ("skip", "Skip this step"),
-                    ("deny", "Deny & pause"),
-                ],
-                default="deny",
+            card = self.ui.show_approval_context(
+                purpose=purpose, target=target, command=command, verdict=reason,
+                config_path=config_path, config_version=config_version,
+                required_change=required_change, expected_effect=expected_effect,
             )
-            if choice == "deny":
-                if self.ui.is_stop_requested():
-                    return "deny"
-                pause_choice = await self._choose(
-                    "Execution paused on denied action",
-                    [
-                        ("continue", "Continue (from next step)"),
-                        ("end_test", "End Test (stop execution & maximize Discuss)"),
-                    ],
-                    default="continue",
-                )
-                if pause_choice == "end_test":
-                    self.ui.set_split_mode(False)
-                    self.ui.write("Testing ended by user.", target="discuss")
-                    raise QuitRun
-                return "deny"
-            return choice if choice in {"once", "skip"} else "deny"
+            if decision_type == "budget":
+                options = [("extend", "Extend by the configured allowance"), ("skip", "Skip this objective"), ("stop", "Stop")]
+                question = "Investigation limit reached"
+            elif decision_type == "response_limit":
+                options = [("extend", "Extend this response limit"), ("skip", "Skip the remaining response data"), ("stop", "Stop")]
+                question = "HTTP response limit reached"
+            else:
+                options = [
+                    ("once", "Run once"),
+                    ("engagement", "Allow matching actions for this engagement"),
+                    ("skip", "Skip"),
+                ]
+                question = "This action was blocked by scope or configuration"
+            choice_task = asyncio.create_task(self._choose(question, options, default="skip"))
+            try:
+                while not choice_task.done():
+                    await asyncio.wait({choice_task}, timeout=0.2)
+                    if self.ui.is_stop_requested():
+                        choice_task.cancel()
+                        await asyncio.gather(choice_task, return_exceptions=True)
+                        raise QuitRun
+                choice = choice_task.result()
+            finally:
+                if not choice_task.done():
+                    choice_task.cancel()
+                    await asyncio.gather(choice_task, return_exceptions=True)
+            if choice == "stop" or self.ui.is_stop_requested():
+                raise QuitRun
+            return choice if choice in {"once", "engagement", "skip", "extend"} else "skip"
         finally:
             self.ui.clear_approval_context(card)
 
@@ -1050,6 +1131,11 @@ class EngagementFlow:
                     scope_text=render_scope(self.scope_document.allowed_entries(), self.scope_document.default_criticality),
                     limit=limit,
                     test_refs=test_refs,
+                    priority_refs=plan.priority_refs,
+                    planning_context=(
+                        f"Testing strategy: {plan.summary}\nOpen application hypotheses:\n"
+                        + ("\n".join(f"- {item}" for item in plan.application_hypotheses) or "(none stated)")
+                    ),
                     session_history=self._session_history,
                     usage_tracker=self.usage,
                     on_progress=lambda: self._publish_coverage_matrix(plan),
@@ -1317,14 +1403,15 @@ class EngagementFlow:
         if self.experience != selected_experience:
             await self.repositories.sessions.set_workspace(self.session_id, experience=self.experience)
         self.engagement = engagement
-        self.scope_document = document
-        self.scope_gate = build_gate(document)
-        self.discovery_policy = load_engagement_policy(engagement.id)
+        try:
+            self.discovery_policy = load_engagement_policy(engagement.id, document)
+        except (OSError, ValueError, ValidationError) as exc:
+            logger.exception("New engagement configuration could not be created")
+            raise EngagementError("The engagement configuration could not be created. No testing action has run.") from exc
+        self.scope_document = scope_document_from_policy(self.discovery_policy)
+        self.scope_gate = build_gate(self.scope_document, self.discovery_policy.scope_overrides, self.discovery_policy.approved_commands)
         await self.repositories.sessions.set_workspace(self.session_id, policy_version=self.discovery_policy.fingerprint())
-        rules: list[PermissionRuleSpec] = []
-        for row in await self.repositories.permission_rules.list_for_engagement(engagement.id):
-            rules.append(PermissionRuleSpec(tool=row.tool, pattern=row.pattern, effect=row.effect, id=row.id, source=row.source))
-        self.permission_engine = PermissionEngine(self.permission_engine.preset, rules)
+        self.permission_engine = PermissionEngine(self.discovery_policy.permission_mode, self.discovery_policy.permission_rules)
         await self.audit.append(
             engagement_id=engagement.id,
             event_type="engagement_authorized",
@@ -1427,6 +1514,21 @@ class EngagementFlow:
         return doc
 
 
+    def _primary_target_url(self) -> str | None:
+        """Resolve the primary HTTP/HTTPS target URL from the allowed scope entries."""
+        if self.scope_document is None:
+            return None
+        entries = self.scope_document.allowed_entries()
+        for entry in entries:
+            if entry.kind == "url" or entry.value.startswith(("http://", "https://")):
+                return entry.value
+        for entry in entries:
+            if entry.kind == "domain":
+                return f"https://{entry.value}"
+            if entry.kind == "ip":
+                return f"http://{entry.value}"
+        return None
+
     # -- research ------------------------------------------------------------
 
     async def run_research(
@@ -1455,6 +1557,39 @@ class EngagementFlow:
                 plan = None
 
         if plan_row is None or plan is None:
+            if self.dispatcher is None:
+                self.dispatcher = self._build_dispatcher()
+
+            # Execute initial HTTP baseline probe before building the research plan
+            # if we have a primary URL and no observations recorded yet.
+            existing_obs = await self._research_observations()
+            if not existing_obs:
+                primary_url = self._primary_target_url()
+                if primary_url:
+                    self.ui.activity("probing baseline target HTTP response…")
+                    try:
+                        probe_action = HttpAction(
+                            url=primary_url,
+                            method="GET",
+                            purpose="Initial baseline target response & reachability check",
+                            follow_redirects=True,
+                        )
+                        obs = await self.dispatcher.dispatch(probe_action, phase="research")
+                        if obs and obs.status not in {"denied", "canceled"}:
+                            self.ui.write_observation(obs)
+                            obs_text = f"[Baseline Target Probe: {primary_url}]\n{obs.persisted or obs.summary}"
+                            self.research_observations.append(obs_text)
+                            self._session_history.append(
+                                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Baseline Target Probe\n\nInitial baseline HTTP probe performed on {primary_url}:\n\n{obs_text}")])
+                            )
+                            self._session_history.append(
+                                ModelResponse(parts=[TextPart(content=f"Baseline HTTP probe recorded for {primary_url}. Formulating adaptive reconnaissance plan based on target response.")])
+                            )
+                    except Exception:
+                        logger.exception("Initial baseline HTTP probe failed; proceeding to plan generation")
+                    finally:
+                        self.ui.activity(None)
+
             self.ui.activity("planning research…")
             try:
                 with llm_call_context(agent="research_planner", purpose="research plan"):
@@ -1465,7 +1600,9 @@ class EngagementFlow:
                             settings=self._settings(),
                             entries=self.scope_document.allowed_entries(),
                             default_criticality=self.scope_document.default_criticality,
+                            policy=self.discovery_policy,
                             guidance=guidance,
+                            observations=await self._research_observations(),
                             message_history=self._session_history,
                             thinking=self.ui,
                         )
@@ -1562,6 +1699,15 @@ class EngagementFlow:
         else:
             self.ui.activity("planning tests…")
             try:
+                framework, framework_version, framework_tests = await self._testing_framework_catalog()
+                if not framework_tests:
+                    raise ValueError(f"No catalog rows are available for {framework} v{framework_version}.")
+                planning_guidance = "\n\n".join(
+                    item for item in (
+                        guidance,
+                        f"Use the supplied {framework} v{framework_version} catalog exactly; set framework and framework_version to those values.",
+                    ) if item
+                )
                 with llm_call_context(agent="test_planner", purpose="testing plan"):
                     plan = await self._run_agent(
                         generate_testing_plan(
@@ -1571,11 +1717,14 @@ class EngagementFlow:
                             entries=self.scope_document.allowed_entries(),
                             default_criticality=self.scope_document.default_criticality,
                             observations=await self._research_observations(),
-                            guidance=guidance,
+                            guidance=planning_guidance,
                             message_history=self._session_history,
                             thinking=self.ui,
+                            test_catalog=[(item.test_ref, item.title, item.objective[:300]) for item in framework_tests],
                         )
                     )
+                if plan.framework != framework or plan.framework_version != framework_version:
+                    raise ValueError("The testing plan did not use the supplied framework catalog.")
             except Exception:
                 logger.exception("Test planning failed")
                 self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
@@ -1593,12 +1742,19 @@ class EngagementFlow:
 
             await self._approve_plan(plan_row.id, reviewed, kind="testing")
 
+        all_tests = await self.repositories.framework_tests.list_for_version(reviewed.framework, reviewed.framework_version)
+        if not all_tests:
+            self.ui.write(
+                Text(f"The testing plan uses {reviewed.framework} v{reviewed.framework_version}, but that catalog is not available in this runtime.", style=palette.ERROR),
+                target="discuss",
+            )
+            return False
+
         self.ui.set_split_mode(True)
         run_limit = limit
         run_test_refs = list(test_refs) if test_refs else None
 
         if run_limit is None and run_test_refs is None:
-            all_tests = await self.repositories.framework_tests.list_for_version(reviewed.framework, reviewed.framework_version)
             in_scope = [t for t in all_tests if t.tier in reviewed.tiers_in_scope]
             choice = await self._choose(
                 "How would you like to run the testing phase?",
@@ -1632,6 +1788,20 @@ class EngagementFlow:
             test_refs=run_test_refs,
         )
         return True
+
+    async def _testing_framework_catalog(self) -> tuple[str, str, list[FrameworkTest]]:
+        """Load the selected testing-plan catalog or the bundled catalog metadata."""
+        plan_row = await self.repositories.plans.latest(self.session_id, "testing")
+        if plan_row is not None:
+            plan = TestingPlan.model_validate(plan_row.body_json)
+            framework, version = plan.framework, plan.framework_version
+        else:
+            from app.frameworks.catalog import catalog as load_bundled_catalog
+
+            bundled = load_bundled_catalog()
+            framework, version = bundled["framework"], bundled["version"]
+        tests = await self.repositories.framework_tests.list_for_version(framework, version)
+        return framework, version, tests
 
     # -- plan review ---------------------------------------------------------
 
@@ -1990,20 +2160,21 @@ class EngagementFlow:
         else:
             self.ui.write(Text(f"Received: {cleaned}", style=palette.DIM), target="discuss")
 
-    async def answer_script_question(self, name: str, question: str) -> str:
-        """Answer about a saved engagement script without triggering testing actions."""
+    async def answer_workspace_file_question(self, name: str, question: str) -> str:
+        """Answer about a saved engagement file without triggering testing actions."""
         if self.engagement is None or self.scope_document is None or not self.config.opencode_api_key:
-            return "Open an authorized engagement with a configured model to discuss scripts."
-        from app.tools.workspace import read_workspace_file
+            return "Open an authorized engagement with a configured model to discuss its files."
+        from app.tools.workspace import is_workspace_image, read_workspace_file, read_workspace_image
 
         try:
-            source = read_workspace_file(self.engagement.id, name)
+            image_data = read_workspace_image(self.engagement.id, name) if is_workspace_image(name) else None
+            source = "" if image_data is not None else read_workspace_file(self.engagement.id, name)
         except (OSError, UnicodeError, ValueError):
-            logger.exception("Could not read script for discussion")
+            logger.exception("Could not read engagement file for discussion")
             return "This engagement file could not be opened."
-        from app.agent.discuss import build_script_review_agent
+        from app.agent.discuss import build_workspace_file_review_agent
 
-        script_agent = build_script_review_agent(self.config.default_model, self.config.opencode_api_key)
+        file_agent = build_workspace_file_review_agent(self.config.default_model, self.config.opencode_api_key)
         context = render_discuss_context(
             entries=self.scope_document.allowed_entries(),
             default_criticality=self.scope_document.default_criticality,
@@ -2014,18 +2185,25 @@ class EngagementFlow:
             investigation_state=self.investigation_state,
             experience=self.experience,
         )
-        prompt = f"{context}\n\nFile: {name}\nSource:\n```\n{redact(source)}\n```\nQuestion: {question}"
+        prompt = (
+            f"{context}\n\nFile: {name}\n"
+            + ("Attached image: inspect only visible details and separate observations from inferences. Do not infer hidden server state.\n" if image_data is not None else f"Source:\n```\n{redact(source)}\n```\n")
+            + f"Question: {question}"
+        )
         try:
-            with llm_call_context(agent="discuss", purpose="explain engagement script"):
-                result = await run_agent_streamed(script_agent, prompt, deps=None, settings=self._settings(), message_history=self._session_history, thinking=self.ui)
+            with llm_call_context(agent="discuss", purpose="explain engagement file"):
+                result = await run_agent_streamed(
+                    file_agent, prompt, deps=None, settings=self._settings(), message_history=self._session_history,
+                    thinking=self.ui, image_inputs=[(image_data, "image/png")] if image_data is not None else (),
+                )
         except Exception:
-            logger.exception("Script discussion failed")
-            return "The script question could not be answered right now."
+            logger.exception("Engagement file discussion failed")
+            return "The question about this engagement file could not be answered right now."
         self._session_history = sanitize_history(result.all_messages()) or []
         self.usage.record(result.usage)
         await record_usage(self.repositories, self.session_id, result.usage)
         self._refresh_status()
-        return result.output.say or "I could not explain that script from the available information."
+        return result.output.say or "I could not explain that file from the available information."
 
     async def handle_command(self, text: str) -> bool:
         """Run a slash command; return False to exit."""
@@ -2087,7 +2265,7 @@ class EngagementFlow:
             test_refs = None
             guidance = None
             if arg:
-                all_tests = await self.repositories.framework_tests.list_for_version("WSTG", "4.2")
+                _, _, all_tests = await self._testing_framework_catalog()
                 limit, test_refs, guidance = await self.resolve_test_slice(arg, all_tests)
             await self.run_testing(limit=limit, test_refs=test_refs, guidance=guidance)
             if not self._paused_test_queue:
@@ -2224,59 +2402,73 @@ class EngagementFlow:
         await self._handle_permissions(preset)
 
     async def _handle_permissions(self, arg: str) -> None:
-        """Show or set individual approval behavior for safe discovery."""
+        """Show or update the config-backed action permission mode."""
+        policy = self.discovery_policy or load_global_policy()
         if not arg:
-            preset = self.permission_engine.preset
-            rules = self.permission_engine.rules
+            rules = policy.permission_rules
             text = Text()
             text.append("Permission preset: ", style=palette.FOREGROUND)
-            text.append(f"[{preset}]", style=palette.ACCENT)
+            text.append(f"[{policy.permission_mode}]", style=palette.ACCENT)
             text.append(" · Mode: ", style=palette.MUTED)
             text.append(f"[{self.mode}]\n", style=palette.ACCENT)
-            text.append("\nTyped discovery follows the engagement policy. General shell commands need individual review.\n", style=palette.DIM)
+            text.append("\nApproval rules are stored in engagement.yaml. In auto mode, only configured automatic HTTP methods and bounded DNS lookups run without individual review. Browser state changes and scripts ask unless an exact rule allows them.\n", style=palette.DIM)
             if rules:
-                text.append(f"{len(rules)} older command rules remain; allow rules now require review.\n", style=palette.WARNING)
-            if self.discovery_policy:
-                text.append(f"Policy version: {self.discovery_policy.fingerprint()}", style=palette.ACCENT)
+                text.append(f"Configured action rules: {len(rules)}\n", style=palette.ACCENT)
+            text.append(f"Configuration: {engagement_policy_path(self.engagement.id) if self.engagement else global_policy_path()}\n", style=palette.DIM)
+            text.append(f"Policy version: {policy.fingerprint()}", style=palette.ACCENT)
             self.ui.write(Panel(text, title="Permissions", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE))
             return
         preset = arg.strip().lower()
-        if preset not in {"ask", "auto"}:
-            self.ui.write(Text("Use ask or auto.", style=palette.WARNING))
+        if preset not in {"ask", "auto", "configured"}:
+            self.ui.write(Text("Use ask, auto, or configured.", style=palette.WARNING))
             return
-        rules: list[PermissionRuleSpec] = []
+        proposed = policy.model_copy(update={"permission_mode": preset})
         if self.engagement is not None:
-            for row in await self.repositories.permission_rules.list_for_engagement(self.engagement.id):
-                rules.append(PermissionRuleSpec(tool=row.tool, pattern=row.pattern, effect=row.effect, id=row.id, source=row.source))
-        self.permission_engine = PermissionEngine(preset, rules)
+            save_engagement_policy(self.engagement.id, proposed)
+            self.discovery_policy = proposed
+            self.permission_engine = PermissionEngine(proposed.permission_mode, proposed.permission_rules)
+        else:
+            save_global_policy(proposed)
+            self.permission_engine = PermissionEngine(proposed.permission_mode, proposed.permission_rules)
         if self.dispatcher is not None:
-            self.dispatcher.permission_engine = self.permission_engine
+            self.dispatcher.set_discovery_policy(proposed)
         self._refresh_status()
-        self.ui.write(Text(f"Permission preset set to {preset}.", style=palette.SUCCESS))
+        location = "this engagement" if self.engagement is not None else "the global template"
+        self.ui.write(Text(f"Permission mode set to {preset} in {location}.", style=palette.SUCCESS))
 
     async def _handle_policy(self, arg: str) -> None:
         """Inspect or propose a policy diff, applying only after explicit review."""
-        if self.engagement is None or self.discovery_policy is None:
-            self.ui.write(Text("An authorized engagement is required before changing discovery policy.", style=palette.WARNING), target="discuss")
-            return
         request = arg.strip()
-        if not request:
-            policy = self.discovery_policy
+        update_global = request.lower().startswith("global ")
+        if update_global:
+            request = request[7:].strip()
+        if not update_global and (self.engagement is None or self.discovery_policy is None):
+            if request:
+                self.ui.write(Text("Use `/policy global <change>` to edit the template before starting an engagement.", style=palette.WARNING), target="discuss")
+                return
+            policy = load_global_policy()
             self.ui.write_markdown(
-                f"**Engagement policy {policy.fingerprint()}** — {policy.max_concurrency} concurrent request(s), "
-                f"one every {policy.min_interval_seconds:g}s, {policy.max_auto_requests} automatic requests, "
+                f"**Global policy {policy.fingerprint()}** — automatic methods: {', '.join(policy.automatic_methods)}; "
+                f"review paths: {', '.join(policy.review_paths) or 'none'}; {policy.max_auto_requests} managed requests; "
+                f"browser: {'on' if policy.browser_enabled else 'off'}; scripts: {'on' if policy.scripts_enabled else 'off'}. "
+                f"Configuration: `{global_policy_path()}`. Use `/policy global edit` to review the YAML.", target="discuss",
+            )
+            return
+        if not request:
+            policy = load_global_policy() if update_global else self.discovery_policy
+            policy_title = "Global" if update_global else "Engagement"
+            self.ui.write_markdown(
+                f"**{policy_title} policy {policy.fingerprint()}** — automatic methods: {', '.join(policy.automatic_methods)}; "
+                f"review paths: {', '.join(policy.review_paths) or 'none'}; {policy.max_concurrency} concurrent request(s), "
+                f"one every {policy.min_interval_seconds:g}s, {policy.max_auto_requests} managed requests, "
                 f"{policy.max_response_bytes:,} bytes maximum response. "
-                f"Approved-host DNS lookup: {'on' if policy.automatic_dns_lookup else 'off'}. "
-                f"Additional exact GET paths: {', '.join(policy.additional_get_paths) or 'none'}. "
+                f"DNS lookup: {'on' if policy.automatic_dns_lookup else 'off'}; browser: {'on' if policy.browser_enabled else 'off'}; "
+                f"scripts: {'on' if policy.scripts_enabled else 'off'}; permission mode: {policy.permission_mode}. "
                 "Use `/policy <change>` for a reviewable engagement change, or `/policy global <change>` to update only the global template.",
                 target="discuss",
             )
             return
-
-        update_global = request.lower().startswith("global ")
-        if update_global:
-            request = request[7:].strip()
-        current = DiscoveryPolicy.model_validate(yaml.safe_load(global_policy_path().read_text(encoding="utf-8"))) if update_global else self.discovery_policy
+        current = load_global_policy() if update_global else self.discovery_policy
         try:
             if request == "edit":
                 proposed_text = await self.ui.edit_text(yaml.safe_dump(current.model_dump(mode="json"), sort_keys=False), ".yaml")
@@ -2694,13 +2886,7 @@ class EngagementFlow:
 
     async def _render_matrix(self) -> None:
         """Render the framework test matrix: per-section pass/fail/N-A status."""
-        testing = await self.repositories.plans.latest(self.session_id, "testing")
-        if testing is not None:
-            plan = TestingPlan.model_validate(testing.body_json)
-            framework, version = plan.framework, plan.framework_version
-        else:
-            framework, version = "WSTG", "4.2"
-        catalog = await self.repositories.framework_tests.list_for_version(framework, version)
+        _, _, catalog = await self._testing_framework_catalog()
         if not catalog:
             return
         outcomes = {
@@ -2772,29 +2958,104 @@ class EngagementFlow:
         self._refresh_status()
         return plan
 
-    async def _persist_plan_draft(self, plan: Plan, *, kind: str) -> PlanRow:
+    @staticmethod
+    def _carry_research_step_state(step_rows: list[dict], previous_steps: list[PlanStepRow]) -> list[dict]:
+        """Carry unchanged research-step outcomes into a new plan version."""
+        available: dict[str, list[dict]] = {}
+
+        def signature(action_json: dict) -> str:
+            """Compare execution content while allowing descriptive purpose text to change."""
+            action = {key: value for key, value in action_json.items() if key != "purpose"}
+            return json.dumps(action, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+        for step in step_rows:
+            available.setdefault(signature(step["action_json"]), []).append(step)
+        for previous in previous_steps:
+            matches = available.get(signature(previous.action_json), [])
+            if matches:
+                current = matches.pop(0)
+                current["status"] = previous.status
+                current["result_summary"] = previous.result_summary
+            elif previous.status == "done":
+                raise ValueError("Completed research steps cannot be removed or changed in a new plan version.")
+        return step_rows
+
+    async def _persist_plan_draft(self, plan: Plan, *, kind: str, source: str = "model", previous_plan: PlanRow | None = None) -> PlanRow:
         """Persist a newly generated plan as draft with its initial steps."""
+        steps = shell_step_rows(plan) if isinstance(plan, ResearchPlan) else None
+        if steps is not None and previous_plan is not None:
+            steps = self._carry_research_step_state(steps, await self.repositories.plans.steps(previous_plan.id))
         version = await self.repositories.plans.next_version(self.session_id, kind)
         plan_row = await self.repositories.plans.create(
             session_id=self.session_id,
             kind=kind,
             version=version,
             body=plan.model_dump(mode="json"),
-            source="model",
+            source=source,
             status="draft",
         )
-        if isinstance(plan, ResearchPlan):
-            await self.repositories.plans.add_steps(plan_row.id, shell_step_rows(plan))
+        if steps is not None:
+            await self.repositories.plans.add_steps(plan_row.id, steps)
+        self._write_plan_file(plan, kind=kind, version=version)
         return plan_row
 
     async def _approve_plan(self, plan_id: int, plan: Plan, *, kind: str) -> None:
         """Mark a plan approved, update any edits made during review, and record approval."""
+        plan_row = await self.repositories.plans.get(plan_id)
+        if plan_row is None:
+            raise EngagementError("The plan could not be loaded for approval.")
         steps = shell_step_rows(plan) if isinstance(plan, ResearchPlan) else None
+        if steps is not None:
+            previous_steps = await self.repositories.plans.steps(plan_id)
+            try:
+                steps = self._carry_research_step_state(steps, previous_steps)
+            except ValueError as exc:
+                raise EngagementError("Completed research steps cannot be removed or changed; preserve them and edit only unfinished work.") from exc
         await self.repositories.plans.update_body_and_steps(
             plan_id, plan.model_dump(mode="json"), steps=steps
         )
+        self._write_plan_file(plan, kind=kind, version=plan_row.version)
         await self.repositories.plans.set_status(plan_id, "approved", approved_at=datetime.now(timezone.utc))
         await self._record_plan_decision(kind=kind, decision="approved", plan_id=plan_id)
+
+    def _write_plan_file(self, plan: Plan, *, kind: str, version: int) -> str:
+        """Save the validated plan beside the engagement's other working files."""
+        if self.engagement is None:
+            raise EngagementError("An engagement is required to save a plan file.")
+        name = f"{kind}-plan-v{version}-{self.session_id[:8]}.yaml"
+        try:
+            write_workspace_file(self.engagement.id, name, plan_to_yaml(plan))
+        except (OSError, UnicodeError, ValueError) as exc:
+            logger.exception("Could not save %s plan version %s to the engagement workspace", kind, version)
+            raise EngagementError("The plan remains in session history, but its Files copy could not be saved.") from exc
+        return name
+
+    async def save_plan_from_files(self, name: str, content: str) -> str:
+        """Validate a Files-view plan edit and save it as a new draft version."""
+        match = re.fullmatch(r"(research|testing)-plan-v([1-9][0-9]*)-([A-Za-z0-9_-]{8})\.yaml", name)
+        if match is None or match.group(3) != self.session_id[:8]:
+            raise ValueError("Only the active session's current plan file can be edited.")
+        kind, version_text, _ = match.groups()
+        version = int(version_text)
+        latest = await self.repositories.plans.latest(self.session_id, kind)
+        if latest is None or latest.version != version:
+            raise ValueError("Older plan versions are retained as history and cannot be overwritten.")
+        existing = await self.repositories.plans.get_version(self.session_id, kind, version)
+        if existing is None:
+            raise ValueError("The plan version is not available in this session.")
+        model_cls = ResearchPlan if kind == "research" else TestingPlan
+        try:
+            plan = plan_from_yaml(content, model_cls)
+        except (ValidationError, ValueError, yaml.YAMLError) as exc:
+            raise ValueError("The plan YAML is invalid; correct it before saving.") from exc
+        saved = await self._persist_plan_draft(plan, kind=kind, source="operator", previous_plan=existing)
+        await self.audit.append(
+            engagement_id=self.engagement.id,
+            event_type="plan_file_edited",
+            session_id=self.session_id,
+            payload={"kind": kind, "source_version": version, "new_version": saved.version},
+        )
+        return f"{kind}-plan-v{saved.version}-{self.session_id[:8]}.yaml"
 
     async def _reject_plan(self, plan_id: int, *, kind: str) -> None:
         """Mark a plan rejected and record the decision."""
@@ -2877,7 +3138,7 @@ class EngagementFlow:
                 "What would you like to test?",
                 placeholder="e.g. 'do IDOR only', 'authentication and login', '5 tests'",
             )).strip()
-            all_tests = await self.repositories.framework_tests.list_for_version("WSTG", "4.2")
+            _, _, all_tests = await self._testing_framework_catalog()
             limit, test_refs, custom_guidance = await self.resolve_test_slice(user_req, all_tests)
             await self.run_testing(limit=limit, test_refs=test_refs, guidance=custom_guidance)
         elif choice == "discuss":
@@ -2923,6 +3184,56 @@ class EngagementFlow:
 # -- Rich renderables --------------------------------------------------------
 
 
+def _format_step_command(step: PlanStep) -> str:
+    """Format the executable command or action description for a plan step."""
+    if step.command:
+        return step.command
+    if step.action is not None:
+        action = step.action
+        if isinstance(action, ShellAction):
+            return action.command
+        if isinstance(action, HttpAction):
+            return f"{action.method} {action.url}"
+        if isinstance(action, BrowserAction):
+            parts = [f"browser {action.operation}"]
+            if action.url:
+                parts.append(action.url)
+            if action.selector:
+                parts.append(f'"{action.selector}"')
+            if action.value:
+                parts.append(f'"{action.value}"')
+            return " ".join(parts)
+        if isinstance(action, ReadEvidenceAction):
+            return f"read_evidence {action.evidence_id}"
+        if isinstance(action, ReadSkillAction):
+            return f"read_skill {action.skill_name}"
+        if isinstance(action, ReadFileAction):
+            return f"read_file {action.name}"
+        if isinstance(action, WriteFileAction):
+            return f"write_file {action.name}"
+        if isinstance(action, RunScriptAction):
+            return f"run_script {action.name}"
+        return getattr(action, "purpose", action.kind)
+    if step.http_url:
+        return f"{step.http_method} {step.http_url}"
+    if step.target and step.target.startswith(("http://", "https://")):
+        return f"{step.http_method} {step.target}"
+    return f"inspect {step.target or 'target'}"
+
+
+def _step_tool_name(step: PlanStep) -> str:
+    """Return the primary tool name for a plan step."""
+    if step.command:
+        return step.command.split()[0]
+    if step.action is not None:
+        if isinstance(step.action, ShellAction):
+            return step.action.command.split()[0] if step.action.command else "shell"
+        return step.action.kind
+    if step.http_url or (step.target and step.target.startswith(("http://", "https://"))):
+        return "http"
+    return "inspect"
+
+
 def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -> str:
     """Render a plan as a beautifully formatted Markdown document for operator review."""
     kind = "Research" if isinstance(plan, ResearchPlan) else "Testing"
@@ -2952,6 +3263,19 @@ def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -
             f"This plan commits to testing against **{framework_label}**.",
             "",
         ]
+        if plan.priority_refs:
+            lines += [
+                "### Initial Priorities",
+                "",
+                "These references guide the investigation order; they do not reduce framework coverage.",
+                "",
+                ", ".join(f"`{ref}`" for ref in plan.priority_refs),
+                "",
+            ]
+        if plan.application_hypotheses:
+            lines += ["### Application Hypotheses", ""]
+            lines.extend(f"- {hypothesis}" for hypothesis in plan.application_hypotheses)
+            lines.append("")
         if catalog:
             category_counts: dict[tuple[str, str, str], int] = {}
             for test in catalog:
@@ -3006,7 +3330,7 @@ def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -
             "|:---|:---|:---|:---|",
         ]
         for step in sorted(plan.steps, key=lambda item: item.ordinal):
-            cmd_tool = step.command.split()[0] if step.command else "http"
+            cmd_tool = _step_tool_name(step)
             lines.append(f"| **{step.ordinal}** | {step.title} | `{step.target or 'scope target'}` | `{cmd_tool}` |")
         lines += [
             "",
@@ -3026,7 +3350,7 @@ def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -
                 lines.append(f"**References:** {', '.join(step.refs)}")
             lines.append("")
             lines.append("```bash")
-            lines.append(step.command or f"{step.http_method} {step.http_url}")
+            lines.append(_format_step_command(step))
             lines.append("```")
             lines.append("")
             lines.append("---")

@@ -22,7 +22,7 @@ from app.engagement.consent import (
 )
 from app.engagement.models import Engagement, ScopeDocument, ScopeTarget
 from app.exceptions import EngagementError
-from app.security.scope import HardDenyPattern, ScopeGate
+from app.security.scope import ScopeGate
 from app.storage.repositories import EngagementRepository
 
 Ask = Callable[[str], Awaitable[str]]
@@ -30,14 +30,6 @@ Notify = Callable[[str], None]
 Choose = Callable[..., Awaitable[str]]
 
 _TARGET_KINDS = ("domain", "wildcard", "cidr", "ip", "url")
-
-# Patterns that are never tested regardless of what the learner enters.
-BUILTIN_HARD_DENY: list[HardDenyPattern] = [
-    HardDenyPattern(kind="ip", pattern="169.254.169.254", source="builtin", note="cloud instance metadata"),
-    HardDenyPattern(kind="cidr", pattern="169.254.0.0/16", source="builtin", note="link-local range"),
-    HardDenyPattern(kind="domain", pattern="metadata.google.internal", source="builtin", note="cloud instance metadata"),
-]
-
 
 def scopes_dir() -> Path:
     """Return the directory where saved scope files live."""
@@ -59,10 +51,16 @@ def save_scope_document(document: ScopeDocument, path: Path | None = None) -> Pa
     return resolved
 
 
-def build_gate(document: ScopeDocument) -> ScopeGate:
-    """Build a ScopeGate from a scope document plus the builtin hard-deny list."""
-    hard_deny = [*BUILTIN_HARD_DENY, *document.hard_deny]
-    return ScopeGate(document.allowed_entries(), document.excluded_entries(), hard_deny)
+def build_gate(
+    document: ScopeDocument,
+    overrides: tuple[ScopeTarget, ...] | list[ScopeTarget] = (),
+    approved_commands: tuple[str, ...] | list[str] = (),
+) -> ScopeGate:
+    """Build a ScopeGate from the operator-authored engagement configuration."""
+    return ScopeGate(
+        document.allowed_entries(), document.excluded_entries(), document.hard_deny,
+        overrides=[target.to_entry() for target in overrides], approved_commands=approved_commands,
+    )
 
 
 async def collect_scope(
@@ -108,7 +106,7 @@ async def confirm_authorization(choose: Choose, document: ScopeDocument, *, writ
     write(authorization_statement(document.name, document.operator, declared))
     decision = await choose(
         f"Confirm you are authorized to test only these targets: {', '.join(declared)}",
-        [("confirm", "Confirm authorization"), ("cancel", "Cancel")],
+        [("confirm", "Start testing"), ("cancel", "Cancel")],
         default="cancel",
     )
     if decision != "confirm":
@@ -139,10 +137,6 @@ async def persist_engagement(
     scope_rows = [_scope_row(target, excluded=False) for target in document.targets]
     scope_rows += [_scope_row(target, excluded=True) for target in document.excluded]
     hard_rows = [
-        {"kind": entry.kind, "pattern": entry.pattern, "source": "builtin", "note": entry.note}
-        for entry in BUILTIN_HARD_DENY
-    ]
-    hard_rows += [
         {"kind": entry.kind, "pattern": entry.pattern, "source": entry.source, "note": entry.note}
         for entry in document.hard_deny
     ]

@@ -11,7 +11,6 @@ from app.engagement.consent import (
 )
 from app.engagement.models import Engagement, ScopeDocument, ScopeTarget
 from app.engagement.onboarding import (
-    BUILTIN_HARD_DENY,
     build_gate,
     collect_scope,
     confirm_authorization,
@@ -33,7 +32,6 @@ from app.engagement.scope_formats import (
 __all__ = [
     "AUTHORIZATION_PHRASE",
     "Authorization",
-    "BUILTIN_HARD_DENY",
     "Engagement",
     "LoadedScope",
     "ScopeDocument",

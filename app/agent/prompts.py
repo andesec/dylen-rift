@@ -86,15 +86,8 @@ def _compose(role: str, skill: str) -> str:
 
 
 def _build_executor_system() -> str:
-    """Compose base + executor role prompt + universal pentester craft."""
-    parts = [SYSTEM_PROMPT, load_prompt("executor")]
-    try:
-        craft = _skill_registry().read_resource("test-planning", "references/pentester-craft.md")
-        if craft:
-            parts.append(f"# Universal Pentesting Craft & Discipline\n\n{craft}")
-    except Exception:
-        logger.warning("Pentester craft reference unavailable; prompt will omit it")
-    return "\n\n".join(parts)
+    """Compose a stable executor prefix; expose skill bodies only on request."""
+    return f"{SYSTEM_PROMPT}\n\n{load_prompt('executor')}"
 
 
 @lru_cache(maxsize=None)
@@ -119,6 +112,16 @@ def matching_skill_material(test_ref: str) -> str:
             if material:
                 matched_parts.append(f"# Domain Skill Guidance — {skill.name}\n\n{material}")
     return "\n\n".join(matched_parts)
+
+
+def skill_catalog_material() -> str:
+    """Expose skill names and descriptions; the executor loads bodies on demand."""
+    catalog = _skill_registry().catalog()
+    if not catalog:
+        return "Available methodology skills: none."
+    return "Available methodology skills (load one with read_skill when useful):\n" + "\n".join(
+        f"- {name}: {description}" for name, description in catalog.items()
+    )
 
 
 def _build_unified_system() -> str:

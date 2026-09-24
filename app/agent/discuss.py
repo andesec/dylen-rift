@@ -17,7 +17,7 @@ def build_discuss_agent(model_id: str, api_key: str) -> Agent:
     return build_agent(model_id, api_key, DISCUSS_SYSTEM, DiscussTurnOutput, deps_type=type(None))
 
 
-def build_script_review_agent(model_id: str, api_key: str) -> Agent:
+def build_workspace_file_review_agent(model_id: str, api_key: str) -> Agent:
     """Build a discussion agent that only explains saved engagement files."""
     return build_agent(model_id, api_key, DISCUSS_SYSTEM + "\n\n" + load_prompt("script_review"), DiscussTurnOutput, deps_type=type(None))
 

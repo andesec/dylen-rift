@@ -52,6 +52,8 @@ while true; do
         --user-data-dir=/app/chrome_profile \
         --no-sandbox \
         --disable-dev-shm-usage \
+        --disable-preconnect \
+        --dns-prefetch-disable \
         --disable-gpu \
         --log-level=3 \
         --window-size=1280,900 \

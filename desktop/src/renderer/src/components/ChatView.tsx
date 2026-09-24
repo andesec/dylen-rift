@@ -16,7 +16,7 @@ interface ChatViewProps {
   resumeWaiting: boolean;
   pendingPrompt: PendingPrompt | null;
   pendingChoice?: PendingChoice | null;
-  approvalContext?: { purpose: string; target?: string; command: string; verdict: string } | null;
+  approvalContext?: { purpose: string; target?: string; command: string; verdict: string; config_path?: string; config_version?: string; required_change?: string; expected_effect?: string } | null;
   pendingSelectList?: { requestId: string; title: string; options: ChoiceOption[] } | null;
   activityMessage: string | null;
   isThinking: boolean;
@@ -270,24 +270,42 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
               </div>
             )}
             <label className="sr-only" htmlFor="engagement-message">Message Dylen</label>
-            <textarea
-              ref={textareaRef}
-              id="engagement-message"
-              rows={2}
-              value={inputText}
-              disabled={Boolean(pendingSelectList)}
-              onChange={(event) => {
-                setInputText(event.target.value);
-                setOpenMenu(event.target.value.startsWith('/') ? 'commands' : null);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  handleSubmit();
-                }
-              }}
-              placeholder={pendingChoice ? 'Ask why, or guide the next step. This does not approve the action.' : pendingPrompt?.placeholder || pendingPrompt?.prompt || (isIntroduction ? 'Enter a URL, host, or IP address…' : 'Ask a question or guide the next step…')}
-            />
+            {pendingPrompt?.secret ? (
+              <input
+                id="engagement-message"
+                type="password"
+                autoComplete="off"
+                value={inputText}
+                onChange={(event) => setInputText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+                placeholder={pendingPrompt.placeholder || pendingPrompt.prompt}
+                aria-label="Secret answer"
+              />
+            ) : (
+              <textarea
+                ref={textareaRef}
+                id="engagement-message"
+                rows={2}
+                value={inputText}
+                disabled={Boolean(pendingSelectList)}
+                onChange={(event) => {
+                  setInputText(event.target.value);
+                  setOpenMenu(event.target.value.startsWith('/') ? 'commands' : null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+                placeholder={pendingChoice ? 'Ask why, or guide the next step. This does not approve the action.' : pendingPrompt?.placeholder || pendingPrompt?.prompt || (isIntroduction ? 'Enter a URL, host, or IP address…' : 'Ask a question or guide the next step…')}
+              />
+            )}
             <div className="composer-toolbar">
               <div className="composer-tools">
                 <button type="button" className="icon-button" aria-label="Browse commands" title="Browse commands" aria-expanded={openMenu === 'commands'} onClick={() => setOpenMenu(openMenu === 'commands' ? null : 'commands')}><ListBullets size={16} /></button>
@@ -304,7 +322,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                           {preset.id === permissionsPreset.toLowerCase() && <Check size={15} />}
                         </button>
                       ))}
-                      <p className="permission-note">Scope and policy checks always apply. A denied action cannot be approved from this menu.</p>
+                      <p className="permission-note">Actions blocked by scope or configuration can be reviewed individually when they are proposed.</p>
                     </div>
                   )}
                 </div>

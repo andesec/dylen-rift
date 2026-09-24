@@ -307,6 +307,18 @@ class PlanRepository:
         async with self._session_factory() as session:
             return await session.get(Plan, plan_id)
 
+    async def get_version(self, session_id: str, kind: str, version: int) -> Plan | None:
+        """Fetch one plan version owned by a session."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(Plan).where(
+                    Plan.session_id == session_id,
+                    Plan.kind == kind,
+                    Plan.version == version,
+                )
+            )
+            return result.scalar_one_or_none()
+
     async def steps(self, plan_id: int) -> list[PlanStep]:
         """Return a plan's steps ordered by ordinal."""
         async with self._session_factory() as session:

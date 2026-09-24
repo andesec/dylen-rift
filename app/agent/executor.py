@@ -9,6 +9,7 @@ Presentation goes through the :class:`~app.ui.base.UI` boundary.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -20,7 +21,7 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai.settings import ModelSettings
 
 from app.agent.deps import AgentDeps, build_agent, record_usage
-from app.agent.prompts import EXECUTOR_SYSTEM, matching_skill_material
+from app.agent.prompts import EXECUTOR_SYSTEM, skill_catalog_material
 from app.agent.schemas import (
     Action,
     AgentDecision,
@@ -29,6 +30,7 @@ from app.agent.schemas import (
     HttpAction,
     RecordTestAction,
     ShellAction,
+    WriteFileAction,
     action_from_json,
 )
 from app.agent.streaming import run_agent_streamed, sanitize_history
@@ -172,15 +174,6 @@ async def execute_plan(
                 )
                 step_duration_ms = int((time.monotonic() - started_step) * 1000)
 
-                if observation.status in FAILURE_STATUSES:
-                    observation = await _attempt_adaptive_recovery(
-                        dispatcher=dispatcher,
-                        step=step,
-                        action=action,
-                        observation=observation,
-                        phase=phase,
-                        ui=ui,
-                    )
                 ui.write_observation(observation)
             else:
                 observation = await dispatcher.dispatch(
@@ -219,6 +212,14 @@ async def execute_plan(
             steps_data[display_position]["duration_ms"] = step_duration_ms
             ui.update_plan_progress(phase=phase, total_steps=len(visible_steps), steps_data=steps_data)
 
+            if ui.is_stop_requested():
+                summary.stopped_early = True
+                ui.clear_stop_request()
+                ui.set_execution_state("idle")
+                ui.write_agent(f"{phase.capitalize()} stopped by user.")
+                ui.write_markdown(f"**{phase.capitalize()} Stopped**: Execution stopped at your request.", target="discuss")
+                return summary
+
             if stop_on_failure and visible_steps and step.id == visible_steps[0].id and observation.status in (FAILURE_STATUSES - {"denied", "skipped"}):
                 ui.write_markdown(
                     "⚠️ **Reconnaissance Interrupted**: Primary reachability probe failed to confirm target availability. Halting further steps to prevent ungrounded operations.",
@@ -235,7 +236,6 @@ async def execute_plan(
     return summary
 
 
-TEST_TURNS = 6
 TIER_ORDER = ("critical", "high", "medium", "low")
 
 
@@ -263,9 +263,11 @@ async def run_test_matrix(
     tiers: Sequence[str],
     observations: Sequence[str],
     scope_text: str,
-    max_turns_per_test: int = TEST_TURNS,
+    max_turns_per_test: int | None = None,
     limit: int | None = None,
     test_refs: Sequence[str] | None = None,
+    priority_refs: Sequence[str] = (),
+    planning_context: str | None = None,
     session_history: list[ModelMessage] | None = None,
     usage_tracker: object | None = None,
     on_progress: Callable[[], Awaitable[None]] | None = None,
@@ -273,9 +275,9 @@ async def run_test_matrix(
 
     """Run the framework catalog tier by tier, resolving tests in the requested slice.
 
-    Tiers execute critical → high → medium → low. Tests already resolved
-    by an earlier run are skipped during full runs, but if specific test_refs
-    or an un-run slice are requested, tests execute directly.
+    Planned priority references run first, followed by the remaining selected
+    catalog in tier and framework order. A priority never removes coverage.
+    Tests already resolved by an earlier run are skipped during full runs.
     """
     summary = MatrixSummary()
     everything = await repositories.framework_tests.list_for_version(framework, version)
@@ -293,24 +295,21 @@ async def run_test_matrix(
             or any(test.category_code.upper() == ref for ref in ref_set)
         ]
     else:
-        tier_weights = {tier: idx for idx, tier in enumerate(TIER_ORDER)}
         catalog = [test for test in everything if test.tier in tiers]
-        evidence_text = " ".join(observations).lower()
-        def evidence_priority(test: FrameworkTest) -> int:
-            """Advance catalog areas whose attack surface was actually observed."""
-            code = test.category_code.upper()
-            signals = {
-                "INFO": ("robots.txt", "sitemap.xml", "html", "header"),
-                "ATHN": ("login", "signin", "auth"),
-                "ATHZ": ("role", "authorization", "permission"),
-                "SESS": ("cookie", "session", "token"),
-                "CLNT": ("javascript", "bundle", "spa", "script"),
-                "APIT": ("/api", "graphql", "openapi"),
-            }
-            return sum(1 for category, words in signals.items() if category in code and any(word in evidence_text for word in words))
-        catalog.sort(key=lambda t: (-evidence_priority(t), tier_weights.get(t.tier, 99), t.ordinal))
+
+    tier_weights = {tier: idx for idx, tier in enumerate(TIER_ORDER)}
+    priority_order = {ref.strip().upper(): index for index, ref in enumerate(priority_refs) if ref.strip()}
+    catalog.sort(
+        key=lambda test: (
+            0 if test.test_ref.upper() in priority_order else 1,
+            priority_order.get(test.test_ref.upper(), 0),
+            tier_weights.get(test.tier, 99),
+            test.ordinal,
+        )
+    )
+    if not test_refs:
         if limit is not None and limit > 0:
-            unresolved = [t for t in catalog if outcomes.get(t.test_ref) in (None, "pending")]
+            unresolved = [t for t in catalog if outcomes.get(t.test_ref) in (None, "pending", "blocked", "error")]
             if unresolved:
                 catalog = unresolved[:limit]
             else:
@@ -392,6 +391,8 @@ async def run_test_matrix(
                 f"Prior Test Outcomes in Session:\n{completed_summary}\n"
                 f"Upcoming Tests in Queue: {upcoming_summary}"
             )
+            if planning_context:
+                plan_context += f"\n\nCommitted testing strategy and open application hypotheses:\n{planning_context}"
 
             started_test = time.monotonic()
             status = await _run_single_test(
@@ -485,7 +486,7 @@ async def _run_single_test(
     test: FrameworkTest,
     observations: Sequence[str],
     scope_text: str,
-    max_turns: int,
+    max_turns: int | None,
     plan_context: str | None = None,
     session_history: list[ModelMessage] | None = None,
     usage_tracker: object | None = None,
@@ -501,9 +502,19 @@ async def _run_single_test(
         scope_text,
         plan_context=plan_context,
         include_full_context=not has_prior_history,
+        investigation_state=dispatcher.workspace_state,
     )
+    image_inputs: list[tuple[bytes, str]] = []
     ui.activity(f"Testing {test.test_ref}…")
     partial_evidence_ids: list[int] = []
+    turn_limit = max_turns if max_turns is not None else (dispatcher.discovery_policy.max_turns_per_objective if dispatcher.discovery_policy else 6)
+    await _save_test_plan(
+        dispatcher, ui, test,
+        objective=test.objective,
+        hypothesis=test.objective,
+        next_step="Map the observed application surface and choose the most direct check for this objective.",
+        reason="Initial adaptive test plan",
+    )
     await dispatcher.publish_state(
         objective=f"{test.test_ref}: {test.title}", hypothesis=test.objective,
         expected_signal="Evidence that confirms or clears this framework test",
@@ -512,7 +523,7 @@ async def _run_single_test(
         unresolved_questions=[test.objective], status="running",
     )
     try:
-        for _ in range(max_turns):
+        for _ in range(turn_limit):
             if ui.is_pause_requested():
                 return "paused"
             if ui.is_stop_requested():
@@ -527,7 +538,8 @@ async def _run_single_test(
 
             try:
                 result = await run_agent_streamed(
-                    agent, next_input, deps=deps, settings=settings, message_history=history, thinking=ui
+                    agent, next_input, deps=deps, settings=settings, message_history=history, thinking=ui,
+                    image_inputs=image_inputs,
                 )
             except Exception:
                 logger.exception("Executor turn failed for %s", test.test_ref)
@@ -542,6 +554,7 @@ async def _run_single_test(
                 return "stopped"
 
             history = sanitize_history(result.all_messages()) or []
+            image_inputs = []
             if session_history is not None:
                 session_history.clear()
                 session_history.extend(history)
@@ -549,14 +562,39 @@ async def _run_single_test(
             if usage_tracker is not None and hasattr(usage_tracker, "record"):
                 usage_tracker.record(result.usage)
             decision: AgentDecision = result.output
-            await dispatcher.publish_state(
-                hypothesis=decision.hypothesis or dispatcher.workspace_state.get("hypothesis", ""),
-                expected_signal=decision.expected_signal or dispatcher.workspace_state.get("expected_signal", ""),
-                unresolved_questions=decision.unresolved_questions or dispatcher.workspace_state.get("unresolved_questions", []),
-                next_proposed_step=decision.next_proposed_step or getattr(decision.action, "purpose", decision.action.kind),
-                current_action=getattr(decision.action, "purpose", decision.action.kind),
-                next_checkpoint=decision.checkpoint,
-            )
+            state_changes: dict[str, object] = {
+                "current_objective": decision.current_objective or dispatcher.workspace_state.get("objective", test.title),
+                "hypothesis": decision.hypothesis or dispatcher.workspace_state.get("hypothesis", ""),
+                "expected_signal": decision.expected_signal or dispatcher.workspace_state.get("expected_signal", ""),
+                "unresolved_questions": decision.unresolved_questions or dispatcher.workspace_state.get("unresolved_questions", []),
+                "next_proposed_step": decision.next_proposed_step or getattr(decision.action, "purpose", decision.action.kind),
+                "current_action": getattr(decision.action, "purpose", decision.action.kind),
+                "next_checkpoint": decision.checkpoint,
+                "plan_change_reason": decision.plan_change_reason or dispatcher.workspace_state.get("plan_change_reason", ""),
+                "application_observation": decision.application_observation or dispatcher.workspace_state.get("application_observation", ""),
+                "evidence_refs": list(dict.fromkeys([*dispatcher.workspace_state.get("evidence_refs", []), *decision.evidence_refs])),
+                "framework_refs": list(dict.fromkeys([*dispatcher.workspace_state.get("framework_refs", []), *decision.framework_refs])),
+            }
+            if decision.application_surface is not None:
+                surfaces = list(dispatcher.workspace_state.get("application_surfaces", []))
+                surface = decision.application_surface.model_dump(mode="json")
+                if surface not in surfaces:
+                    surfaces.append(surface)
+                state_changes["application_surfaces"] = surfaces[-100:]
+            if decision.hypothesis_update is not None:
+                hypotheses = list(dispatcher.workspace_state.get("hypothesis_updates", []))
+                hypothesis = decision.hypothesis_update.model_dump(mode="json")
+                hypotheses.append(hypothesis)
+                state_changes["hypothesis_updates"] = hypotheses[-100:]
+            await dispatcher.publish_state(**state_changes)
+            if decision.plan_change_reason or decision.application_surface is not None:
+                await _save_test_plan(
+                    dispatcher, ui, test,
+                    objective=decision.current_objective or test.title,
+                    hypothesis=decision.hypothesis or test.objective,
+                    next_step=decision.next_proposed_step or getattr(decision.action, "purpose", decision.action.kind),
+                    reason=decision.plan_change_reason or "Application surface updated from the latest observation",
+                )
             if decision.say and decision.checkpoint != "continue":
                 ui.write_markdown(decision.say, target="discuss")
             action = decision.action
@@ -604,6 +642,8 @@ async def _run_single_test(
                 return "stopped"
 
             next_input = observation.to_prompt()
+            if observation.image_data is not None and observation.image_media_type is not None:
+                image_inputs = [(observation.image_data, observation.image_media_type)]
             if observation.evidence_id is not None:
                 partial_evidence_ids.append(observation.evidence_id)
             await dispatcher.publish_state(
@@ -620,6 +660,31 @@ async def _run_single_test(
         ui.activity(None)
 
 
+async def _save_test_plan(
+    dispatcher: ActionDispatcher, ui: UI, test: FrameworkTest, *, objective: str,
+    hypothesis: str, next_step: str, reason: str,
+) -> None:
+    """Keep the current adaptive objective and next decision in the engagement files."""
+    safe_ref = re.sub(r"[^a-z0-9-]+", "-", test.test_ref.lower()).strip("-")
+    name = f"test-{safe_ref}-{dispatcher.session_id[:8]}.md"[:80]
+    surfaces = json.dumps(dispatcher.workspace_state.get("application_surfaces", [])[-10:], ensure_ascii=False, indent=2)
+    content = (
+        f"# Adaptive test plan: {test.test_ref}\n\n"
+        f"**Objective:** {redact(objective)}\n\n"
+        f"**Current hypothesis:** {redact(hypothesis)}\n\n"
+        f"**Next decision:** {redact(next_step)}\n\n"
+        f"**Reason for current direction:** {redact(reason)}\n\n"
+        f"**Observed application surfaces:**\n\n```json\n{redact(surfaces)[:12_000]}\n```\n"
+    )
+    result = await dispatcher.dispatch(
+        WriteFileAction(name=name, content=content, purpose="save the current adaptive test plan"),
+        phase="testing",
+    )
+    if result.status != "ok":
+        logger.warning("Could not save the adaptive plan file for %s", test.test_ref)
+        ui.write_markdown(f"The adaptive plan note for `{test.test_ref}` could not be saved to the engagement workspace.", target="discuss")
+
+
 async def _conclude(repositories: Repositories, session_id: str, test_ref: str, status: str, notes: str, evidence_id: int | None = None) -> None:
     """Record an outcome the executor did not reach on its own."""
     await repositories.test_outcomes.set(session_id=session_id, test_ref=test_ref, status=status, notes=notes, evidence_id=evidence_id)
@@ -631,6 +696,7 @@ def _test_prompt(
     scope_text: str,
     plan_context: str | None = None,
     include_full_context: bool = True,
+    investigation_state: dict | None = None,
 ) -> str:
     """Build the prompt that frames one framework test for the executor."""
     parts: list[str] = []
@@ -640,20 +706,33 @@ def _test_prompt(
             parts.append(f"Research observations:\n" + "\n\n".join(observations))
     if plan_context:
         parts.append(f"Engagement & Plan Context:\n{plan_context}")
+    state = investigation_state or {}
+    surfaces = state.get("application_surfaces", [])
+    if surfaces:
+        surface_text = json.dumps(surfaces[-20:], ensure_ascii=False, indent=2)
+        parts.append("Observed application surface map (derive routes and auth workflows from this evidence; do not guess endpoint names):\n" + surface_text[:16_000])
+    current_state = {
+        key: state[key] for key in ("current_objective", "hypothesis", "expected_signal", "application_observation", "plan_change_reason", "next_proposed_step", "last_evidence")
+        if state.get(key)
+    }
+    if current_state:
+        parts.append("Current investigation state:\n" + json.dumps(current_state, ensure_ascii=False, indent=2))
+    if state.get("hypothesis_updates"):
+        parts.append("Current evidence-linked hypothesis updates:\n" + json.dumps(state["hypothesis_updates"][-20:], ensure_ascii=False, indent=2))
+    if state.get("pending_operator_input"):
+        parts.append("Operator direction:\n" + json.dumps(state["pending_operator_input"][-5:], ensure_ascii=False, indent=2))
     parts.extend([
         f"Framework test: {test.test_ref} — {test.title}\nCategory: {test.category}\nTier: {test.tier}\nReference: {test.url}",
         f"Objective:\n{test.objective}",
+        skill_catalog_material(),
     ])
-    skill_guidance = matching_skill_material(test.test_ref)
-    if skill_guidance:
-        parts.append(skill_guidance)
     parts.append(f"Framework Procedure Reference:\n{test.procedure}")
     parts.append(
-        "Multi-Vector Hypothesis & Decision Protocol:\n"
-        "1. Applicability Gate: Check target technology stack. If the technology is absent (e.g. XPath on Postgres or LDAP on Node.js), conclude immediately with record_test (status: 'na') and technical notes.\n"
-        "2. Multi-Vector Hypothesis Plan: Plan 1 to 5 concrete testing vectors (Vector 1: Primary decisive probe against verified surface; Vector 2: Fallback / alternate route or method; Vector 3: In-depth / token / header analysis).\n"
-        "3. Pedagogical Mentorship in 'say': In your 'say' field, explain the threat model, provide practical manual test curl/browser instructions for the user, and explain what response signals mean.\n"
-        "4. Conclude Decisively: Once vectors are evaluated, record_test (pass/na/skipped/blocked/error) or record_finding with complete evidence notes."
+        "Adaptive investigation protocol:\n"
+        "Use evidence to choose the next action; do not precommit to a fixed number or canned sequence of vectors. Identify the application and reachable surfaces before deciding whether a test applies. For web authentication and account workflows, inspect the current rendered page, forms, links, controls, and observed network requests with the browser actions; derive selectors and destinations from that map. Do not assume `/login`, `/signup`, or a particular framework exists. If no page has been mapped yet, navigate to the authorized web root and inspect it before concluding that a surface is absent.\n"
+        "Use `ask_user` for missing test-account details, credentials, or decisions; request secrets with `secret: true` and pass only the returned reference to HTTP or browser actions. Use separate `identity_ref` values to isolate browser sessions and HTTP cookies. Load a skill body only when it helps the current hypothesis. Reuse prior observations, read evidence when summaries are insufficient, and update or abandon a hypothesis when evidence changes it.\n"
+        "If an action is blocked, explain the displayed configuration or scope reason and ask the operator through the approval action; do not disguise, retry, or switch tools to evade it. If approval is skipped, mark the test blocked or skipped with the exact reason.\n"
+        "Save a concise plan-change reason when changing direction. Stop when the objective has sufficient evidence, the surface is demonstrably absent, or a prerequisite is unavailable. Record pass only with evidence that actually clears the test; record findings only with reproducible proof."
     )
     return "\n\n".join(parts)
 
@@ -703,73 +782,3 @@ def _step_result_summary(action: Action, observation: Observation) -> str:
     if observation.status in {"denied", "denied_by_user", "scope_denied", "permission_denied", "policy_denied"}:
         return observation.summary[:180]
     return _diagnose_failure(observation.status, observation.exit_code, observation.summary)
-
-
-async def _attempt_adaptive_recovery(
-    *,
-    dispatcher: ActionDispatcher,
-    step: PlanStep,
-    action: ShellAction,
-    observation: Observation,
-    phase: str,
-    ui: UI,
-) -> Observation:
-    """Attempt an intelligent adaptive recovery probe when a shell action fails."""
-    if observation.status in ("denied", "permission_denied", "scope_denied", "skipped", "skipped_by_user", "denied_by_user"):
-        return observation
-
-    cmd = action.command
-    fallback_cmd: str | None = None
-    reason: str = ""
-
-    # 1. SSL/TLS Certificate error: retry with -k / --insecure
-    if observation.exit_code in (35, 60) or "certificate" in observation.summary.lower() or "ssl" in observation.summary.lower():
-        if "curl" in cmd and "-k" not in cmd and "--insecure" not in cmd:
-            fallback_cmd = cmd.replace("curl ", "curl -k ", 1)
-            reason = "TLS certificate verification failed; retrying with `-k` (insecure mode)"
-
-    # 2. Timeout: retry with extended timeout (--max-time 25 --connect-timeout 10)
-    elif observation.status == "timeout" or observation.exit_code == 28 or "timed out" in observation.summary.lower():
-        if "curl" in cmd:
-            if "--max-time" in cmd:
-                fallback_cmd = re.sub(r"--max-time\s+\d+", "--max-time 25 --connect-timeout 10", cmd)
-            else:
-                fallback_cmd = cmd.replace("curl ", "curl --max-time 25 --connect-timeout 10 ", 1)
-            reason = "Connection timed out; retrying with extended 25s timeout and 10s connect timeout"
-
-    # 3. Connection Refused: test scheme fallback (http vs https)
-    elif observation.exit_code == 7 or "connection refused" in observation.summary.lower():
-        if "http://" in cmd:
-            fallback_cmd = cmd.replace("http://", "https://")
-            reason = "HTTP connection refused; retrying over HTTPS"
-        elif "https://" in cmd:
-            fallback_cmd = cmd.replace("https://", "http://")
-            reason = "HTTPS connection refused; retrying over HTTP"
-
-    if not fallback_cmd or fallback_cmd == cmd:
-        return observation
-
-    ui.write_markdown(
-        f"**Step {step.ordinal} Adaptive Probe**: {reason}.\n\n*Adaptive Command*: `{fallback_cmd}`",
-        target="discuss",
-    )
-    fallback_action = ShellAction(command=fallback_cmd, purpose=f"adaptive probe: {action.purpose}", timeout_seconds=35)
-    def _start_retry_stream(c: str) -> Any:
-        return ui.start_live_command(c)
-
-    fallback_obs = await dispatcher.dispatch(
-        fallback_action,
-        plan_step_id=step.id,
-        phase=phase,
-        target=step.target,
-        on_start_stream=_start_retry_stream,
-    )
-
-    if fallback_obs.status in ("ok", "recorded"):
-        ui.write_markdown(
-            f"✓ **Step {step.ordinal} Recovered**: Adaptive fallback probe succeeded (exit {fallback_obs.exit_code or 0}).",
-            target="discuss",
-        )
-        return fallback_obs
-
-    return fallback_obs

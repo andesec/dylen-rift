@@ -33,6 +33,8 @@ def catalog_tests() -> list[dict]:
 
 async def seed_framework_tests(repository: FrameworkTestRepository) -> None:
     """Load the bundled catalog when the database does not already hold it."""
+    if await repository.count("WSTG", "4.2") >= 97:
+        return
     document = catalog()
     tests = document["tests"]
     if await repository.count(document["framework"], document["version"]) >= len(tests):

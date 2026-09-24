@@ -80,17 +80,21 @@ class ScopeGate:
         excluded: Sequence[ScopeEntry] = (),
         hard_deny: Sequence[HardDenyPattern] = (),
         resolver: Resolver | None = None,
+        overrides: Sequence[ScopeEntry] = (),
+        approved_commands: Sequence[str] = (),
     ) -> None:
         self._allowed = [entry for entry in allowed if not entry.excluded]
         self._excluded = [entry for entry in allowed if entry.excluded] + list(excluded)
         self._hard_deny = list(hard_deny)
         self._resolve = resolver or _default_resolve
+        self._overrides = list(overrides)
+        self._approved_commands = set(approved_commands)
 
-    async def check(self, target: str) -> ScopeDecision:
+    async def check(self, target: str, *, approved_once: bool = False) -> ScopeDecision:
         """Check a single target and return an allow/deny verdict."""
-        return await self._check_target(target, dns_lookup=False)
+        return await self._check_target(target, dns_lookup=False, approved_once=approved_once)
 
-    async def _check_target(self, target: str, *, dns_lookup: bool) -> ScopeDecision:
+    async def _check_target(self, target: str, *, dns_lookup: bool, approved_once: bool = False) -> ScopeDecision:
         """Permit URL-host matching only for the vetted DNS command path."""
         kind = classify_target(target)
         if kind is None:
@@ -98,15 +102,24 @@ class ScopeGate:
 
         host = _host_of(target, kind)
 
-        hard = self._match_hard_deny(target, host, kind)
+        override = self._match_entries(target, host, kind, self._overrides, dns_lookup=dns_lookup)
+        if override is not None:
+            resolved = self._resolved_ips(host) if kind in {"domain", "url"} else ([host] if kind == "ip" else [])
+            if not resolved and kind in {"domain", "url"} and not _is_ip(host):
+                return ScopeDecision(target, kind, reason=f"could not resolve host '{host}'", rule_matched=_rule(override))
+            return ScopeDecision(target, kind, resolved, "allow", "explicit target override matched", f"override:{_rule(override)}")
+
+        hard = None if approved_once else self._match_hard_deny(target, host, kind)
         if hard is not None:
             return ScopeDecision(target, kind, reason=f"hard-deny pattern matched: {hard}", rule_matched=f"hard-deny:{hard}")
 
-        excluded = self._match_entries(target, host, kind, self._excluded, dns_lookup=dns_lookup)
+        excluded = None if approved_once else self._match_entries(target, host, kind, self._excluded, dns_lookup=dns_lookup)
         if excluded is not None:
             return ScopeDecision(target, kind, reason=f"target is excluded: {excluded.value}", rule_matched=f"excluded:{excluded.kind}:{excluded.value}")
 
         matched = self._match_entries(target, host, kind, self._allowed, dns_lookup=dns_lookup)
+        if matched is None and approved_once:
+            matched = ScopeEntry(kind="domain" if kind == "url" else kind, value=host)
         if matched is None:
             return ScopeDecision(target, kind, reason="target is not in the authorized scope")
 
@@ -115,28 +128,30 @@ class ScopeGate:
             resolved = self._resolved_ips(host)
             if not resolved and not _is_ip(host):
                 return ScopeDecision(target, kind, reason=f"could not resolve host '{host}'", rule_matched=_rule(matched))
-            hard_ip = self._match_resolved_hard_deny(resolved)
+            hard_ip = None if approved_once else self._match_resolved_hard_deny(resolved)
             if hard_ip is not None:
                 return ScopeDecision(target, kind, resolved, "deny", f"resolved IP is hard-denied: {hard_ip}", f"hard-deny-ip:{hard_ip}")
-            ip_excluded = self._match_resolved_exclusions(resolved)
+            ip_excluded = None if approved_once else self._match_resolved_exclusions(resolved)
             if ip_excluded is not None:
                 return ScopeDecision(target, kind, resolved, "deny", f"resolved IP is excluded: {ip_excluded}", "excluded-ip")
-            if not self._resolved_ips_allowed(resolved):
+            if not approved_once and not self._resolved_ips_allowed(resolved):
                 return ScopeDecision(target, kind, resolved, "deny", "a resolved IP is outside the allowed ranges", "allowed-ip")
         elif kind == "ip":
             resolved = [host]
 
         return ScopeDecision(target, kind, resolved, "allow", "target matched authorized scope", _rule(matched))
 
-    async def check_command(self, command: str) -> ScopeDecision:
+    async def check_command(self, command: str, *, approved_once: bool = False) -> ScopeDecision:
         """Check every statically extracted target in a shell command."""
         dns_host = bounded_dns_lookup_host(command)
         if dns_host is not None:
-            decision = await self._check_target(dns_host, dns_lookup=True)
+            decision = await self._check_target(dns_host, dns_lookup=True, approved_once=approved_once)
             return ScopeDecision(command, "command", decision.resolved_ips, decision.decision, decision.reason, decision.rule_matched)
 
         analysis = analyze_command(command)
         if analysis.is_opaque:
+            if approved_once or command in self._approved_commands:
+                return ScopeDecision(command, "command", decision="allow", reason="this exact opaque command was approved")
             return ScopeDecision(
                 command,
                 "command",
@@ -155,7 +170,7 @@ class ScopeGate:
             return ScopeDecision(command, "local", decision="allow", reason="local-only command")
 
         for target in analysis.targets:
-            decision = await self.check(target)
+            decision = await self.check(target, approved_once=approved_once)
             if not decision.allowed:
                 return ScopeDecision(
                     command,
@@ -239,7 +254,7 @@ def _entry_matches(entry: ScopeEntry, target: str, host: str, kind: str, *, dns_
     if entry.kind == "url":
         if dns_lookup and kind == "domain":
             return host == _url_host(entry.value)
-        return kind == "url" and _origin(target) == _origin(entry.value)
+        return kind == "url" and host == _url_host(entry.value)
     return False
 
 

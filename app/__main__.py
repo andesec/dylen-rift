@@ -13,7 +13,6 @@ import sys
 
 from app.exceptions import ConfigError, DatabaseUnavailableError
 from app.startup import bootstrap
-from app.ui.app import DylenApp
 from app.ui.desktop_bridge import run_desktop_flow
 
 
@@ -39,6 +38,7 @@ async def run() -> int:
     if is_desktop:
         await run_desktop_flow(runtime)
     else:
+        from app.ui.app import DylenApp
         await DylenApp(runtime).run_async()
     return 0
 
