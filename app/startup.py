@@ -14,6 +14,7 @@ from logging.handlers import RotatingFileHandler
 
 from app.config import AppConfig, load_config
 from app.db import Database, init_db
+from app.environment import EnvironmentStatus, run_preflight
 from app.frameworks.catalog import seed_framework_tests
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
@@ -33,6 +34,7 @@ class Runtime:
     repositories: Repositories
     audit: AuditRepository
     blobs: BlobStore
+    environment: EnvironmentStatus | None = None
 
 
 def new_session_id() -> str:
@@ -51,6 +53,7 @@ def configure_logging(level_name: str) -> None:
     for handler in logging.getLogger().handlers:
         if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
             handler.setLevel(logging.WARNING)
+            handler.addFilter(lambda record: not getattr(record, "session_file_only", False))
 
 
 def attach_session_log(session_id: str, level_name: str) -> None:
@@ -75,7 +78,8 @@ async def bootstrap() -> Runtime:
     database = await init_db(config.database_url)
     repositories = Repositories.from_session_factory(database.session_factory)
     await seed_framework_tests(repositories.framework_tests)
-    logger.info("startup: session=%s model=%s", session_id[:10] + "…", config.default_model)
+    env_status = await run_preflight()
+    logger.info("startup: session=%s model=%s env_ready=%s", session_id[:10] + "…", config.default_model, env_status.ready)
     return Runtime(
         config=config,
         session_id=session_id,
@@ -83,4 +87,5 @@ async def bootstrap() -> Runtime:
         repositories=repositories,
         audit=AuditRepository(database.session_factory),
         blobs=BlobStore(session_id),
+        environment=env_status,
     )

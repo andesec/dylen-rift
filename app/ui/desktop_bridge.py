@@ -802,6 +802,8 @@ async def run_desktop_flow(runtime: Runtime) -> None:
     reader_task = asyncio.create_task(ui.start_stdin_reader())
     try:
         await ui._renderer_ready.wait()
+        if runtime.environment is not None:
+            ui.emit("environment_status", runtime.environment.to_dict())
         ui.emit("session_resumed", {"session_id": initial_id})
         await ui.emit_catalogs()
         while True:

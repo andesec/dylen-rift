@@ -33,8 +33,10 @@ CONNECT_ATTEMPTS = 5
 CONNECT_RETRY_SECONDS = 1.0
 
 DATABASE_UNAVAILABLE_TEMPLATE = (
-    "Cannot reach PostgreSQL at {host}. dylen-pt needs it for scope, evidence, and audit. "
-    "Start it with 'docker compose up -d postgres' or set DYLEN_PT_DATABASE_URL."
+    "Could not connect to or prepare PostgreSQL at {host}. dylen-pt needs it to start. "
+    "If you use Dylen's Docker setup, start Docker or OrbStack and run 'docker compose up -d postgres' "
+    "from the project folder. Otherwise, check the database and DYLEN_PT_DATABASE_URL. "
+    "Then restart dylen-pt."
 )
 
 
@@ -121,6 +123,6 @@ async def init_db(url: str | None = None, *, connect_attempts: int = CONNECT_ATT
             await asyncio.to_thread(command.upgrade, _alembic_config(resolved), "head")
     except Exception as exc:
         await engine.dispose()
-        logger.exception("Database bootstrap failed")
+        logger.exception("Database bootstrap failed", extra={"session_file_only": True})
         raise DatabaseUnavailableError(DATABASE_UNAVAILABLE_TEMPLATE.format(host=database_host(resolved))) from exc
     return Database(engine=engine, session_factory=create_session_factory(engine))

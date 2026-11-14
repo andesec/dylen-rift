@@ -618,6 +618,22 @@ b, strong { font-weight: inherit; }
   border-radius: 50%;
   animation: splash-spin 800ms linear infinite;
 }
+.startup-recovery-screen { justify-content: flex-start; overflow-y: auto; padding: 48px 0; }
+.startup-recovery {
+  width: min(480px, calc(100% - 48px));
+  flex-shrink: 0;
+  margin: auto 0;
+  color: rgb(var(--text-main));
+  user-select: text;
+}
+.startup-recovery h1 { margin: 22px 0 10px; font-size: 24px; font-weight: 500; letter-spacing: -0.4px; }
+.startup-recovery p { margin: 0; color: rgb(var(--text-muted)); font-size: 14px; line-height: 1.6; }
+.startup-recovery > p + button { margin-top: 24px; }
+.startup-recovery-instructions { margin: 22px 0 18px; padding: 16px; border: 1px solid rgb(var(--border-default)); border-radius: 8px; }
+.startup-recovery code { font-family: "Ubuntu Mono", ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; }
+.startup-recovery-instructions code { display: block; margin-top: 12px; color: rgb(var(--text-accent)); }
+.startup-recovery button { padding: 9px 16px; border: 1px solid rgb(var(--border-default)); border-radius: 7px; background: rgb(var(--bg-secondary)); color: rgb(var(--text-main)); cursor: pointer; }
+.startup-recovery button:hover { border-color: rgb(var(--text-accent)); }
 @keyframes splash-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

@@ -20,6 +20,7 @@ var PythonBridge = /** @class */ (function () {
         this.process = null;
         this.window = null;
         this.isAlive = false;
+        this.generation = 0;
         this.cachedEvents = {};
         this.window = window;
     }
@@ -34,6 +35,7 @@ var PythonBridge = /** @class */ (function () {
     PythonBridge.prototype.start = function () {
         var _this = this;
         var rootDir = resolve(__dirname, '../../..');
+        var generation = ++this.generation;
         // Attempt python binary in uv virtualenv or default python
         var venvPython = resolve(rootDir, '.venv/bin/python');
         var pythonCmd = process.platform === 'win32'
@@ -46,12 +48,16 @@ var PythonBridge = /** @class */ (function () {
             stdio: ['pipe', 'pipe', 'pipe'],
         });
         this.isAlive = true;
-        var lastStderr = '';
+        var databaseUnavailable = false;
         if (this.process.stdout) {
             var rl = readline.createInterface({ input: this.process.stdout });
             rl.on('line', function (line) {
                 try {
                     var parsed = JSON.parse(line.trim());
+                    if (parsed.event === 'error' && parsed.data && parsed.data.code === 'DB_UNAVAILABLE') {
+                        databaseUnavailable = true;
+                        return;
+                    }
                     if (parsed.event === 'models_catalog' || parsed.event === 'sessions_catalog') {
                         _this.cachedEvents[parsed.event] = parsed;
                     }
@@ -62,36 +68,48 @@ var PythonBridge = /** @class */ (function () {
                 catch (_a) {
                     var trimmed = line.trim();
                     console.log("[Python Engine stdout] ".concat(trimmed));
-                    if (trimmed && (trimmed.toLowerCase().includes('cannot reach postgresql') || trimmed.toLowerCase().includes('error'))) {
-                        if (_this.window && !_this.window.isDestroyed()) {
-                            _this.window.webContents.send('engine-event', {
-                                event: 'error',
-                                data: { message: trimmed },
-                            });
-                        }
-                    }
                 }
             });
         }
         if (this.process.stderr) {
             this.process.stderr.on('data', function (data) {
                 var text = data.toString();
-                lastStderr = (lastStderr + text).slice(-4000);
                 console.error("[Python Engine stderr] ".concat(text));
+            });
+        }
+        this.process.on('error', function (error) {
+            console.error('[PythonBridge] Could not start the engine:', error);
+        });
+        if (this.process.stdin) {
+            this.process.stdin.on('error', function (error) {
+                console.error('[PythonBridge] Could not write to the engine:', error);
             });
         }
         this.process.on('close', function (code) {
             console.log("[PythonBridge] Process exited with code ".concat(code));
             _this.isAlive = false;
+            var exitEvent = {
+                event: 'engine_exit',
+                data: { code: code, generation: generation, reason: databaseUnavailable ? 'DB_UNAVAILABLE' : undefined },
+            };
+            _this.cachedEvents.engine_exit = exitEvent;
             if (_this.window && !_this.window.isDestroyed()) {
-                _this.window.webContents.send('engine-event', {
-                    event: 'engine_exit',
-                    data: { code: code, error: lastStderr.trim() },
-                });
+                _this.window.webContents.send('engine-event', exitEvent);
             }
         });
     };
     PythonBridge.prototype.send = function (payload) {
+        if (payload.type === 'restart_engine') {
+            if (!this.isAlive) {
+                delete this.cachedEvents.engine_exit;
+                this.start();
+                this.send({ type: 'ready', instance_id: payload.instance_id });
+            }
+            return;
+        }
+        if (payload.type === 'ready' && this.cachedEvents.engine_exit && this.window && !this.window.isDestroyed()) {
+            this.window.webContents.send('engine-event', this.cachedEvents.engine_exit);
+        }
         if (this.process && this.process.stdin && this.isAlive) {
             var line = JSON.stringify(payload) + '\n';
             this.process.stdin.write(line);

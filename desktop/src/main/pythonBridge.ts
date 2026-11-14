@@ -11,6 +11,7 @@ export class PythonBridge {
   private process: ChildProcess | null = null;
   private window: BrowserWindow | null = null;
   private isAlive = false;
+  private generation = 0;
   private cachedEvents: Record<string, any> = {};
 
   constructor(window: BrowserWindow) {
@@ -27,6 +28,7 @@ export class PythonBridge {
 
   public start() {
     const rootDir = resolve(__dirname, '../../..');
+    const generation = ++this.generation;
     
     // Attempt python binary in uv virtualenv or default python
     const venvPython = resolve(rootDir, '.venv/bin/python');
@@ -48,13 +50,17 @@ export class PythonBridge {
 
     this.isAlive = true;
 
-    let lastStderr = '';
+    let databaseUnavailable = false;
 
     if (this.process.stdout) {
       const rl = readline.createInterface({ input: this.process.stdout });
       rl.on('line', (line) => {
         try {
           const parsed = JSON.parse(line.trim());
+          if (parsed.event === 'error' && parsed.data?.code === 'DB_UNAVAILABLE') {
+            databaseUnavailable = true;
+            return;
+          }
           if (parsed.event === 'models_catalog' || parsed.event === 'sessions_catalog') {
             this.cachedEvents[parsed.event] = parsed;
           }
@@ -64,14 +70,6 @@ export class PythonBridge {
         } catch {
           const trimmed = line.trim();
           console.log(`[Python Engine stdout] ${trimmed}`);
-          if (trimmed && (trimmed.toLowerCase().includes('cannot reach postgresql') || trimmed.toLowerCase().includes('error'))) {
-            if (this.window && !this.window.isDestroyed()) {
-              this.window.webContents.send('engine-event', {
-                event: 'error',
-                data: { message: trimmed },
-              });
-            }
-          }
         }
       });
     }
@@ -79,24 +77,43 @@ export class PythonBridge {
     if (this.process.stderr) {
       this.process.stderr.on('data', (data) => {
         const text = data.toString();
-        lastStderr = (lastStderr + text).slice(-4000);
         console.error(`[Python Engine stderr] ${text}`);
       });
     }
 
+    this.process.on('error', (error) => {
+      console.error('[PythonBridge] Could not start the engine:', error);
+    });
+    this.process.stdin?.on('error', (error) => {
+      console.error('[PythonBridge] Could not write to the engine:', error);
+    });
+
     this.process.on('close', (code) => {
       console.log(`[PythonBridge] Process exited with code ${code}`);
       this.isAlive = false;
+      const exitEvent = {
+        event: 'engine_exit',
+        data: { code, generation, reason: databaseUnavailable ? 'DB_UNAVAILABLE' : undefined },
+      };
+      this.cachedEvents.engine_exit = exitEvent;
       if (this.window && !this.window.isDestroyed()) {
-        this.window.webContents.send('engine-event', {
-          event: 'engine_exit',
-          data: { code, error: lastStderr.trim() },
-        });
+        this.window.webContents.send('engine-event', exitEvent);
       }
     });
   }
 
   public send(payload: Record<string, unknown>) {
+    if (payload.type === 'restart_engine') {
+      if (!this.isAlive) {
+        delete this.cachedEvents.engine_exit;
+        this.start();
+        this.send({ type: 'ready', instance_id: payload.instance_id });
+      }
+      return;
+    }
+    if (payload.type === 'ready' && this.cachedEvents.engine_exit && this.window && !this.window.isDestroyed()) {
+      this.window.webContents.send('engine-event', this.cachedEvents.engine_exit);
+    }
     if (this.process && this.process.stdin && this.isAlive) {
       const line = JSON.stringify(payload) + '\n';
       this.process.stdin.write(line);

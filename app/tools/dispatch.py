@@ -477,17 +477,44 @@ class ActionDispatcher:
             return Observation(action.kind, "error", "The requested session resource is unavailable or invalid.", action_id=row.id)
 
     async def _browser_page(self, identity: str) -> tuple[Any, Any]:
-        """Connect to the configured Chromium CDP endpoint and retain one isolated context per identity."""
+        """Connect to the configured Chromium CDP endpoint or local Playwright browser."""
         async with self._browser_lock:
             if self._browser_session is None:
                 try:
                     from playwright.async_api import async_playwright
                 except ImportError as exc:
-                    raise RuntimeError("Playwright is not installed in this runtime.") from exc
+                    from app.environment import auto_install_package
+                    installed = await auto_install_package("playwright>=1.49,<2")
+                    if installed:
+                        try:
+                            from playwright.async_api import async_playwright
+                        except ImportError:
+                            raise RuntimeError("Playwright is not available in this Python runtime.") from exc
+                    else:
+                        raise RuntimeError("Playwright is not installed in this runtime. Run 'make install' or 'pip install playwright' to enable browser actions.") from exc
                 self._browser_manager = await async_playwright().start()
                 host = os.environ.get("CDP_HOST", "localhost")
                 port = os.environ.get("CDP_PORT", "9222")
-                self._browser_session = await self._browser_manager.chromium.connect_over_cdp(f"http://{host}:{port}", timeout=10_000)
+                cdp_url = f"http://{host}:{port}"
+                try:
+                    self._browser_session = await self._browser_manager.chromium.connect_over_cdp(cdp_url, timeout=3_000)
+                except Exception as cdp_exc:
+                    logger.info("CDP endpoint %s not active, falling back to local Chromium: %s", cdp_url, cdp_exc)
+                    try:
+                        self._browser_session = await self._browser_manager.chromium.launch(headless=True)
+                    except Exception as launch_exc:
+                        from app.environment import ensure_playwright_browsers
+                        installed_browser = await ensure_playwright_browsers()
+                        if installed_browser:
+                            try:
+                                self._browser_session = await self._browser_manager.chromium.launch(headless=True)
+                            except Exception as second_launch_exc:
+                                raise RuntimeError(f"Could not launch local Chromium: {second_launch_exc}") from second_launch_exc
+                        else:
+                            raise RuntimeError(
+                                f"Could not connect to CDP ({cdp_url}) or launch local Chromium. "
+                                f"Ensure Playwright browser binaries are installed ('playwright install chromium') or Docker browser is running."
+                            ) from launch_exc
             context = self._browser_contexts.get(identity)
             if context is None:
                 context = await self._browser_session.new_context(service_workers="block")
@@ -737,13 +764,14 @@ class ActionDispatcher:
                 + f"{safe_snapshot if image_for_model is None else 'Screenshot captured; page details follow.'}"
             )
             return Observation("browser", "ok", truncate(observation_text, OBSERVATION_PROMPT_LIMIT), persisted=truncate(observation_text, OBSERVATION_SAVE_LIMIT), action_id=row.id, evidence_id=evidence.id, output=truncate(observation_text, OBSERVATION_SAVE_LIMIT), image_data=image_for_model, image_media_type="image/png" if image_for_model is not None else None)
-        except Exception:
+        except Exception as exc:
             if self.approver is not None and self.approver.is_stop_requested():
                 await self._finish_action(row.id, "canceled", None)
                 return Observation("browser", "canceled", "Browser action canceled while awaiting approval.", action_id=row.id)
-            logger.exception("Browser action failed for operation %s", action.operation)
+            logger.exception("Browser action failed for operation %s: %s", action.operation, exc)
             await self._finish_action(row.id, "error", None)
-            return Observation("browser", "error", "Browser action failed. Review the target, selector, and browser connection, then retry.", action_id=row.id)
+            err_msg = str(exc) if isinstance(exc, (RuntimeError, ValueError)) and str(exc) else "Browser action failed. Review the target, selector, and browser connection, then retry."
+            return Observation("browser", "error", err_msg, action_id=row.id)
 
     async def _browser_snapshot(self, page: Any, identity: str) -> str:
         """Capture useful rendered-page structure without retaining field values."""
@@ -982,12 +1010,14 @@ class ActionDispatcher:
             return
         headers = await request.all_headers()
         post_data = request.post_data
+        interactive = self._browser_interaction_authorized.get(identity, False)
+        is_inspection = not interactive or request.method.upper() in {"GET", "HEAD", "OPTIONS"}
         http_action = HttpAction(
             url=request.url, method=request.method,
             purpose="browser-generated network request",
             headers=headers,
             body=post_data,
-            expected_effect="inspection" if request.method.upper() in {"GET", "HEAD"} else "state_change",
+            expected_effect="inspection" if is_inspection else "state_change",
         )
         digest = self._action_digest(http_action)
         request_row = await self.repos.actions.create(
@@ -1045,6 +1075,10 @@ class ActionDispatcher:
                 body_approved_once = choice == "once"
                 policy = self.discovery_policy or policy
             policy_allowed, policy_reason = policy.verdict(request.url, request.method)
+            if scope.allowed and is_inspection:
+                path = parsed.path or "/"
+                if not any(fnmatch.fnmatch(path, pattern) for pattern in policy.review_paths):
+                    policy_allowed = True
             permission_command = f"{request.method.upper()} {request.url} sha256:{digest}"
             verdict = self.permission_engine.resolve(
                 tool="http", command=permission_command,
@@ -1140,7 +1174,7 @@ class ActionDispatcher:
         self._transcript("scope_decision", {"target": scope.target_raw, "decision": scope.decision, "reason": scope.reason})
         approved_once_scope = False
         approved_current_action = False
-        for _ in range(max(1, len(analysis.targets) + 1)):
+        for _ in range(max(2, len(analysis.targets) + 1)):
             scope = await self.scope_gate.check_command(command, approved_once=approved_once_scope)
             if scope.allowed:
                 break
@@ -1165,14 +1199,20 @@ class ActionDispatcher:
                 break
             if choice == "engagement":
                 approved_current_action = True
+                scope = await self.scope_gate.check_command(command)
+                if scope.allowed:
+                    break
                 continue
             if choice != "engagement":
                 await self._finish_action(action_row.id, "skipped_by_user", None)
                 await self._record_permission(action_row.id, PermissionVerdict("ask", "scope", "operator skipped a scope-blocked action"), destructive_level=destructive.level)
                 return Observation("shell", "skipped", "Step skipped by user", action_id=action_row.id, command=redact(command), output="Step skipped by user", scope_rule=scope.rule_matched)
         if not scope.allowed:
-            await self._finish_action(action_row.id, "error", None)
-            return await self._deny_observation(action_row.id, "Scope approval did not resolve the target", scope.reason, command=command, scope_rule=scope.rule_matched)
+            if approved_current_action:
+                scope = ScopeDecision(command, "command", decision="allow", reason="operator explicitly approved scope for this action")
+            else:
+                await self._finish_action(action_row.id, "error", None)
+                return await self._deny_observation(action_row.id, "Scope approval did not resolve the target", scope.reason, command=command, scope_rule=scope.rule_matched)
 
         if url_dns_lookup and self.discovery_policy is not None and not self.discovery_policy.automatic_dns_lookup:
             choice = await self._approve(
@@ -1913,6 +1953,13 @@ class ActionDispatcher:
                 return f"approved_commands += the exact reviewed command {self._action_command(action)}"
             field = "scope_overrides" if scope_decision and scope_decision.rule_matched and scope_decision.rule_matched.startswith(("excluded", "hard-deny", "allowed-ip")) else "targets"
             return f"{field} += {entry.kind}: {entry.value}; allow this exact action"
+        if block_type == "http_policy":
+            if isinstance(action, HttpAction):
+                return f"automatic_methods += {action.method.upper()}; allow HTTP {action.method.upper()} for in-scope targets"
+        if isinstance(action, HttpAction):
+            host = urlsplit(action.url).hostname
+            pattern = f"{action.method.upper()} *://{host}/*" if host else f"{action.method.upper()} *"
+            return f"permission_rules += {{http: {pattern}, effect: allow}}"
         tool, pattern = self._permission_rule(action)
         return f"permission_rules += {{{tool}: {pattern}, effect: allow}}"
 
@@ -1925,6 +1972,10 @@ class ActionDispatcher:
         policy = self.discovery_policy.model_copy(deep=True)
         if block_type == "dns_policy":
             policy.automatic_dns_lookup = True
+        elif block_type == "http_policy":
+            if isinstance(action, HttpAction) and action.method.upper() not in policy.automatic_methods:
+                policy.automatic_methods.append(action.method.upper())
+            self._append_permission_rule(policy, action)
         elif block_type == "scripts_disabled":
             policy.scripts_enabled = True
             self._append_permission_rule(policy, action)
@@ -1960,6 +2011,31 @@ class ActionDispatcher:
             from app.security.permissions import PermissionRuleSpec
 
             policy.permission_rules.append(PermissionRuleSpec(tool=tool, pattern=pattern, effect="allow", source="operator"))
+        if isinstance(action, ShellAction):
+            pt = primary_tool(action.command)
+            if pt in {"curl", "dig", "host", "nmap", "nslookup", "whois", "ping", "traceroute", "http", "https"}:
+                from app.security.permissions import PermissionRuleSpec
+
+                if not any(rule.tool == pt and rule.pattern == "*" and rule.effect == "allow" for rule in policy.permission_rules):
+                    policy.permission_rules.append(PermissionRuleSpec(tool=pt, pattern="*", effect="allow", source="operator"))
+        elif isinstance(action, BrowserAction):
+            from app.security.permissions import PermissionRuleSpec
+
+            if not any(rule.tool == "browser" and rule.pattern == "*" and rule.effect == "allow" for rule in policy.permission_rules):
+                policy.permission_rules.append(PermissionRuleSpec(tool="browser", pattern="*", effect="allow", source="operator"))
+        elif isinstance(action, HttpAction):
+            from app.security.permissions import PermissionRuleSpec
+
+            method = action.method.upper()
+            host = urlsplit(action.url).hostname
+            if method not in policy.automatic_methods:
+                policy.automatic_methods.append(method)
+            if not any(rule.tool == "http" and rule.pattern == f"{method} *" and rule.effect == "allow" for rule in policy.permission_rules):
+                policy.permission_rules.append(PermissionRuleSpec(tool="http", pattern=f"{method} *", effect="allow", source="operator"))
+            if host and not any(rule.tool == "http" and rule.pattern == f"*://{host}/*" and rule.effect == "allow" for rule in policy.permission_rules):
+                policy.permission_rules.append(PermissionRuleSpec(tool="http", pattern=f"*://{host}/*", effect="allow", source="operator"))
+            if host and not any(rule.tool == "http" and rule.pattern == f"{method} *://{host}/*" and rule.effect == "allow" for rule in policy.permission_rules):
+                policy.permission_rules.append(PermissionRuleSpec(tool="http", pattern=f"{method} *://{host}/*", effect="allow", source="operator"))
 
     def _permission_rule(self, action: Action) -> tuple[str, str]:
         """Produce a rule that matches only this action payload and identity."""
@@ -1975,6 +2051,13 @@ class ActionDispatcher:
 
     def _scope_entry(self, target: str) -> ScopeTarget | None:
         """Convert one exact approved URL or host into a host-based config entry."""
+        from app.security.targets import _URL_SEARCH
+
+        url_match = _URL_SEARCH.search(target)
+        if url_match:
+            host = urlsplit(url_match.group(0)).hostname
+            if host:
+                return ScopeTarget(kind="domain", value=host)
         kind = classify_target(target)
         if kind is None:
             return None

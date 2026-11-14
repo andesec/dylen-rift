@@ -100,7 +100,7 @@ imports HackerOne JSON/CSV and Burp scope JSON.
 
 | Problem | Fix |
 |---|---|
-| `Cannot reach PostgreSQL` | Start it: `make up` or `docker compose up -d postgres`. |
+| PostgreSQL could not be reached or prepared | If using Dylen's Docker setup, start Docker or OrbStack and run `docker compose up -d postgres` from the project folder. Otherwise, check the database and `DYLEN_PT_DATABASE_URL`. Restart Dylen after changing environment variables. |
 | `Model provider is not configured` | Set `OPENCODE_API_KEY` in `.env`. |
 | `port is already allocated` | Change `POSTGRES_PORT` / `JUICE_SHOP_PORT` / `VNC_PORT` in `.env`, then `make up`. |
 | Editor didn't open | Set `$EDITOR` (defaults to `vi`). |

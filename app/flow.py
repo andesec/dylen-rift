@@ -483,6 +483,10 @@ class EngagementFlow:
 
         research, pending_research = await self._pending_research()
         if research is None or not pending_research:
+            testing = await self.repositories.plans.latest(self.session_id, "testing")
+            if testing is None and research is not None and research.status == "approved":
+                await self._post_research_debrief_and_prompt()
+                return
             self.ui.write(Text("No pending approved research steps or paused testing pass. Check /status or /resume for saved work.", style=palette.DIM), target="discuss")
             return
 

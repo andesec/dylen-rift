@@ -1,5 +1,7 @@
 # dylen-pt — Plan
 
+> Feature specification (2026-11-14, revision 2): [Live terminal and engagement rate control](../TODO/terminal-and-engagement-rate-control.html). Includes the disposition of the supplied 35-point review, code-grounded corrections, runtime/terminal contracts, expected files, desktop mockups, and verification gates. Implementation is not yet approved.
+
 > Incorporates review comments + research (`notes/07-comment-decisions.md`). Fact-checks: `notes/05-factcheck.md`, `notes/06-opencode-port.md`.
 
 ## Goal

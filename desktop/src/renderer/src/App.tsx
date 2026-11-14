@@ -62,6 +62,7 @@ export const App: React.FC = () => {
   const [panelsSwapped, setPanelsSwapped] = useState(false);
   const [resumeWaiting, setResumeWaiting] = useState(false);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
+  const [databaseUnavailable, setDatabaseUnavailable] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [composerDraft, setComposerDraft] = useState<{ text: string; revision: number } | null>(null);
   const [activeTab, setActiveTab] = useState<'chat' | 'coverage'>('chat');
@@ -220,6 +221,13 @@ export const App: React.FC = () => {
   }, [currentThemeId, isDark]);
 
   const thinkingBufferRef = React.useRef('');
+  const lastEngineExit = React.useRef(0);
+
+  useEffect(() => {
+    if (!isInitializing) return;
+    const safetyTimer = setTimeout(() => setIsInitializing(false), 12000);
+    return () => clearTimeout(safetyTimer);
+  }, [isInitializing]);
 
   useEffect(() => {
     if (!window.dylen) {
@@ -695,19 +703,23 @@ export const App: React.FC = () => {
         }
 
         case 'engine_exit': {
+          if (data.generation <= lastEngineExit.current) break;
+          lastEngineExit.current = data.generation;
           setIsInitializing(false);
-          const code = data.code ?? 'unknown';
-          const errDetail = data.error ? `\n\n\`\`\`\n${data.error}\n\`\`\`` : '';
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: String(Date.now() + Math.random()),
-              sender: 'system',
-              text: `**Pentesting Engine Disconnected** (Exit code: ${code}).\n\nEnsure PostgreSQL is running (\`docker compose up -d postgres\` or \`make up\`) and your environment is configured.${errDetail}`,
-              isMarkdown: true,
-              timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
-            },
-          ]);
+          if (data.reason === 'DB_UNAVAILABLE') {
+            setDatabaseUnavailable(true);
+          } else {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: String(Date.now() + Math.random()),
+                sender: 'system',
+                text: '**Dylen disconnected**\n\nThe engine stopped. Quit and reopen Dylen to continue.',
+                isMarkdown: true,
+                timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
+              },
+            ]);
+          }
           setExecutionState('idle');
           setIsThinking(false);
           setThinkingBuffer('');
@@ -724,14 +736,9 @@ export const App: React.FC = () => {
       }
     });
 
-    const safetyTimer = setTimeout(() => {
-      setIsInitializing(false);
-    }, 12000);
-
     window.dylen.sendToEngine({ type: 'ready', instance_id: rendererInstanceId });
 
     return () => {
-      clearTimeout(safetyTimer);
       unsubscribe();
       unsubMenu?.();
     };
@@ -893,11 +900,35 @@ export const App: React.FC = () => {
     window.dylen?.sendToEngine({ type: 'stop' });
   };
 
+  const handleRetryDatabase = () => {
+    setDatabaseUnavailable(false);
+    setIsInitializing(true);
+    window.dylen?.sendToEngine({ type: 'restart_engine', instance_id: rendererInstanceId });
+  };
+
   /** Prepare a command for review in the composer without submitting it. */
   const prepareCommand = (text: string) => {
     setActiveTab('chat');
     setComposerDraft({ text, revision: Date.now() });
   };
+
+  if (databaseUnavailable) {
+    return (
+      <div className="splash-screen startup-recovery-screen app-region-drag">
+        <section className="startup-recovery app-region-no-drag" role="alert" aria-labelledby="database-unavailable-title">
+          <img src={dylenLogo} alt="" className="splash-logo" />
+          <h1 id="database-unavailable-title">PostgreSQL isn’t ready</h1>
+          <p>Dylen couldn’t connect to or prepare its database, which it needs to start.</p>
+          <div className="startup-recovery-instructions">
+            <p>If you use Dylen’s Docker setup, start Docker or OrbStack. Then run this in a terminal from the Dylen project folder:</p>
+            <code>docker compose up -d postgres</code>
+          </div>
+          <p>If you use a separate database, check that it’s running and that <code>DYLEN_PT_DATABASE_URL</code> is correct. Restart Dylen after changing environment variables.</p>
+          <button type="button" onClick={handleRetryDatabase}>Try again</button>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen overflow-hidden font-sans select-none bg-theme-primary text-theme-main">
