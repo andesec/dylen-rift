@@ -10,7 +10,7 @@ export default defineConfig({
         electron([
             {
                 entry: resolve(__dirname, 'src/main/index.ts'),
-                onstart: function (options) {
+                onstart(options) {
                     options.startup();
                 },
                 vite: {
@@ -20,7 +20,7 @@ export default defineConfig({
                 },
             },
             {
-                onstart: function (options) {
+                onstart(options) {
                     options.reload();
                 },
                 vite: {

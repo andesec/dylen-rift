@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from app.security.targets import analyze_command, bounded_dns_lookup_host, classify_target, strip_host_port
+from app.security.scope_rules import RuleEntry, matches
 
 ScopeKind = Literal["domain", "wildcard", "cidr", "ip", "url"]
 Decision = Literal["allow", "deny"]
@@ -94,6 +95,28 @@ class ScopeGate:
         """Check a single target and return an allow/deny verdict."""
         return await self._check_target(target, dns_lookup=False, approved_once=approved_once)
 
+    async def check_preliminary(self, target: str, *, approved_once: bool = False) -> ScopeDecision:
+        """Authorize a literal name before controlled DNS resolves its addresses."""
+        kind = classify_target(target)
+        if kind is None:
+            return ScopeDecision(target, "unknown", reason="target is not a recognizable URL, host, IP, or CIDR")
+        host = _host_of(target, kind)
+        hard = self._match_hard_deny(target, host, kind)
+        if hard is not None:
+            return ScopeDecision(target, kind, reason=f"hard-deny pattern matched: {hard}", rule_matched=f"hard-deny:{hard}")
+        override = self._match_entries(target, host, kind, self._overrides)
+        if override is not None:
+            return ScopeDecision(target, kind, [host] if kind == "ip" else [], "allow", "explicit target override matched", f"override:{_rule(override)}")
+        excluded = None if approved_once else self._match_entries(target, host, kind, self._excluded)
+        if excluded is not None:
+            return ScopeDecision(target, kind, reason=f"target is excluded: {excluded.value}", rule_matched=f"excluded:{excluded.kind}:{excluded.value}")
+        matched = self._match_entries(target, host, kind, self._allowed)
+        if matched is None and approved_once:
+            matched = ScopeEntry(kind="domain" if kind == "url" else kind, value=host)
+        if matched is None:
+            return ScopeDecision(target, kind, reason="target is not in the authorized scope")
+        return ScopeDecision(target, kind, [host] if kind == "ip" else [], "allow", "target name matched authorized scope", _rule(matched))
+
     async def _check_target(self, target: str, *, dns_lookup: bool, approved_once: bool = False) -> ScopeDecision:
         """Permit URL-host matching only for the vetted DNS command path."""
         kind = classify_target(target)
@@ -102,16 +125,19 @@ class ScopeGate:
 
         host = _host_of(target, kind)
 
+        hard = self._match_hard_deny(target, host, kind)
+        if hard is not None:
+            return ScopeDecision(target, kind, reason=f"hard-deny pattern matched: {hard}", rule_matched=f"hard-deny:{hard}")
+
         override = self._match_entries(target, host, kind, self._overrides, dns_lookup=dns_lookup)
         if override is not None:
             resolved = self._resolved_ips(host) if kind in {"domain", "url"} else ([host] if kind == "ip" else [])
             if not resolved and kind in {"domain", "url"} and not _is_ip(host):
                 return ScopeDecision(target, kind, reason=f"could not resolve host '{host}'", rule_matched=_rule(override))
+            hard_ip = self._match_resolved_hard_deny(resolved)
+            if hard_ip is not None:
+                return ScopeDecision(target, kind, resolved, "deny", f"resolved IP is hard-denied: {hard_ip}", f"hard-deny-ip:{hard_ip}")
             return ScopeDecision(target, kind, resolved, "allow", "explicit target override matched", f"override:{_rule(override)}")
-
-        hard = None if approved_once else self._match_hard_deny(target, host, kind)
-        if hard is not None:
-            return ScopeDecision(target, kind, reason=f"hard-deny pattern matched: {hard}", rule_matched=f"hard-deny:{hard}")
 
         excluded = None if approved_once else self._match_entries(target, host, kind, self._excluded, dns_lookup=dns_lookup)
         if excluded is not None:
@@ -128,7 +154,7 @@ class ScopeGate:
             resolved = self._resolved_ips(host)
             if not resolved and not _is_ip(host):
                 return ScopeDecision(target, kind, reason=f"could not resolve host '{host}'", rule_matched=_rule(matched))
-            hard_ip = None if approved_once else self._match_resolved_hard_deny(resolved)
+            hard_ip = self._match_resolved_hard_deny(resolved)
             if hard_ip is not None:
                 return ScopeDecision(target, kind, resolved, "deny", f"resolved IP is hard-denied: {hard_ip}", f"hard-deny-ip:{hard_ip}")
             ip_excluded = None if approved_once else self._match_resolved_exclusions(resolved)
@@ -241,21 +267,9 @@ def _rule(entry: ScopeEntry) -> str:
 
 def _entry_matches(entry: ScopeEntry, target: str, host: str, kind: str, *, dns_lookup: bool = False) -> bool:
     """Return True when a scope entry authorizes the target."""
-    entry_value = entry.value.lower()
-    if entry.kind == "domain":
-        return host == entry_value
-    if entry.kind == "wildcard":
-        suffix = entry_value[2:] if entry_value.startswith("*.") else entry_value
-        return host.endswith(f".{suffix}") and host != suffix
-    if entry.kind == "ip":
-        return kind == "ip" and host == entry_value
-    if entry.kind == "cidr":
-        return kind in {"ip", "cidr"} and _ip_matches(host, entry_value)
-    if entry.kind == "url":
-        if dns_lookup and kind == "domain":
-            return host == _url_host(entry.value)
-        return kind == "url" and host == _url_host(entry.value)
-    return False
+    # Host rules match the parsed host; URL rules retain their scheme and port.
+    scoped_target = target if kind == "url" else host
+    return matches(RuleEntry(entry.kind, entry.value), scoped_target, kind, dns_lookup=dns_lookup)
 
 
 def _ip_matches(value: str, pattern: str) -> bool:
@@ -280,7 +294,12 @@ def _is_ip(value: str) -> bool:
 
 
 def _host_of(target: str, kind: str) -> str:
-    """Return the comparable host for a target of a given kind."""
+    """Return the comparable host for a target of a given kind.
+
+    Kept distinct from scope_rules.host_of on purpose: this strips ports and
+    CIDR suffixes before hard-deny matching, where scope_rules matches full
+    targets. Unifying them would silently miss hard-deny rules with ports.
+    """
     if kind == "url":
         return _url_host(target)
     if kind == "cidr":
@@ -292,9 +311,3 @@ def _url_host(value: str) -> str:
     """Return the lowercased hostname of a URL."""
     host = urlsplit(value).hostname or ""
     return host.lower().rstrip(".")
-
-
-def _origin(value: str) -> tuple[str, str, int | None]:
-    """Return the (scheme, host, port) origin of a URL."""
-    parts = urlsplit(value)
-    return (parts.scheme.lower(), (parts.hostname or "").lower().rstrip("."), parts.port)

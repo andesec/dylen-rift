@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Annotated, Literal, Union
 
 import yaml
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 
 class ShellAction(BaseModel):
@@ -20,6 +20,7 @@ class ShellAction(BaseModel):
     command: str
     purpose: str
     timeout_seconds: int = 120
+    output_files: list[str] = Field(default_factory=list, max_length=32)
 
 
 class HttpAction(BaseModel):
@@ -104,6 +105,53 @@ class RunScriptAction(BaseModel):
     intended_targets: list[str] = Field(default_factory=list)
     expected_effect: Literal["inspection", "state_change", "unknown"] = "unknown"
     source_sha256: str | None = None
+    output_files: list[str] = Field(default_factory=list, max_length=32)
+
+
+class TerminalAction(BaseModel):
+    """Observe or request reviewed control of one approved live terminal job."""
+
+    kind: Literal["terminal"] = "terminal"
+    operation: Literal["read", "wait", "input", "interrupt", "stop"]
+    job_id: str
+    generation: str
+    cursor: int = Field(default=0, ge=0)
+    owner_revision: int | None = Field(default=None, ge=0)
+    text: str | None = Field(default=None, max_length=16_384)
+    secret_ref: str | None = None
+    purpose: str = ""
+    min_seconds: int = Field(default=2, ge=1, le=30)
+    until: Literal["exit", "idle"] = "idle"
+    idle_seconds: int = Field(default=1, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def _input_shape(self) -> TerminalAction:
+        """Require exactly one reviewed input source for input operations."""
+        if self.operation == "input":
+            if (self.text is None) == (self.secret_ref is None) or self.owner_revision is None or not self.purpose.strip():
+                raise ValueError("terminal input requires one value, an owner revision, and a purpose")
+        elif self.text is not None or self.secret_ref is not None:
+            raise ValueError("terminal text is only valid for input")
+        return self
+
+
+class TcpConnectAction(BaseModel):
+    """Perform bounded, paced TCP connect checks without payloads."""
+
+    kind: Literal["tcp_connect"] = "tcp_connect"
+    host: str
+    ports: list[int] = Field(min_length=1, max_length=1024)
+    purpose: str
+    timeout_seconds: int = Field(default=5, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def _ports_are_unique(self) -> TcpConnectAction:
+        """Reject invalid or duplicate probes at creation time."""
+        if any(port < 1 or port > 65_535 for port in self.ports):
+            raise ValueError("TCP ports must be between 1 and 65535")
+        if len(set(self.ports)) != len(self.ports):
+            raise ValueError("TCP ports must be unique")
+        return self
 
 
 OutcomeStatus = Literal["pass", "na", "skipped", "blocked", "error"]
@@ -178,7 +226,7 @@ class HypothesisUpdate(BaseModel):
 Action = Annotated[
     Union[
         ShellAction, HttpAction, BrowserAction, ReadEvidenceAction, ReadSkillAction,
-        ListFilesAction, WriteFileAction, ReadFileAction, RunScriptAction,
+        ListFilesAction, WriteFileAction, ReadFileAction, RunScriptAction, TerminalAction, TcpConnectAction,
         RecordTestAction, FindingAction, AskUserAction, FinishAction,
     ],
     Field(discriminator="kind"),

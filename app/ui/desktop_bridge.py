@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 from base64 import b64encode
+import hashlib
 import json
 import logging
 import re
 import sys
 import uuid
+from collections import deque
 from collections.abc import Coroutine, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -28,10 +30,12 @@ from rich.panel import Panel
 from rich.text import Text
 
 from app.config import dylen_home
-from app.agent.schemas import RunScriptAction
+from app.agent.schemas import RunScriptAction, ShellAction
 from app.flow import EngagementFlow, ResumeRequest
 from app.providers.catalog import MODEL_CATALOG
 from app.security.redaction import redact
+from app.security.policy import RateLimitPolicy, save_engagement_policy
+from app.security.rate_exceptions import RateExceptionGrant
 from app.startup import Runtime
 from app.storage.blobs import BlobStore
 from app.storage.session_dir import append_transcript, read_transcript
@@ -136,9 +140,11 @@ class DesktopUI(UI):
         self.runtime = runtime
         self._pending_requests: dict[str, asyncio.Future[Any]] = {}
         self._pending_request_types: dict[str, str] = {}
+        self._pending_trusted_decisions: dict[str, tuple[str, set[str], asyncio.Future[str]]] = {}
         self._pause_requested = False
         self._stop_requested = False
         self._execution_state = "idle"
+        self._workspace_policy_context: tuple[str, str | None] | None = None
         self.flow: EngagementFlow | None = None
         self._pending_experience: str | None = None
         self._renderer_ready = asyncio.Event()
@@ -149,6 +155,9 @@ class DesktopUI(UI):
         self._replaying_transcript = False
         self._active_thinking: list[str] | None = None
         self._completed_thinking: str | None = None
+        self._runtime_suspended = False
+        self._command_ids: deque[str] = deque(maxlen=512)
+        self._command_id_set: set[str] = set()
 
     def emit(self, event_type: str, data: dict[str, Any], *, persist: bool = True) -> None:
         """Emit a structured event line to stdout."""
@@ -255,8 +264,8 @@ class DesktopUI(UI):
                 "description": "Specialized coding and payload analysis model.",
             },
             {
-                "id": "mimo-v2.5-pro",
-                "name": "MiMo V2.5 Pro",
+                "id": "mimo-v2.6-pro",
+                "name": "MiMo V2.6 Pro",
                 "family": "mimo",
                 "reasoning_levels": ["low", "medium", "high"],
                 "default_reasoning": "medium",
@@ -458,6 +467,11 @@ class DesktopUI(UI):
         if session_id and session_id != self.runtime.session_id:
             self.runtime = replace(self.runtime, session_id=session_id, blobs=BlobStore(session_id))
         self.emit("status", fields)
+        if "policy_version" in fields:
+            context = (self.runtime.session_id, fields["policy_version"])
+            if context != self._workspace_policy_context:
+                self._workspace_policy_context = context
+                self._start_session_task(self._emit_terminal_workspace())
 
     def start_live_command(self, command: str) -> LiveStreamController:
         """Mount a live command stream."""
@@ -652,6 +666,517 @@ class DesktopUI(UI):
             return
         self.emit("policy_proposal", {"request_id": request_id, "reason": redact(reason), "diff": redact(diff), "proposed": redact(proposed)})
 
+    async def _trusted_decision(
+        self,
+        *,
+        payload: dict[str, Any],
+        title: str,
+        message: str,
+        detail: str,
+        choices: list[tuple[str, str]],
+        cancel_key: str,
+    ) -> str:
+        """Request one digest-bound decision that only Electron main can answer."""
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        challenge_id = uuid.uuid4().hex
+        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        allowed = {key for key, _ in choices}
+        if cancel_key not in allowed:
+            raise ValueError("trusted decision cancel key is not an available choice")
+        self._pending_trusted_decisions[challenge_id] = (digest, allowed, future)
+        self.emit(
+            "trusted_decision_request",
+            {
+                "challenge_id": challenge_id,
+                "digest": digest,
+                "title": title,
+                "message": message,
+                "detail": detail,
+                "choices": [{"key": key, "label": label} for key, label in choices],
+                "cancel_key": cancel_key,
+            },
+            persist=False,
+        )
+        try:
+            return await asyncio.wait_for(future, timeout=120)
+        except TimeoutError:
+            return cancel_key
+        finally:
+            self._pending_trusted_decisions.pop(challenge_id, None)
+
+    async def request_trusted_action_decision(
+        self,
+        *,
+        command: str,
+        purpose: str,
+        target: str | None,
+        reason: str,
+        subject_digest: str,
+        decision_type: str,
+        required_change: str | None = None,
+    ) -> str:
+        """Natively confirm one backend-digested action or configuration change."""
+        if not re.fullmatch(r"[a-f0-9]{64}", subject_digest):
+            return "skip"
+        if decision_type == "budget":
+            title = "Review request budget extension"
+            prompt = "Extend the managed request budget for this exact action?"
+            choices = [("extend", "Extend budget"), ("skip", "Skip"), ("stop", "Stop")]
+        elif decision_type == "response_limit":
+            title = "Review response limit extension"
+            prompt = "Extend the response capture limit for this exact action?"
+            choices = [("extend", "Extend limit"), ("skip", "Skip"), ("stop", "Stop")]
+        elif decision_type == "terminal_input":
+            title = "Review terminal input"
+            prompt = "Send this exact input to the running command?"
+            choices = [("once", "Send once"), ("skip", "Skip")]
+        else:
+            title = "Review blocked action"
+            prompt = "Allow this exact action or save its matching engagement change?"
+            choices = [("once", "Allow once"), ("engagement", "Apply to engagement"), ("skip", "Skip")]
+        if decision_type == "action" and reason == "target is not in the authorized scope" and target:
+            title = "Review scope addition"
+            prompt = f"This action includes {redact(target)}, which is outside the authorized scope. Allow it once or add it to this engagement?"
+            choices = [("once", "Allow once"), ("engagement", "Add to engagement"), ("skip", "Skip")]
+            change = f"Add {redact(target)} to the authorized targets and save permission for this action."
+        else:
+            change = redact(required_change) if required_change else "No saved engagement change was proposed."
+        change_detail = f"\n\nIf applied to the engagement: {change}\nAllow once applies only to this action. Skip leaves the action unexecuted." if decision_type == "action" else ""
+        decision = await self._trusted_decision(
+            payload={
+                "kind": "trusted_action",
+                "session_id": self.runtime.session_id,
+                "target": target,
+                "purpose": purpose,
+                "subject_digest": subject_digest,
+                "decision_type": decision_type,
+                "required_change": required_change,
+            },
+            title=title,
+            message=prompt,
+            detail=f"Purpose: {redact(purpose)}\nTarget: {redact(target or '')}\nReason: {redact(reason)}{change_detail}\n\nInput: {redact(command)}\nSHA-256: {subject_digest}",
+            choices=choices,
+            cancel_key="skip",
+        )
+        allowed = {key for key, _ in choices}
+        return decision if decision in allowed else "skip"
+
+    async def request_trusted_policy_decision(
+        self,
+        *,
+        title: str,
+        message: str,
+        current_fingerprint: str,
+        proposed: dict[str, Any],
+    ) -> str:
+        """Natively confirm one exact backend-validated engagement policy write."""
+        proposed_digest = hashlib.sha256(json.dumps(proposed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        decision = await self._trusted_decision(
+            payload={
+                "kind": "policy_write",
+                "session_id": self.runtime.session_id,
+                "current_fingerprint": current_fingerprint,
+                "proposed_digest": proposed_digest,
+            },
+            title=title,
+            message=message,
+            detail=f"Current policy: {current_fingerprint}\nProposed SHA-256: {proposed_digest}",
+            choices=[("apply", "Apply change"), ("cancel", "Cancel")],
+            cancel_key="cancel",
+        )
+        return decision if decision == "apply" else "cancel"
+
+    async def _restored_terminal_snapshots(self, engagement_id: str, session_id: str, live_job_ids: set[str], *, limit: int) -> list[dict[str, Any]]:
+        """Restore read-only completed snapshots from persisted evidence after a restart."""
+        if limit <= 0:
+            return []
+        try:
+            records = await self.runtime.repositories.evidence.list_for_session(session_id)
+        except Exception:
+            logger.exception("Could not read persisted terminal evidence")
+            return []
+        terminal = [record for record in records if record.kind == "terminal" and str((record.meta_json or {}).get("job_id", "")) not in live_job_ids]
+        if not terminal:
+            return []
+        try:
+            actions = await self.runtime.repositories.actions.list_for_session(session_id)
+        except Exception:
+            logger.exception("Could not read persisted terminal actions")
+            actions = []
+        status_by_action = {action.id: action.status for action in actions}
+        state_by_status = {"ok": "completed", "timeout": "timed_out", "interrupted": "interrupted", "canceled": "canceled"}
+        restored: list[dict[str, Any]] = []
+        for record in terminal[-limit:]:
+            meta = record.meta_json or {}
+            try:
+                output = await asyncio.to_thread(Path(record.stdout_path).read_text, encoding="utf-8", errors="replace")
+            except OSError:
+                output = ""
+            output = output[-100_000:]
+            cursor = len(output)
+            action_status = status_by_action.get(record.action_id or -1, "")
+            state = state_by_status.get(action_status, "completed" if meta.get("completeness") == "complete" else "failed")
+            restored.append({"job_id": str(meta.get("job_id", f"evidence-{record.id}")), "engagement_id": engagement_id, "session_id": session_id, "action_id": record.action_id or 0, "generation": str(meta.get("generation", "")), "command": str(record.command or "")[:500], "state": state, "owner": "agent", "owner_revision": 0, "output": output, "output_start_cursor": 0, "cursor": cursor, "seq": 0, "exit_code": record.exit_code, "duration_ms": None, "output_truncated": bool(meta.get("output_truncated", False)), "evidence_id": record.id})
+        return restored
+
+    async def _emit_terminal_workspace(self) -> None:
+        """Emit one bounded, display-ready terminal/rate workspace snapshot."""
+        flow = self.flow
+        session_id = self.runtime.session_id
+        engagement = flow.engagement if flow else None
+        policy = flow.discovery_policy if flow else None
+        readiness = await self.runtime.execution.readiness()
+        jobs: list[dict[str, Any]] = []
+        secrets: list[str] = []
+        budget: dict[str, Any] = {
+            "state": "unavailable",
+            "limit": policy.max_auto_requests if policy else 0,
+            "used": 0,
+            "sent": 0,
+            "confirmed": 0,
+            "reserved": 0,
+            "uncertain": 0,
+            "remaining": policy.max_auto_requests if policy else 0,
+            "label": "Request budget is unavailable until an engagement is open.",
+        }
+        if engagement is not None:
+            jobs = self.runtime.execution.snapshots(engagement_id=str(engagement.id), session_id=self.runtime.session_id)
+            jobs.extend(await self._restored_terminal_snapshots(str(engagement.id), self.runtime.session_id, {str(job.get("job_id", "")) for job in jobs}, limit=max(0, 32 - len(jobs))))
+            if flow and flow.dispatcher:
+                secrets = flow.dispatcher.terminal_secret_refs()
+            try:
+                leases = await self.runtime.repositories.runtime_budget_leases.list_for_session(self.runtime.session_id)
+                used = sum(lease.granted - lease.settled_unused for lease in leases)
+                sent = sum(lease.settled_sent for lease in leases)
+                confirmed = sum(lease.settled_sent for lease in leases if lease.state == "sealed")
+                reserved = sum(lease.granted for lease in leases if lease.state == "open")
+                uncertain = sum(lease.granted - lease.settled_unused for lease in leases if lease.state == "uncertain")
+                limit = policy.max_auto_requests if policy else 0
+                remaining = max(0, limit - used)
+                budget = {
+                    "state": "ready",
+                    "limit": limit,
+                    "used": used,
+                    "sent": sent,
+                    "confirmed": confirmed,
+                    "reserved": reserved,
+                    "uncertain": uncertain,
+                    "remaining": remaining,
+                    "label": f"{remaining} of {limit} managed requests remain",
+                }
+            except Exception:
+                logger.exception("Could not read the managed request budget")
+                budget = {
+                    "state": "error",
+                    "limit": policy.max_auto_requests if policy else 0,
+                    "used": 0,
+                    "sent": 0,
+                    "confirmed": 0,
+                    "reserved": 0,
+                    "uncertain": 0,
+                    "remaining": 0,
+                    "label": "The managed request budget could not be verified.",
+                }
+        rate = policy.effective_rate() if policy else None
+        queue: dict[str, Any] = {"queued": 0, "active": 0}
+        pending_exception: dict[str, Any] | None = None
+        if engagement is not None:
+            gateway = self.runtime.execution.gateways.get(str(engagement.id))
+            if gateway is not None:
+                try:
+                    stats = await self.runtime.execution._gateway_message(gateway, {"type": "queue_status", "auth": gateway.auth}, expected="queue_status", timeout=5)
+                    queue = {"queued": int(stats.get("queued", 0)), "active": int(stats.get("active", 0))}
+                except (OSError, RuntimeError, TimeoutError, ValueError):
+                    queue = {"queued": 0, "active": 0}
+                for capability in gateway.config.get("capabilities", {}).values():
+                    if isinstance(capability, dict) and isinstance(capability.get("exception"), dict):
+                        exception = capability["exception"]
+                        pending_exception = {"destinations": list(exception.get("destinations", [])), "protocols": list(exception.get("protocols", [])), "ports": list(exception.get("ports", [])), "expires_unix": exception.get("expires_unix"), "waived_controls": list(exception.get("waived_controls", [])), "job_id": str(capability.get("job_id", ""))}
+                        break
+        # A session or policy may change while the snapshot's I/O is pending.
+        if flow is not self.flow or session_id != self.runtime.session_id or (flow is not None and policy is not flow.discovery_policy):
+            return
+        self.emit(
+            "terminal_workspace",
+            {
+                "protocol_version": 1,
+                "generation": self.runtime.execution.generation,
+                "readiness": readiness.to_dict(),
+                "suspended": self._runtime_suspended,
+                "rate": None if rate is None else {
+                    **rate.to_dict(),
+                    "label": f"{rate.count} request{'s' if rate.count != '1' else ''} per {rate.per}",
+                },
+                "budget": budget,
+                "jobs": jobs,
+                "secret_refs": secrets,
+                "queue": queue,
+                "pending_exception": pending_exception,
+            },
+            persist=False,
+        )
+
+    async def _terminal_message(self, message: dict[str, Any]) -> None:
+        """Validate and route one renderer terminal request without granting authority."""
+        if message.get("type") == "terminal_control" and message.get("operation") == "snapshot":
+            await self._emit_terminal_workspace()
+            return
+        flow = self.flow
+        dispatcher = flow.dispatcher if flow else None
+        engagement = flow.engagement if flow else None
+        if dispatcher is None or engagement is None:
+            self.emit("terminal_request_error", {"message": "Open an authorized engagement before using the terminal."}, persist=False)
+            return
+        kind = str(message.get("type") or "")
+        try:
+            if kind == "terminal_submit":
+                command = str(message.get("command") or "").strip()
+                purpose = str(message.get("purpose") or "").strip()
+                timeout = int(message.get("timeout_seconds") or 120)
+                if not command or len(command.encode()) > 8192 or not purpose or len(purpose) > 500 or timeout < 1 or timeout > 600:
+                    raise ValueError("terminal command request is invalid")
+                observation = await dispatcher.dispatch(
+                    ShellAction(command=command, purpose=purpose, timeout_seconds=timeout),
+                    phase="operator",
+                )
+                self.write_observation(observation)
+            elif kind == "terminal_input_request":
+                job_id = str(message.get("job_id") or "")
+                generation = str(message.get("generation") or "")
+                owner_revision = int(message.get("owner_revision"))
+                expected_cursor = int(message.get("cursor"))
+                purpose = str(message.get("purpose") or "").strip()
+                text = message.get("text")
+                secret_ref = message.get("secret_ref")
+                text_value = str(text) if isinstance(text, str) else None
+                secret_value = str(secret_ref) if isinstance(secret_ref, str) else None
+                if (text_value is None) == (secret_value is None) or not purpose or len(purpose) > 500:
+                    raise ValueError("terminal input request is invalid")
+                if text_value is not None and len(text_value.encode()) > 16_384:
+                    raise ValueError("terminal input request is too large")
+                review_payload = {
+                    "kind": "terminal_input",
+                    "job_id": job_id,
+                    "generation": generation,
+                    "owner_revision": owner_revision,
+                    "cursor": expected_cursor,
+                    "purpose": purpose,
+                    "secret_ref": secret_value,
+                    "input_sha256": hashlib.sha256((text_value or "").encode()).hexdigest() if text_value is not None else None,
+                }
+                shown_value = f"Secret reference: {secret_value}" if secret_value is not None else f"Input: {redact(text_value or '')}"
+                decision = await self._trusted_decision(
+                    payload=review_payload,
+                    title="Review terminal input",
+                    message="Send this exact input to the running command?",
+                    detail=f"Purpose: {redact(purpose)}\nJob: {job_id}\n{shown_value}",
+                    choices=[("once", "Send once"), ("cancel", "Cancel")],
+                    cancel_key="cancel",
+                )
+                observation = await dispatcher.operator_terminal_input(
+                    job_id=job_id,
+                    generation=generation,
+                    owner_revision=owner_revision,
+                    expected_cursor=expected_cursor,
+                    text=text_value,
+                    secret_ref=secret_value,
+                    purpose=purpose,
+                    trusted_decision=decision,
+                )
+                self.emit(
+                    "terminal_input_result",
+                    {"job_id": job_id, "status": observation.status, "message": observation.summary},
+                    persist=False,
+                )
+            elif kind == "terminal_resize":
+                job = self.runtime.execution.job_for_context(
+                    str(message.get("job_id") or ""),
+                    generation=str(message.get("generation") or ""),
+                    engagement_id=str(engagement.id),
+                    session_id=self.runtime.session_id,
+                )
+                await self.runtime.execution.resize(job.job_id, rows=int(message.get("rows")), cols=int(message.get("cols")))
+            elif kind == "terminal_control":
+                operation = str(message.get("operation") or "")
+                job = self.runtime.execution.job_for_context(
+                    str(message.get("job_id") or ""),
+                    generation=str(message.get("generation") or ""),
+                    engagement_id=str(engagement.id),
+                    session_id=self.runtime.session_id,
+                )
+                if operation == "take_control":
+                    await self.runtime.execution.take_control(job.job_id, "operator")
+                elif operation == "return_to_agent":
+                    await self.runtime.execution.take_control(job.job_id, "agent")
+                elif operation == "interrupt":
+                    await self.runtime.execution.interrupt(job.job_id)
+                elif operation == "stop":
+                    await self.runtime.execution.stop(job.job_id)
+                else:
+                    raise ValueError("terminal control operation is invalid")
+                self.emit("terminal_control_result", {"job_id": job.job_id, "operation": operation, "status": "accepted"}, persist=False)
+            else:
+                raise ValueError("terminal message type is invalid")
+            await self._emit_terminal_workspace()
+        except (TypeError, ValueError, RuntimeError):
+            logger.exception("Terminal request was rejected")
+            self.emit("terminal_request_error", {"message": "The terminal request was rejected because its state changed or it was invalid."}, persist=False)
+
+    async def _rate_policy_message(self, message: dict[str, Any]) -> None:
+        """Validate and natively confirm one exact engagement rate-policy change."""
+        flow = self.flow
+        if flow is None or flow.engagement is None or flow.discovery_policy is None:
+            self.emit("rate_policy_result", {"status": "error", "message": "Open an authorized engagement before changing its rate."}, persist=False)
+            return
+        try:
+            pair = RateLimitPolicy.model_validate({"count": message.get("count"), "per": message.get("per")})
+        except ValidationError:
+            self.emit("rate_policy_result", {"status": "invalid", "message": "Enter an exact rate between 1 request per minute and 100 requests per second."}, persist=False)
+            return
+        current = flow.discovery_policy.effective_rate()
+        payload = {
+            "kind": "rate_policy",
+            "engagement_id": str(flow.engagement.id),
+            "session_id": self.runtime.session_id,
+            "policy_fingerprint": flow.discovery_policy.fingerprint(),
+            "from": current.to_dict(),
+            "to": pair.runtime().to_dict(),
+        }
+        decision = await self._trusted_decision(
+            payload=payload,
+            title="Review engagement rate",
+            message="Apply this request rate to every managed target tool?",
+            detail=f"Current: {current.count} per {current.per}\nNew: {pair.count} per {pair.per}\nEngagement: {flow.engagement.name}",
+            choices=[("apply", "Apply rate"), ("cancel", "Cancel")],
+            cancel_key="cancel",
+        )
+        if decision != "apply":
+            self.emit("rate_policy_result", {"status": "canceled", "message": "The engagement rate was not changed."}, persist=False)
+            return
+        updated = flow.discovery_policy.model_copy(deep=True)
+        updated.version = 2
+        updated.rate_limit = pair
+        save_engagement_policy(flow.engagement.id, updated)
+        flow.discovery_policy = updated
+        if flow.dispatcher is not None:
+            flow.dispatcher.set_discovery_policy(updated)
+        try:
+            await self.runtime.execution.update_policy(str(flow.engagement.id), updated)
+        except (OSError, RuntimeError, ValueError):
+            logger.exception("Could not apply the reviewed rate to the active gateway")
+            await self.runtime.execution.revoke_engagement(str(flow.engagement.id))
+            self.emit("rate_policy_result", {"status": "error", "message": "The policy was saved, but the active gateway could not apply it. Running jobs were stopped; retry after the runtime recovers."}, persist=False)
+            return
+        await flow.audit.append(
+            engagement_id=flow.engagement.id,
+            event_type="rate_policy_changed",
+            session_id=self.runtime.session_id,
+            payload={"from": current.to_dict(), "to": pair.runtime().to_dict(), "policy_fingerprint": updated.fingerprint()},
+        )
+        self.emit("rate_policy_result", {"status": "applied", "message": f"Rate set to {pair.count} per {pair.per}."}, persist=False)
+        await self._emit_terminal_workspace()
+
+    async def _rate_exception_message(self, message: dict[str, Any]) -> None:
+        """Issue one native-reviewed, expiring exception for an exact live job."""
+        flow = self.flow
+        if flow is None or flow.engagement is None or flow.discovery_policy is None:
+            self.emit("rate_exception_result", {"status": "error", "message": "Open an authorized engagement before reviewing an exception."}, persist=False)
+            return
+        try:
+            job_id = str(message.get("jobId") or "")
+            generation = str(message.get("generation") or "")
+            job = self.runtime.execution.job_for_context(
+                job_id,
+                generation=generation,
+                engagement_id=str(flow.engagement.id),
+                session_id=self.runtime.session_id,
+            )
+            if int(message.get("actionId")) != job.action_id:
+                raise ValueError("rate exception action changed")
+            destinations = [str(value).lower().rstrip(".") for value in message.get("destinations", [])]
+            protocols = [str(value).lower() for value in message.get("protocols", [])]
+            ports = [int(value) for value in message.get("ports", [])]
+            timeout = int(message.get("timeoutSeconds"))
+            if (
+                not destinations
+                or len(destinations) > 32
+                or any(not value or len(value) > 253 or any(character.isspace() for character in value) for value in destinations)
+                or not protocols
+                or not set(protocols).issubset({"http", "https"})
+                or not ports
+                or len(ports) > 32
+                or any(port < 1 or port > 65_535 for port in ports)
+                or timeout < 1
+                or timeout > 120
+            ):
+                raise ValueError("rate exception constraints are invalid")
+        except (TypeError, ValueError):
+            self.emit("rate_exception_result", {"status": "invalid", "message": "The rate exception request is incomplete or outside its allowed bounds."}, persist=False)
+            return
+        waived = ["rate"]
+        if message.get("waiveRequestCount") is True:
+            waived.append("request_count")
+        action_payload = self.runtime.execution.rate_exception_payload(job)
+        review_payload = {
+            "kind": "rate_exception",
+            "engagement_id": str(flow.engagement.id),
+            "session_id": self.runtime.session_id,
+            "generation": generation,
+            "action": action_payload,
+            "policy_fingerprint": flow.discovery_policy.fingerprint(),
+            "destinations": destinations,
+            "protocols": protocols,
+            "ports": ports,
+            "timeout_seconds": timeout,
+            "waived_controls": waived,
+        }
+        decision = await self._trusted_decision(
+            payload=review_payload,
+            title="Review one-run rate exception",
+            message="Temporarily waive the managed rate for this exact running action?",
+            detail=(
+                f"Job: {job.job_id}\nDestinations: {', '.join(destinations)}\n"
+                f"Protocols/ports: {', '.join(protocols)} / {', '.join(str(port) for port in ports)}\n"
+                f"Expires in: {timeout} seconds\nWaives: {', '.join(waived)}"
+            ),
+            choices=[("approve", "Approve once"), ("cancel", "Cancel")],
+            cancel_key="cancel",
+        )
+        if decision != "approve":
+            self.emit("rate_exception_result", {"status": "canceled", "message": "The rate exception was not granted."}, persist=False)
+            return
+        grant = RateExceptionGrant.issue(
+            engagement_id=flow.engagement.id,
+            session_id=self.runtime.session_id,
+            action_id=job.action_id,
+            runtime_generation=generation,
+            action_payload=action_payload,
+            policy_fingerprint=flow.discovery_policy.fingerprint(),
+            destinations=destinations,
+            protocols=protocols,
+            ports=ports,
+            timeout_seconds=timeout,
+            waived_controls=waived,  # type: ignore[arg-type]
+        )
+        try:
+            await self.runtime.execution.apply_rate_exception(job, grant, flow.discovery_policy)
+        except (OSError, RuntimeError, ValueError):
+            logger.exception("Could not apply the reviewed rate exception")
+            self.emit("rate_exception_result", {"status": "error", "message": "The rate exception could not be applied to the current runtime."}, persist=False)
+            return
+        await flow.audit.append(
+            engagement_id=flow.engagement.id,
+            event_type="rate_exception_granted",
+            session_id=self.runtime.session_id,
+            payload=grant.to_audit_dict(),
+        )
+        self.emit(
+            "rate_exception_result",
+            {"status": "applied", "message": "The one-run exception is active.", "exception_id": str(grant.exception_id), "expires_at": grant.expires_at.isoformat()},
+            persist=False,
+        )
+
     def handle_incoming_message(self, message_str: str) -> None:
         """Parse incoming JSON from stdin."""
         try:
@@ -659,12 +1184,44 @@ class DesktopUI(UI):
         except Exception:
             logger.warning("Invalid JSON from stdin: %s", message_str)
             return
+        if not isinstance(msg, dict):
+            logger.warning("Invalid non-object message from stdin")
+            return
 
         msg_type = msg.get("type")
         request_id = msg.get("request_id")
         val = msg.get("value")
 
-        if self._requested_session_id is not None and msg_type not in ("resume_session", "new_session", "set_experience"):
+        command_types = {"terminal_submit", "terminal_input_request", "terminal_resize", "terminal_control", "rate_policy_review", "rate_exception_review"}
+        if msg_type in command_types:
+            command_id = str(msg.get("command_id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", command_id):
+                self.emit("command_ack", {"command_id": command_id, "status": "rejected", "message": "The command identifier is invalid."}, persist=False)
+                return
+            if command_id in self._command_id_set:
+                self.emit("command_ack", {"command_id": command_id, "status": "rejected", "message": "This command was already received."}, persist=False)
+                return
+            if len(self._command_ids) == self._command_ids.maxlen:
+                expired = self._command_ids.popleft()
+                self._command_id_set.discard(expired)
+            self._command_ids.append(command_id)
+            self._command_id_set.add(command_id)
+            self.emit("command_ack", {"command_id": command_id, "status": "applied", "message": "The command was accepted by the backend."}, persist=False)
+
+        if msg_type == "trusted_decision_result":
+            challenge_id = str(msg.get("challenge_id") or "")
+            pending = self._pending_trusted_decisions.get(challenge_id)
+            if pending is None:
+                return
+            digest, allowed, future = pending
+            decision = str(msg.get("decision") or "")
+            if str(msg.get("digest") or "") != digest or decision not in allowed:
+                return
+            if not future.done():
+                future.set_result(decision)
+            return
+
+        if self._requested_session_id is not None and msg_type not in ("resume_session", "new_session", "set_experience", "runtime_suspend", "runtime_resume"):
             return
 
         if msg_type == "response" and self._pending_requests:
@@ -711,6 +1268,7 @@ class DesktopUI(UI):
                 asyncio.create_task(self.emit_catalogs())
             self._renderer_instance_id = instance_id
             self._renderer_ready.set()
+            asyncio.create_task(self._emit_terminal_workspace())
         elif msg_type in ("get_catalogs", "get_sessions", "refresh_sessions"):
             asyncio.create_task(self.emit_catalogs())
         elif msg_type in {"policy_edit", "help", "status"}:
@@ -724,6 +1282,12 @@ class DesktopUI(UI):
             self._start_session_task(self._workspace_message(msg))
         elif msg_type == "policy_propose":
             self._start_session_task(self._policy_proposal_message(msg))
+        elif msg_type in {"terminal_submit", "terminal_input_request", "terminal_resize", "terminal_control"}:
+            self._start_session_task(self._terminal_message(msg))
+        elif msg_type == "rate_policy_review":
+            self._start_session_task(self._rate_policy_message(msg))
+        elif msg_type == "rate_exception_review":
+            self._start_session_task(self._rate_exception_message(msg))
         elif msg_type == "resume_session":
             session_id = msg.get("session_id")
             if session_id:
@@ -775,6 +1339,13 @@ class DesktopUI(UI):
         elif msg_type == "resume_state":
             self.clear_pause_request()
             self.clear_stop_request()
+        elif msg_type == "runtime_suspend":
+            self._runtime_suspended = True
+            self._start_session_task(self.runtime.execution.suspend())
+            asyncio.create_task(self._emit_terminal_workspace())
+        elif msg_type == "runtime_resume":
+            self._runtime_suspended = False
+            asyncio.create_task(self._emit_terminal_workspace())
 
     async def start_stdin_reader(self) -> None:
         """Async loop reading stdin lines in executor."""

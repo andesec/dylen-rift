@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Integer, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -287,6 +287,31 @@ class UsageRecord(Base):
     cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class RuntimeBudgetLease(Base):
+    """A small durable block of request-budget credits granted to one gateway generation."""
+
+    __tablename__ = "runtime_budget_leases"
+    __table_args__ = (
+        CheckConstraint("granted >= 0", name="ck_runtime_budget_leases_granted"),
+        CheckConstraint("settled_sent >= 0", name="ck_runtime_budget_leases_sent"),
+        CheckConstraint("settled_unused >= 0", name="ck_runtime_budget_leases_unused"),
+        CheckConstraint("settled_sent + settled_unused <= granted", name="ck_runtime_budget_leases_settled"),
+        CheckConstraint("state IN ('open', 'sealed', 'uncertain')", name="ck_runtime_budget_leases_state"),
+    )
+
+    lease_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    engagement_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), ForeignKey("engagements.id"), nullable=False, index=True)
+    session_id: Mapped[str] = mapped_column(Text, ForeignKey("sessions.id"), nullable=False, index=True)
+    generation: Mapped[str] = mapped_column(Text, nullable=False)
+    policy_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    granted: Mapped[int] = mapped_column(Integer, nullable=False)
+    settled_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    settled_unused: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="open")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class LlmCallAudit(Base):

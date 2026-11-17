@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
-import signal
-import sys
+import shutil
+import hashlib
+import stat
 import tempfile
-import time
 from pathlib import Path
 
 from app.config import dylen_home
-from app.tools.shell import CommandResult, MAX_OUTPUT_BYTES
 
 MAX_FILE_BYTES = 65_536
 MAX_IMAGE_BYTES = 10_485_760
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
 IMAGE_SUFFIXES = frozenset({".png"})
 VIEWABLE_SUFFIXES = frozenset({".py", ".sh", ".bash", ".zsh", ".js", ".ts", ".md", ".txt", ".json", ".yaml", ".yml", *IMAGE_SUFFIXES})
-RUNNERS = {".py": sys.executable, ".sh": "/bin/bash", ".bash": "/bin/bash", ".zsh": "/usr/bin/zsh"}
 
 
 def workspace_dir(engagement_id: object) -> Path:
@@ -39,7 +36,12 @@ def list_workspace_files(engagement_id: object) -> list[str]:
     root = workspace_dir(engagement_id)
     if not root.exists():
         return []
-    return sorted(entry.name for entry in root.iterdir() if entry.is_file() and not entry.is_symlink() and FILE_NAME.fullmatch(entry.name) and entry.suffix.lower() in VIEWABLE_SUFFIXES)
+    result: list[str] = []
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if entry.is_file(follow_symlinks=False) and FILE_NAME.fullmatch(entry.name) and Path(entry.name).suffix.lower() in VIEWABLE_SUFFIXES:
+                result.append(entry.name)
+    return sorted(result)
 
 
 def read_workspace_file(engagement_id: object, name: str) -> str:
@@ -47,9 +49,7 @@ def read_workspace_file(engagement_id: object, name: str) -> str:
     path = workspace_path(engagement_id, name)
     if path.suffix.lower() in IMAGE_SUFFIXES:
         raise ValueError("Use the image reader for PNG files.")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as handle:
-        content = handle.read(MAX_FILE_BYTES + 1)
+    content = _read_regular_workspace_file(path, MAX_FILE_BYTES)
     if len(content) > MAX_FILE_BYTES:
         raise ValueError("Engagement file exceeds the size limit.")
     return content.decode("utf-8")
@@ -60,9 +60,7 @@ def read_workspace_image(engagement_id: object, name: str) -> bytes:
     path = workspace_path(engagement_id, name)
     if path.suffix.lower() not in IMAGE_SUFFIXES:
         raise ValueError("Only PNG images can be read as workspace images.")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as handle:
-        content = handle.read(MAX_IMAGE_BYTES + 1)
+    content = _read_regular_workspace_file(path, MAX_IMAGE_BYTES)
     if len(content) > MAX_IMAGE_BYTES:
         raise ValueError("Engagement image exceeds the size limit.")
     return content
@@ -94,6 +92,32 @@ def is_workspace_image(name: str) -> bool:
     return Path(name).suffix.lower() in IMAGE_SUFFIXES
 
 
+def read_workspace_path_for_staging(path: Path, limit: int) -> bytes:
+    """Read one already-enumerated workspace entry through the safe descriptor path."""
+    return _read_regular_workspace_file(path, limit)
+
+
+def save_worker_output(engagement_id: object, name: str, content: bytes, expected_hash: str | None) -> Path:
+    """Import a reviewed output under quotas without overwriting intervening edits."""
+    path = workspace_path(engagement_id, name)
+    limit = MAX_IMAGE_BYTES if is_workspace_image(name) else MAX_FILE_BYTES
+    if len(content) > limit:
+        raise ValueError("worker output exceeds its file limit")
+    if not is_workspace_image(name):
+        content.decode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        original = read_workspace_path_for_staging(path, limit)
+    except FileNotFoundError:
+        original = None
+    if (hashlib.sha256(original).hexdigest() if original is not None else None) != expected_hash:
+        raise ValueError("workspace file changed during the action")
+    total = sum(entry.stat(follow_symlinks=False).st_size for entry in os.scandir(path.parent) if entry.is_file(follow_symlinks=False))
+    if total - len(original or b"") + len(content) > 256 * 1024 * 1024 or shutil.disk_usage(path.parent).free < 512 * 1024 * 1024:
+        raise ValueError("engagement workspace export quota is exhausted")
+    return _write_workspace_bytes(path, content)
+
+
 def _write_workspace_bytes(path: Path, content: bytes) -> Path:
     """Atomically replace one non-symlink workspace file with private permissions."""
     root = path.parent
@@ -111,59 +135,27 @@ def _write_workspace_bytes(path: Path, content: bytes) -> Path:
     return path
 
 
-async def run_workspace_script(engagement_id: object, name: str, expected_source: str, timeout_seconds: int = 30, arguments: list[str] | None = None) -> CommandResult:
-    """Run exact approved source in the engagement workspace with bounded output."""
-    path = workspace_path(engagement_id, name)
-    if path.suffix.lower() not in RUNNERS:
-        raise ValueError("Only Python and shell scripts can run.")
-    if read_workspace_file(engagement_id, name) != expected_source:
-        raise ValueError("Script changed after approval; review its current source before running.")
-    runner = RUNNERS[path.suffix.lower()]
-    if not Path(runner).is_file():
-        raise RuntimeError("The configured script interpreter is unavailable.")
-    return await _execute_script([runner, str(path), *(arguments or [])], name, path.parent, timeout_seconds)
-
-
-async def _execute_script(args: list[str], name: str, cwd: Path, timeout_seconds: int) -> CommandResult:
-    """Capture bounded output and kill the whole process group on timeout."""
-    started = time.monotonic()
-    environment = {"PATH": os.defpath, "HOME": str(cwd), "TMPDIR": str(cwd)}
-    process = await asyncio.create_subprocess_exec(*args, cwd=cwd, env=environment, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
-
-    async def read_bounded(stream: asyncio.StreamReader | None) -> bytes:
-        """Drain output while retaining only the configured evidence cap."""
-        captured = bytearray()
-        if stream is not None:
-            while chunk := await stream.read(8192):
-                remaining = MAX_OUTPUT_BYTES - len(captured)
-                if remaining > 0:
-                    captured.extend(chunk[:remaining])
-        return bytes(captured)
-
+def _read_regular_workspace_file(path: Path, limit: int) -> bytes:
+    """Read a regular single-link file relative to a non-symlink directory."""
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY
+    if hasattr(os, "O_NOFOLLOW"):
+        directory_flags |= os.O_NOFOLLOW
+    directory_fd = os.open(path.parent, directory_flags)
     try:
-        stdout_task = asyncio.create_task(read_bounded(process.stdout))
-        stderr_task = asyncio.create_task(read_bounded(process.stderr))
-        await asyncio.wait_for(process.wait(), timeout=timeout_seconds)
-        stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
-        timed_out = False
-    except asyncio.TimeoutError:
+        file_flags = os.O_RDONLY | os.O_NONBLOCK
+        if hasattr(os, "O_NOFOLLOW"):
+            file_flags |= os.O_NOFOLLOW
+        fd = os.open(path.name, file_flags, dir_fd=directory_fd)
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await process.wait()
-        stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
-        timed_out = True
-    except asyncio.CancelledError:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await process.wait()
-        raise
-    return CommandResult(
-        command=f"script {name}", exit_code=process.returncode,
-        stdout=stdout.decode("utf-8", errors="replace"),
-        stderr=stderr.decode("utf-8", errors="replace"),
-        duration_ms=int((time.monotonic() - started) * 1000), timed_out=timed_out,
-    )
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise ValueError("Engagement files must be regular, single-link files.")
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read(limit + 1)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory_fd)
+
+
+

@@ -1,0 +1,61 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T12:39:32.458644+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:d81769b38953f093c66a7bc05f40ed86737ea6849b68bb2cd5de286c1864d24b",
+    "dylen-pt:latest": "sha256:1181a0d505cd3021e53cc2acd90b27ab5df35d68da8eb2107567d1a29323709d"
+  },
+  "missing_scenarios": [
+    "budget_settlement_matrix",
+    "delayed_setup_h2_retries",
+    "dns_tls_stream_matrix",
+    "egress_escape_matrix",
+    "exception_pauses_ordinary",
+    "local_target_trust",
+    "managed_tcp_probes",
+    "mixed_transport_pacing",
+    "native_input_ipc_challenges",
+    "ownership_resource_matrix",
+    "production_worker",
+    "queue_browser_watchdog_fairness",
+    "rate_change_requeued",
+    "redirect_dns_host_scope",
+    "renderer_engine_recovery",
+    "revocation_failure_matrix",
+    "stream_redaction_matrix",
+    "terminal_races",
+    "unsafe_export_matrix"
+  ],
+  "observations": {
+    "agent_terminal_completion": {
+      "facts": {
+        "completed_substeps": [
+          "finalizes_once",
+          "idempotent_wait",
+          "budget_settlement"
+        ],
+        "current_stage": "idempotent_wait",
+        "pending_substeps": []
+      },
+      "status": "passed"
+    },
+    "build_identity": {
+      "facts": {
+        "images_unchanged": true,
+        "sources_unchanged": true
+      },
+      "status": "passed"
+    }
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "passed_checks": [],
+  "protocol_version": 1,
+  "report_version": 1,
+  "shared_manifest": "d6762689a6a9ece6ec77ec31bdb82b52d38d47561bb44e12836e5b297fceaaf6",
+  "source_manifest": "a895f9d1814f806e74da6ba4337873d668418501ac9875192ffe0335a0922845",
+  "started_at": "2026-11-15T12:39:26.570047+00:00"
+}

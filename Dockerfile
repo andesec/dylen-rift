@@ -36,6 +36,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     dos2unix \
     && rm -rf /var/lib/apt/lists/*
 
+RUN groupadd --gid 10001 dylen-tool && \
+    useradd --uid 10001 --gid 10001 --home-dir /workspace --shell /usr/sbin/nologin dylen-tool
+
 WORKDIR /app
 
 COPY scripts/entrypoint-browser.sh /usr/local/bin/entrypoint-browser.sh
@@ -45,6 +48,20 @@ RUN dos2unix /usr/local/bin/entrypoint-browser.sh && \
 EXPOSE 6080 9222
 ENTRYPOINT ["/usr/local/bin/entrypoint-browser.sh"]
 
+# ---------- Controlled request gateway ----------
+FROM ghcr.io/mitmproxy/mitmproxy:12.3.1@sha256:2711066c855659b5af8b1dbb84494ed3eff69b42ece439c60b4fe09a2db829d4 AS gateway
+
+WORKDIR /opt/dylen
+COPY app/__init__.py /opt/dylen/app/__init__.py
+COPY app/runtime /opt/dylen/app/runtime
+COPY app/security/__init__.py /opt/dylen/app/security/__init__.py
+COPY app/security/rate_limit.py /opt/dylen/app/security/rate_limit.py
+COPY app/security/scope_rules.py /opt/dylen/app/security/scope_rules.py
+COPY app/security/infrastructure.py /opt/dylen/app/security/infrastructure.py
+RUN : > /opt/dylen/app/security/__init__.py
+ENV PYTHONPATH=/opt/dylen PYTHONUNBUFFERED=1
+
+
 # ---------- Production (console app) ----------
 FROM python:3.12-slim AS production
 
@@ -53,6 +70,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium \
     chromium-driver \
+    libnss3-tools \
     curl \
     bind9-dnsutils \
     net-tools \
@@ -61,11 +79,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     zsh \
     && rm -rf /var/lib/apt/lists/*
 
+RUN groupadd --gid 10001 dylen-tool && \
+    useradd --uid 10001 --gid 10001 --home-dir /workspace --shell /usr/sbin/nologin dylen-tool
+
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/app /app/app
 COPY --from=builder /app/migrations /app/migrations
 COPY --from=builder /app/scripts /app/scripts
 COPY --from=builder /app/skills /app/skills
+COPY app/runtime/script_client.py /app/dylen_net.py
 RUN chmod +x /app/scripts/*.sh
 
 ENV PATH="/app/.venv/bin:$PATH" \

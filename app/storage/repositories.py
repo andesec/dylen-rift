@@ -34,6 +34,7 @@ from app.storage.models import (
     Session,
     TestOutcome,
     UsageRecord,
+    RuntimeBudgetLease,
 )
 
 _FRAMEWORK_TEST_UPDATABLE = (
@@ -382,6 +383,12 @@ class ActionRepository:
             ).scalar_one()
             await session.commit()
             return action
+
+    async def mark_running(self, action_id: int, *, started_at: datetime) -> None:
+        """Record asynchronous work starting without prematurely setting its end time."""
+        async with self._session_factory() as session:
+            await session.execute(update(Action).where(Action.id == action_id).values(status="running", started_at=started_at))
+            await session.commit()
 
     async def finish(
         self, action_id: int, *, status: str, exit_code: int | None, duration_ms: int | None, started_at: datetime
@@ -1025,6 +1032,86 @@ class TestOutcomeRepository:
             return {status: int(count) for status, count in result.all()}
 
 
+class RuntimeBudgetLeaseRepository:
+    """Reserve and conservatively settle gateway request-budget blocks."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def grant(
+        self,
+        *,
+        engagement_id: uuid.UUID,
+        session_id: str,
+        generation: str,
+        policy_fingerprint: str,
+        requested: int,
+        total_limit: int,
+    ) -> RuntimeBudgetLease | None:
+        """Atomically grant at most eight credits within the session budget."""
+        if requested < 1 or total_limit < 0:
+            raise ValueError("budget lease request is invalid")
+        async with self._session_factory() as session:
+            await session.execute(select(Engagement.id).where(Engagement.id == engagement_id).with_for_update())
+            used_result = await session.execute(
+                select(func.coalesce(func.sum(RuntimeBudgetLease.granted - RuntimeBudgetLease.settled_unused), 0)).where(
+                    RuntimeBudgetLease.engagement_id == engagement_id,
+                    RuntimeBudgetLease.session_id == session_id,
+                )
+            )
+            remaining = max(0, total_limit - int(used_result.scalar_one()))
+            granted = min(8, requested, remaining)
+            if granted == 0:
+                await session.rollback()
+                return None
+            lease = (
+                await session.execute(
+                    insert(RuntimeBudgetLease)
+                    .values(
+                        lease_id=uuid.uuid4(),
+                        engagement_id=engagement_id,
+                        session_id=session_id,
+                        generation=generation,
+                        policy_fingerprint=policy_fingerprint,
+                        granted=granted,
+                    )
+                    .returning(RuntimeBudgetLease)
+                )
+            ).scalar_one()
+            await session.commit()
+            return lease
+
+    async def settle(self, lease_id: uuid.UUID, *, sent: int, unused: int, uncertain: bool = False) -> RuntimeBudgetLease:
+        """Idempotently seal one lease without refunding uncertain credits."""
+        if sent < 0 or unused < 0:
+            raise ValueError("settled budget counts cannot be negative")
+        async with self._session_factory() as session:
+            lease = (
+                await session.execute(select(RuntimeBudgetLease).where(RuntimeBudgetLease.lease_id == lease_id).with_for_update())
+            ).scalar_one()
+            if sent + unused > lease.granted:
+                raise ValueError("settlement exceeds the granted request budget")
+            target_state = "uncertain" if uncertain else "sealed"
+            if lease.state != "open":
+                if (lease.settled_sent, lease.settled_unused, lease.state) != (sent, unused, target_state):
+                    raise ValueError("budget lease was already settled differently")
+                return lease
+            lease.settled_sent = sent
+            lease.settled_unused = 0 if uncertain else unused
+            lease.state = target_state
+            lease.settled_at = _now()
+            await session.commit()
+            return lease
+
+    async def list_for_session(self, session_id: str) -> list[RuntimeBudgetLease]:
+        """Return request-budget leases in creation order."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(RuntimeBudgetLease).where(RuntimeBudgetLease.session_id == session_id).order_by(RuntimeBudgetLease.created_at)
+            )
+            return list(result.scalars().all())
+
+
 @dataclass
 class Repositories:
     """Bundle of all M1 repositories sharing one session factory."""
@@ -1044,6 +1131,7 @@ class Repositories:
     llm_calls: LlmCallAuditRepository
     framework_tests: FrameworkTestRepository
     test_outcomes: TestOutcomeRepository
+    runtime_budget_leases: RuntimeBudgetLeaseRepository
 
     @classmethod
     def from_session_factory(cls, session_factory: async_sessionmaker[AsyncSession]) -> Repositories:
@@ -1064,4 +1152,5 @@ class Repositories:
             llm_calls=LlmCallAuditRepository(session_factory),
             framework_tests=FrameworkTestRepository(session_factory),
             test_outcomes=TestOutcomeRepository(session_factory),
+            runtime_budget_leases=RuntimeBudgetLeaseRepository(session_factory),
         )

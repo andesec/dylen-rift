@@ -1,23 +1,23 @@
 import { contextBridge, ipcRenderer } from 'electron';
-var api = {
-    sendToEngine: function (payload) {
+const api = {
+    sendToEngine: (payload) => {
         ipcRenderer.send('send-to-engine', payload);
     },
-    onEngineEvent: function (callback) {
-        var handler = function (_e, value) { return callback(value); };
+    onEngineEvent: (callback) => {
+        const handler = (_e, value) => callback(value);
         ipcRenderer.on('engine-event', handler);
-        return function () {
+        return () => {
             ipcRenderer.removeListener('engine-event', handler);
         };
     },
-    onMenuAction: function (callback) {
-        var handler = function (_e, action) { return callback(action); };
+    onMenuAction: (callback) => {
+        const handler = (_e, action) => callback(action);
         ipcRenderer.on('menu-action', handler);
-        return function () {
+        return () => {
             ipcRenderer.removeListener('menu-action', handler);
         };
     },
-    setThemeMode: function (isDark) {
+    setThemeMode: (isDark) => {
         ipcRenderer.send('set-theme-mode', isDark);
     },
 };

@@ -23,6 +23,7 @@ from app.engagement.consent import (
 from app.engagement.models import Engagement, ScopeDocument, ScopeTarget
 from app.exceptions import EngagementError
 from app.security.scope import ScopeGate
+from app.security.scope_rules import RuleEntry, first_match
 from app.storage.repositories import EngagementRepository
 
 Ask = Callable[[str], Awaitable[str]]
@@ -112,6 +113,31 @@ async def confirm_authorization(choose: Choose, document: ScopeDocument, *, writ
     if decision != "confirm":
         raise EngagementError("Authorization was not confirmed. No engagement was created.")
     return build_authorization(document.operator, confirmed=True)
+
+
+async def clarify_wildcard_scope(document: ScopeDocument, choose: Choose) -> ScopeDocument:
+    """Record whether an interactive wildcard also authorizes the domain itself."""
+    targets = list(document.targets)
+    excluded = [RuleEntry(item.kind, item.value) for item in document.excluded]
+    for target in document.targets:
+        if target.kind != "wildcard":
+            continue
+        domain = target.value.removeprefix("*.")
+        allowed = [RuleEntry(item.kind, item.value) for item in targets]
+        if first_match(allowed, domain, "domain") is not None or first_match(excluded, domain, "domain") is not None:
+            continue
+        choice = await choose(
+            f"Which scope do you authorize for {domain}?",
+            [
+                ("all", f"Domain and all subdomains — {domain} and {target.value}"),
+                ("subdomains", f"Subdomains only — {target.value}; {domain} is not included"),
+            ],
+        )
+        if choice == "all":
+            targets.append(ScopeTarget(kind="domain", value=domain, criticality=target.criticality))
+        elif choice != "subdomains":
+            raise EngagementError("Scope selection was canceled. No engagement was created.")
+    return document.model_copy(update={"targets": targets})
 
 
 async def offer_save(ask: Ask, document: ScopeDocument) -> Path | None:

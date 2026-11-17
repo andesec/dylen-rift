@@ -1,6 +1,137 @@
 export interface EngineEvent {
   event: string;
-  data: Record<string, any>;
+  data: Record<string, unknown>;
+}
+
+export type RendererEngineMessageType =
+  | 'action' | 'ready' | 'get_catalogs' | 'get_sessions' | 'refresh_sessions' | 'policy_edit' | 'help' | 'status'
+  | 'workspace_files' | 'workspace_read' | 'workspace_save' | 'script_question' | 'workspace_run' | 'policy_propose'
+  | 'resume_session' | 'new_session' | 'set_thinking_level' | 'set_model' | 'set_permission' | 'set_mode' | 'set_experience'
+  | 'pause' | 'stop' | 'resume_state' | 'response' | 'restart_engine' | 'terminal_submit' | 'terminal_input_request'
+  | 'terminal_resize' | 'terminal_control' | 'rate_policy_review' | 'rate_exception_review';
+
+export interface RendererEngineMessage extends Record<string, unknown> {
+  type: RendererEngineMessageType;
+}
+
+export type TerminalJobState = 'preparing' | 'running' | 'stopping' | 'completed' | 'failed' | 'timed_out' | 'interrupted' | 'blocked' | 'error' | 'canceled';
+export type TerminalOwner = 'agent' | 'operator';
+export type RatePeriod = 'second' | 'minute';
+
+export interface RuntimeReadiness {
+  readonly state: 'ready' | 'docker_stopped' | 'docker_missing' | 'image_stale' | 'error';
+  readonly message: string;
+  readonly recoverable: boolean;
+}
+
+export interface TerminalRateView {
+  readonly count: string;
+  readonly per: RatePeriod;
+  readonly label: string;
+}
+
+export interface RequestBudgetView {
+  readonly state: 'ready' | 'unavailable' | 'error';
+  readonly limit: number;
+  readonly used: number;
+  readonly sent: number;
+  readonly confirmed: number;
+  readonly reserved: number;
+  readonly uncertain: number;
+  readonly remaining: number;
+  readonly label: string;
+}
+
+export interface TerminalJobView {
+  readonly jobId: string;
+  readonly engagementId: string;
+  readonly sessionId: string;
+  readonly actionId: number;
+  readonly command: string;
+  readonly generation: string;
+  readonly state: TerminalJobState;
+  readonly owner: TerminalOwner;
+  readonly ownerRevision: number;
+  readonly seq: number;
+  readonly cursor: number;
+  readonly terminalSnapshot: string;
+  readonly snapshotTruncated: boolean;
+  readonly screenStateAvailable: boolean;
+  readonly plainTextFallback: string;
+  readonly exitCode: number | null;
+  readonly durationMs: number | null;
+  readonly outputTruncated: boolean;
+  readonly evidenceId: number | null;
+}
+
+export interface TerminalQueueView {
+  readonly queued: number;
+  readonly active: number;
+}
+
+export interface TerminalPendingExceptionView {
+  readonly destinations: readonly string[];
+  readonly protocols: readonly string[];
+  readonly ports: readonly number[];
+  readonly expiresUnix: number;
+  readonly waivedControls: readonly string[];
+  readonly jobId: string;
+}
+
+export interface TerminalWorkspaceView {
+  readonly protocolVersion: number;
+  readonly generation: string;
+  readonly readiness: RuntimeReadiness;
+  readonly suspended: boolean;
+  readonly rate: TerminalRateView | null;
+  readonly budget: RequestBudgetView;
+  readonly jobs: readonly TerminalJobView[];
+  readonly secretRefs: readonly string[];
+  readonly queue: TerminalQueueView | null;
+  readonly pendingException: TerminalPendingExceptionView | null;
+  readonly waiting: 'idle' | 'native_decision' | 'policy_apply' | 'request';
+  readonly error: string | null;
+}
+
+export interface TerminalInputDraft {
+  readonly text?: string;
+  readonly secretRef?: string;
+  readonly purpose: string;
+}
+
+export interface RateExceptionRequest {
+  readonly jobId: string;
+  readonly generation: string;
+  readonly actionId: number;
+  readonly destinations: readonly string[];
+  readonly protocols: readonly string[];
+  readonly ports: readonly number[];
+  readonly timeoutSeconds: number;
+  readonly waiveRequestCount: boolean;
+}
+
+export type TerminalOutputSubscriber = (frame: { readonly jobId: string; readonly generation: string; readonly seq: number; readonly cursor: number; readonly text: string }) => void;
+export type TerminalSnapshotSubscriber = (job: TerminalJobView) => void;
+
+export interface TerminalWorkspaceActions {
+  submit(command: string, purpose: string, timeoutSeconds?: number): void;
+  stageInput(jobId: string, input: TerminalInputDraft): void;
+  resize(jobId: string, rows: number, cols: number): void;
+  takeControl(jobId: string): void;
+  returnToAgent(jobId: string): void;
+  interrupt(jobId: string): void;
+  stop(jobId: string): void;
+  refresh(): void;
+  reviewRate(count: string, per: RatePeriod): void;
+  reviewException(request: RateExceptionRequest): void;
+  subscribeOutput(jobId: string, subscriber: TerminalOutputSubscriber): () => void;
+  subscribeSnapshot(jobId: string, subscriber: TerminalSnapshotSubscriber): () => void;
+}
+
+export interface TerminalWorkspaceController {
+  readonly view: TerminalWorkspaceView;
+  readonly actions: TerminalWorkspaceActions;
+  handleEngineEvent(event: EngineEvent): void;
 }
 
 export interface MessageItem {

@@ -1,9 +1,9 @@
 {
-  "name": "dylen-pen-tester",
-  "productName": "Dylen Pen Tester",
+  "name": "dylen-rift",
+  "productName": "Dylen Rift",
   "type": "module",
   "version": "0.1.0",
-  "description": "Cross-platform desktop application for Dylen Pen Tester",
+  "description": "Cross-platform desktop application for Dylen Rift",
   "main": "out/main/index.js",
   "author": "Andesec",
   "scripts": {
@@ -28,6 +28,10 @@
     "@fontsource/ubuntu-mono": "^5.3.0",
     "@lezer/highlight": "^1.2.3",
     "@phosphor-icons/react": "^2.1.10",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-serialize": "0.14.0",
+    "@xterm/headless": "6.0.0",
+    "@xterm/xterm": "6.0.0",
     "clsx": "^2.1.1",
     "codemirror": "^6.0.2",
     "mermaid": "^12.0.0",

@@ -1,0 +1,30 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T12:38:09.363218+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "error_type": null,
+  "facts": {
+    "completed_substeps": [
+      "first_dispatched",
+      "gateway_killed",
+      "no_send_after_death",
+      "uncertain_settlement"
+    ],
+    "current_stage": "uncertain_settlement",
+    "pending_substeps": []
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:d81769b38953f093c66a7bc05f40ed86737ea6849b68bb2cd5de286c1864d24b",
+    "dylen-pt:latest": "sha256:1181a0d505cd3021e53cc2acd90b27ab5df35d68da8eb2107567d1a29323709d"
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "protocol_version": 1,
+  "report_version": 1,
+  "scenario": "revocation_failure_matrix",
+  "shared_manifest": "d6762689a6a9ece6ec77ec31bdb82b52d38d47561bb44e12836e5b297fceaaf6",
+  "source_manifest": "65d975eb6de7c72a46a83440ac70afb7eb4fe1440826675773c2435bfc920eb0",
+  "status": "passed"
+}

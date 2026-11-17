@@ -3,6 +3,7 @@
 #   OPENCODE_API_KEY        OpenCode Go provider key (required to chat)
 #   DYLEN_PT_DATABASE_URL   Postgres URL, e.g. postgresql+asyncpg://dylen:dylen_password@localhost:5432/dylen-pt
 # Environment variables override every value below on conflict.
+# Target DNS uses the system's default DNS settings automatically; no manual setup is required.
 
 [model]
 # Suggested default; the user picks with /model (persisted back here).

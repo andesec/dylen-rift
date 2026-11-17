@@ -1,0 +1,65 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T11:50:51.383611+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:ebf5acf6d49b5130170013c13bfa64fb154fcd597219f727b92f4a9c678ceb3c",
+    "dylen-pt:latest": "sha256:b9993c761a1e26c6ee40ed485f96702feb4c7c351204ab8e57b85d81b2a070bf"
+  },
+  "missing_scenarios": [
+    "agent_terminal_completion",
+    "budget_crash_probe_provenance",
+    "delayed_setup_h2_retries",
+    "dns_tls_stream_matrix",
+    "egress_escape_matrix",
+    "infrastructure_translation_matrix",
+    "mixed_transport_pacing",
+    "native_exception_binding",
+    "native_input_ipc_challenges",
+    "ownership_resource_failure_matrix",
+    "policy_budget_background_revocation",
+    "production_worker",
+    "queue_browser_watchdog_fairness",
+    "redirect_dns_host_scope",
+    "renderer_engine_recovery",
+    "revocation_failure_matrix",
+    "stream_redaction_matrix",
+    "terminal_races",
+    "unsafe_export_matrix"
+  ],
+  "observations": {
+    "build_identity": {
+      "facts": {
+        "images_unchanged": true,
+        "sources_unchanged": true
+      },
+      "status": "passed"
+    },
+    "exception_pauses_ordinary": {
+      "facts": {
+        "completed_substeps": [
+          "grant_bound",
+          "ordinary_paused",
+          "ordinary_released",
+          "wrong_job_rejected",
+          "expired_rejected",
+          "budget_settlement"
+        ],
+        "current_stage": "expired_rejected",
+        "pause_elapsed_s": 10.75,
+        "pending_substeps": []
+      },
+      "status": "passed"
+    }
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "passed_checks": [],
+  "protocol_version": 1,
+  "report_version": 1,
+  "shared_manifest": "fa891ad01e9480f94ca721fed79b4ab5446e5d95689c4cb93aaf68fa7544a2ab",
+  "source_manifest": "3deaaf53f55289fcb74740ac62f4dec4b1013b6ac7bb7c7bd72475d6b35c4ea2",
+  "started_at": "2026-11-15T11:50:34.397000+00:00"
+}

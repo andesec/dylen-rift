@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dylen PT — Live terminal and engagement rate control (trimmed)</title>
+  <style>
+    :root { color-scheme: light; --ink:#202832; --muted:#5a6572; --line:#dce2e8; --accent:#286e85; --paper:#fff; --wash:#f4f7f9; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--wash); color:var(--ink); font:16px/1.6 system-ui,sans-serif; }
+    main { max-width:1180px; margin:auto; padding:44px 32px 80px; background:var(--paper); }
+    h1 { font-size:34px; line-height:1.2; letter-spacing:-.025em; margin:8px 0 18px; }
+    h2 { margin:44px 0 14px; padding-top:18px; border-top:1px solid var(--line); font-size:25px; }
+    h3 { font-size:19px; margin:26px 0 10px; }
+    p { margin:10px 0; } li { margin:7px 0; }
+    a { color:var(--accent); } code { font:13px/1.5 ui-monospace,monospace; background:#edf1f4; padding:2px 4px; overflow-wrap:anywhere; }
+    pre { background:#edf1f4; padding:18px; white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.55 ui-monospace,monospace; }
+    pre code { padding:0; background:none; }
+    table { border-collapse:collapse; width:100%; font-size:14px; margin:14px 0 22px; }
+    th,td { text-align:left; vertical-align:top; border-bottom:1px solid var(--line); padding:11px 12px; }
+    th { background:var(--wash); font-weight:600; }
+    .eyebrow { color:var(--accent); font-size:13px; font-weight:650; letter-spacing:.06em; text-transform:uppercase; }
+    .note { border-left:3px solid var(--accent); padding:8px 18px; background:var(--wash); margin:14px 0; }
+    .muted { color:var(--muted); } .small { font-size:13px; }
+    nav { display:flex; flex-wrap:wrap; gap:8px 22px; margin:24px 0; font-size:14px; }
+    .mock-scroll { overflow-x:auto; margin:18px 0; }
+    .mock { width:1080px; min-height:590px; background:#101419; color:#dce4ec; font:13px/1.5 system-ui,sans-serif; border-radius:10px; overflow:hidden; border:1px solid #37414b; }
+    .mock .bar { padding:14px 18px; background:#171e25; display:flex; justify-content:space-between; border-bottom:1px solid #303943; }
+    .mock .body { display:grid; grid-template-columns:164px 1fr; min-height:542px; }
+    .mock aside { background:#151b22; border-right:1px solid #303943; padding:20px 14px; color:#98a9b8; }
+    .mock aside div { margin:14px 0; }
+    .mock .selected { color:#c0e5f0; }
+    .mock .content { padding:22px; }
+    .mock .columns { display:grid; grid-template-columns:1.2fr 1fr; gap:26px; min-height:158px; }
+    .mock .label { color:#99adbc; font-size:11px; text-transform:uppercase; letter-spacing:.07em; margin-bottom:12px; }
+    .mock .rule { border-top:1px solid #34404b; padding-top:12px; margin-top:12px; }
+    .mock .terminal { background:#080c10; border:1px solid #303943; margin-top:20px; }
+    .mock .toolbar { display:flex; align-items:center; justify-content:space-between; padding:10px 12px; background:#19212a; }
+    .mock .screen { padding:15px; min-height:160px; font:12px/1.75 ui-monospace,monospace; white-space:pre-wrap; }
+    .mock .pill { padding:3px 8px; border:1px solid #456476; border-radius:4px; color:#bce7f6; font-size:11px; }
+    .mock .control { display:inline-block; padding:5px 9px; border:1px solid #425463; border-radius:4px; margin-left:5px; color:#e3ecf3; }
+    .mock .attention { border-left:3px solid #e6b56e; padding:14px 18px; background:#272219; margin:20px 0; }
+    .mock .choice { border-top:1px solid #3f4345; padding:12px 0; }
+    .mock .faint { color:#98a9b8; }
+    .mock .field { display:inline-block; padding:6px 12px; border:1px solid #425463; border-radius:4px; margin-right:7px; background:#10161c; }
+    @media(max-width:700px) { main { padding:25px 18px; } h1 { font-size:27px; } table { font-size:12px; } th,td { padding:8px; } }
+    @media print { body,main { background:white; } main { max-width:none; padding:0; } nav { display:none; } .mock { transform-origin:top left; } h2,h3 { break-after:avoid; } tr { break-inside:avoid; } }
+  </style>
+</head>
+<body><main>
+  <div class="eyebrow">Trimmed feature plan · 16 November 2026</div>
+  <h1>Live terminal and engagement rate control</h1>
+  <div class="note"><strong>What this document is.</strong> A trimmed clone of the revision-2 specification. It keeps the product — decisions, runtime design, rate semantics, terminal contract, UI and remaining work. It removes the process that is not the feature: the acceptance-report lock, the A1–A17 matrix, verification-permission rules, the 35-point review, handoff prompts, research links and expected-file inventories. The full historical spec remains at <code>TODO/terminal-and-engagement-rate-control.html</code>.</div>
+  <div class="note"><strong>Status — 17 November 2026.</strong> All §7 items are implemented (code inspection only; no builds, tests, or live runs were executed). Process gates were removed earlier the same day: no <code>runtime/verification.json</code> lock, no practice grant. Target execution is enabled by Docker, the controlled images and a loaded policy.</div>
+  <nav><a href="#status">Status</a><a href="#decisions">Decisions</a><a href="#design">Runtime</a><a href="#rate">Rate</a><a href="#terminal">Terminal</a><a href="#ui">UI</a><a href="#work">Remaining</a><a href="#open">Open decisions</a><a href="#map">Code map</a></nav>
+
+  <h2 id="status">1. Where it stands</h2>
+  <table>
+    <tr><th>Area</th><th>Done</th><th>Remaining</th></tr>
+    <tr><td>Gateway boundary</td><td>Network-none workers (<code>--network none</code>), read-only root, dropped capabilities, loopback HTTP/DNS bridge, scoped gateway, pinned upstream connections, authenticated management relay, infrastructure denials. Delayed setup and HTTP/2 retry pacing are covered by lease scope: one exclusive lease per exchange, held across connection setup and released only on response/error; each redirect, retry, stream and WebSocket message takes its own slot.</td><td>None — feature complete.</td></tr>
+    <tr><td>Rate and budgets</td><td>Exact <code>{count, per}</code> policy, fair scheduler, block leases with migration <code>0007</code>, native one-run exception grants.</td><td>None — feature complete.</td></tr>
+    <tr><td>Execution routing</td><td>Shell, reviewed scripts, explicit HTTP, controlled browser, managed TCP and approved exports all route through Docker. Dead host runners removed; native-controller requirement documented in HOWTO and README.</td><td>None — feature complete.</td></tr>
+    <tr><td>Terminal and agent</td><td>PTY jobs, ownership handoff, native input review, absolute cursors, finalization, streaming redaction, restored snapshots with plain-text fallback, max-6 agent continuations.</td><td>None — feature complete.</td></tr>
+    <tr><td>UI</td><td>Controller, shared types, terminal dock, rate panel, exception and queue rendering.</td><td>None — feature complete.</td></tr>
+    <tr><td>Documentation</td><td>HOWTO terminal/rate section (with WebSocket limitation and native-controller requirement), README terminal/rate section, AGENTS restrictive-mechanisms rule, executor prompt, policy editor budget/rate guidance.</td><td>None — feature complete.</td></tr>
+  </table>
+
+  <h2 id="decisions">2. Decisions</h2>
+  <table>
+    <tr><th>Decision</th><th>Choice</th></tr>
+    <tr><td>Terminal renderer</td><td>xterm.js in the existing Electron/React desktop.</td></tr>
+    <tr><td>Interaction</td><td>User and agent can provide input; one input owner at a time with explicit handoff.</td></tr>
+    <tr><td>Execution</td><td>Docker-only for target-facing execution; native desktop and orchestration remain; no host fallback.</td></tr>
+    <tr><td>Allowance</td><td>One active engagement; all its targets, tools and processes share its allowance. Provider calls and internal communication are excluded.</td></tr>
+    <tr><td>Pacing</td><td>One upstream exchange at a time, then the configured interval; configurable per second or minute; no accumulated burst credit.</td></tr>
+    <tr><td>HTTPS</td><td>Inspect HTTPS in the controlled containers; trust the inspection authority there only.</td></tr>
+    <tr><td>Unsupported tool</td><td>Pause and offer supported alternatives, skip, or a one-run rate exception where scope enforcement remains possible.</td></tr>
+    <tr><td>Counted unit</td><td>Each outgoing HTTP request, upstream DNS question, WebSocket application message and managed TCP connect probe.</td></tr>
+    <tr><td>Initial setting</td><td>New engagements start at 1 request/second, visibly shown.</td></tr>
+    <tr><td>UI placement</td><td>Collapsible terminal dock below Discuss/Activity, with a command selector and Activity links.</td></tr>
+  </table>
+  <p><strong>Meaning of “all tools”:</strong> every app-launched execution path goes through the same runtime and capability decision. No tool is silently exempt. This is not a promise that every arbitrary executable or network protocol is runnable. An unsupported tool pauses; a rate exception never supplies an unscoped network route.</p>
+  <p>Preserve plan-first execution, independent permissions/autonomy, teaching via Discuss/Coach, evidence separate from narrative, and the existing total-request and response-size budgets. Do not introduce billing, multi-user orchestration, cross-engagement state reuse, general host automation, a new model provider, or a terminal-only execution path outside the dispatcher.</p>
+
+  <h2 id="design">3. Runtime design</h2>
+  <pre>Electron UI ⇄ guarded main/preload bridge ⇄ Python orchestration
+                                                 │
+                               ScopeGate → permissions → action record
+                                                 │
+                                          ExecutionRuntime
+                                ┌────────────────┴────────────────┐
+                       command/script workers              browser worker
+                       per approved action                 per engagement
+                       Docker network: none                Docker network: none
+                                └────────────────┬────────────────┘
+                               loopback HTTP/DNS bridges + authenticated
+                               Unix-socket transport through a Docker volume
+                                                 │
+                                  EngagementGateway (trusted container)
+                                  scope + permission + budget checks
+                                  shared send scheduler + audit
+                                                 │
+                                          approved target
+
+Model-provider calls and Postgres stay on the orchestration side.
+Workers cannot access provider keys, Postgres credentials, or the Docker socket.</pre>
+  <h3>3.1 Process and network ownership</h3>
+  <ul>
+    <li>One <code>ExecutionRuntime</code> per engagement owns jobs, the gateway and the browser worker, and tears them down. Desktop and console entry points share it.</li>
+    <li>Workers and the browser run with <code>--network none</code>. A loopback HTTP proxy and DNS listener relay over an authenticated Unix-domain socket to the gateway. A proxy-ignoring client has no alternate route.</li>
+    <li>Management uses a persistent <code>docker exec -i</code> relay carrying framed messages over stdin/stdout; the bootstrap secret travels on stdin, never argv, logs or renderer IPC. No host CDP, noVNC or management TCP port is published.</li>
+    <li>Workers receive a capability bound to engagement/action/generation. The bridge supervisor runs under a different UID, non-dumpable, with ptrace and proc access denied; tool capabilities are empty and no-new-privileges stays set.</li>
+    <li>Only the gateway has target egress, through one checked send path. It has no Docker socket, provider keys, database login or remote-command API.</li>
+    <li>Stage validated regular files into a size-limited tmpfs; reject symlinks, hardlinks, devices, sockets, FIFOs and traversal. Host file reads use one descriptor-relative opener (<code>O_NOFOLLOW|O_NONBLOCK</code>, fstat regular-file check, bounded read). Never mount the host workspace writable.</li>
+    <li>Explicit resource limits and export quotas; reviewed images; no host pip/Playwright provisioning. Exceeding a limit is a blocked outcome, not automatic growth.</li>
+    <li>Ownership uses a PostgreSQL session-level advisory lock keyed by engagement UUID plus a gateway generation lease. Orphan cleanup is label- and owner-scoped; a live owner is never cleaned up.</li>
+  </ul>
+  <h3>3.2 Gateway and supported traffic</h3>
+  <p>Use <strong>mitmproxy as the HTTP/TLS protocol engine</strong> inside a dedicated locked gateway image, with a narrow adapter for identity, policy and scheduling. Shared deterministic matching lives in <code>app/security/scope_rules.py</code> (standard library only) and is hashed into the handshake; a mismatch refuses readiness. The gateway owns the final per-request verdict from an immutable policy snapshot; the renderer supplies no rules.</p>
+  <table>
+    <tr><th>Traffic</th><th>Required behavior</th></tr>
+    <tr><td>HTTP/1.1 and HTTP/2</td><td>Inspect and authorize every request/stream. Prepare upstream connections before scheduling headers. Recheck redirects, retries and changed destinations; each request gets a separate slot.</td></tr>
+    <tr><td>HTTPS</td><td>Use the scoped ephemeral certificate chain (§3.4). Validate upstream certificates or an explicit target fingerprint grant. No blanket verification bypass.</td></tr>
+    <tr><td>DNS</td><td>Workers use the loopback resolver; the gateway uses explicit operator-configured resolver IPs, never Docker's <code>127.0.0.11</code>. One TTL cache and in-flight coalescer; pin the resolved address. Count only questions actually sent upstream.</td></tr>
+    <tr><td>WebSockets</td><td>Count the upgrade once and each outgoing application message. Ping/pong/close do not consume request slots; cap them and close on sustained excess.</td></tr>
+    <tr><td>HTTP/3, QUIC, raw sockets, other protocols</td><td>No silent pass-through. Return a typed unsupported-transport decision and offer a supported method or reviewed exception where an enforceable transport exists.</td></tr>
+    <tr><td>Opaque traffic with an exception</td><td>A narrowly scoped TCP relay only where host/IP, port and authorization are enforceable without payload inspection. No host networking or unrestricted tunnel.</td></tr>
+  </table>
+  <p>Bound proxy memory: no retained flow store; stream responses at the configured cap; cap request bodies; cap total live buffered payload; release completed flows. Reaching a cap records partial capture and incomplete coverage, not a complete response.</p>
+  <h3>3.3 Approval, scope and script integrity</h3>
+  <ul>
+    <li>Keep pre-action ScopeGate, the destructive ceiling and permissions, with hard-deny precedence corrected. A non-overridable infrastructure guard runs before scope overrides and again after resolution: gateway/control listeners, container control networks, Postgres, Docker DNS, cloud metadata and host control ports are denied. Scope expansions and rate grants cannot waive it.</li>
+    <li>Authorize the name first, resolve through the paced resolver, then authorize the pinned address/URL. If scope cannot be established, deny; never resolve arbitrary names as a fallback.</li>
+    <li>Apply method/path/body/state-change rules to every actual request. A command approval is not blanket permission for hidden destructive requests. Unexpected requests pause at the gateway and open the normal decision UI before any bytes reach the target.</li>
+    <li>Unsupported operations are detected before execution, not by sending them. A stopped tool needs a new run; never silently restart a partially executed action.</li>
+    <li>Return typed outcomes: synthetic status 599 plus an opaque request ID for gateway failures, an authenticated out-of-band failure event, and <code>source</code>/<code>completeness</code>/<code>request_ids</code>/<code>reason_code</code> metadata. A failed, local-gateway or incomplete observation cannot become a clean result; findings require correlated target proof.</li>
+    <li>Scripts run an immutable copy of the exact approved source hash. Child processes inherit the same boundary. A <code>dylen_net</code> helper is available in worker images; no helper call grants permission or a rate exemption.</li>
+  </ul>
+  <h3>3.4 Local targets and certificate trust</h3>
+  <ul>
+    <li>Logical localhost never silently means the gateway. Add an operator-reviewed binding: logical origin → exact host-reachable address and port, scope identity, expiry and policy fingerprint. <code>host.docker.internal</code> is blocked as a generic target. If a listener is host-loopback only, stop with setup instructions.</li>
+    <li>Bundled Juice Shop joins a separate lab network with an explicit name/address mapping; Postgres never joins it. Preserve original Host/SNI semantics; Chromium uses <code>--proxy-bypass-list=&lt;-loopback&gt;</code> with no DIRECT fallback.</li>
+    <li>Issue a short-lived engagement root and a constrained signing intermediate with critical DNS/IP name constraints and pathlen:0. The root key is discarded; signing material lives only in gateway tmpfs and is deleted on teardown. Rotate on scope change.</li>
+    <li>Workers receive a public trust bundle (system roots plus the engagement chain) via the standard certificate environment variables and the browser's supported store. Unsupported trust stores pause; the agent must not work around them with <code>-k</code>.</li>
+    <li>A self-signed/expired/mismatched target certificate requires native operator confirmation of one SHA-256 leaf fingerprint bound to origin, endpoint, session and expiry. Compare before sending application data on every connection; preserve the original chain in TLS evidence.</li>
+  </ul>
+  <h3>3.5 Trusted UI decisions</h3>
+  <ul>
+    <li>Treat renderer IPC as untrusted. Electron main validates sender/frame/origin, schema and a backend-issued challenge ID; the renderer channel has an explicit allowlist and rejects native approval-result frames. Rate/count exemptions, certificate trust, scope/policy expansion and executable terminal input use a native confirmation bound to a one-use digest. Cancel/closed means deny.</li>
+    <li>Sandbox on, context isolation on, node integration off; block unexpected navigation and new windows; production CSP with no inline script/eval.</li>
+    <li>Every agent terminal input is a fresh ask-mode decision bound to the input digest, cursor, purpose and owner revision. Operator input is staged and native-confirmed, not a raw key stream. Secrets use <code>secret_ref</code> resolved server-side.</li>
+    <li>Add a managed <code>TcpConnectAction</code>: explicit host, unique ports 1–65535 (max 1024), purpose and deadline. The gateway schedules each payload-free probe as one unit and reports open/refused/timeout/blocked. This is connect reachability, not scanning.</li>
+    <li>Raw scanning and proxy-ignoring binaries stay unavailable. Transparent/WireGuard routing is deferred. State the coverage loss in plans and reports.</li>
+  </ul>
+
+  <h2 id="rate">4. Rate semantics</h2>
+  <h3>4.1 Authoritative configuration</h3>
+  <pre><code># engagement.yaml, policy version 2
+version: 2
+rate_limit:
+  count: "60"        # exact decimal string, up to six fractional digits
+  per: minute        # second | minute
+# Existing scope, permissions, concurrency and total-budget fields remain.</code></pre>
+  <ul>
+    <li>Store exact <code>{count, per}</code> with Decimal/Fraction arithmetic. Reject nonfinite, nonpositive, exponent-form or overprecision input. Product range 1/minute to 100/second; no unlimited switch.</li>
+    <li>New policies default to count="1", per="second". Show exact units and derived spacing; round each nanosecond wait upward, with no binary-float drift or catch-up.</li>
+    <li>Version-1 policies derive the strictest effective constraint at the existing boundary and run at that rate without rewriting the file; a version-2 pair applies only on explicit save. Missing, conflicting or out-of-range constraints block target work for review.</li>
+    <li>YAML is authoritative; the old database rate column is a historical snapshot. Apply changes through the reviewed policy flow, synchronizing the gateway fingerprint before reopening dispatch.</li>
+  </ul>
+  <h3>4.2 Scheduler contract</h3>
+  <ul>
+    <li>One gateway-owned scheduler per engagement. Interval = period/count, in monotonic integer nanoseconds, rounded upward. Base the next instant on the latest dispatch handoff; never accumulate slots or catch up.</li>
+    <li>The guarantee is spacing between gateway dispatches, not arrival at the remote server. Authorization, budget reservation, logging and connection readiness happen before the forwarding boundary.</li>
+    <li>The scheduler owns the send callback and serializes the final handoff. HTTP/2 streams, fresh TLS connections and buffered flows must not batch previously granted permits into a burst.</li>
+    <li>Round-robin across ready parent jobs, FIFO within each. Child processes share the parent's queue and identity. Bounded queues (256 per engagement, 32 per job), bounded waits, and a separate connection-setup throttle that does not consume request units.</li>
+    <li>At stop/cancel/revocation, remove queued work before sending. A rate change recomputes from the last dispatch and the new interval. On restart, revoke old capabilities, clear unsent work, wait one interval, and do not reset the total budget.</li>
+  </ul>
+  <h3>4.3 Counting and budgets</h3>
+  <table>
+    <tr><th>Case</th><th>Accounting</th></tr>
+    <tr><td>Browser assets, script threads, subprocesses, retries, redirects</td><td>Each actual outgoing HTTP request consumes a slot and the shared total budget. One tool invocation is not one request.</td></tr>
+    <tr><td>DNS</td><td>Count actual gateway-to-resolver questions only; worker and gateway share one answer/cache. Show DNS and HTTP counts separately.</td></tr>
+    <tr><td>Managed TCP probe</td><td>One slot per explicit port probe; refused and timed-out attempts still count. Connection setup is separately throttled and recorded.</td></tr>
+    <tr><td>WebSocket</td><td>Upgrade consumes one slot; each outgoing application message consumes another.</td></tr>
+    <tr><td>Denied or canceled before dispatch</td><td>No rate slot consumed; release any unused budget reservation.</td></tr>
+    <tr><td>Dispatched but failed / uncertain</td><td>No refund. An uncertain reservation stays consumed and is marked uncertain.</td></tr>
+    <tr><td>Rate-exempt operation</td><td>Observable requests still count toward the budget; opaque traffic is marked uncounted and requires explicit disclosure and authorization.</td></tr>
+  </table>
+  <p>Use block budget leases, not a database round trip per send. <code>runtime_budget_leases</code> (migration <code>0007</code>) holds granted/settled credits with a <code>settled_sent + settled_unused ≤ granted</code> invariant. Issue up to min(8, remaining) credits under the engagement budget lock; settle sealed blocks idempotently; crash-uncertain credits stay consumed. Audit writes are serialized per engagement so the hash chain cannot fork.</p>
+  <h3>4.4 One-run exception contract</h3>
+  <p>The dialog shows the exact command or script hash, target constraints, why enforcement is unavailable, what remains enforceable, what cannot be counted, and the timeout. Choices: <strong>Use supported alternative</strong>, <strong>Skip</strong>, and <strong>Run once without rate cap</strong> when eligible. No default selection, no “always allow”, and no grant from the agent, auto mode or a generic rule.</p>
+  <pre><code>RateExceptionGrant {
+  exception_id, engagement_id, session_id, action_id, runtime_generation,
+  action_digest, source_sha256?, policy_fingerprint,
+  destinations, protocols, ports, expires_at,
+  waived_controls: ["rate"] | ["rate", "request_count"],
+  approved_by: "operator", approved_at
+}</code></pre>
+  <ul>
+    <li>Created only from the native-confirmed decision, bound to the worker identity and exact action digest. Requires an explicit 1–120 second wall timeout; missing or unbounded expiry is invalid. No automatic renewal.</li>
+    <li>Exceptions bypass only their named controls. Scope, excluded targets, identity constraints, the destructive ceiling, audit, response caps and command approvals remain.</li>
+    <li>Pause ordinary dispatch while an exception runs; afterwards revoke, close the exempt transport, wait one interval, then resume. The report must not claim the engagement stayed under its cap.</li>
+    <li>An incompatible tool with no supported relay cannot be made runnable by approval. Offer a reviewed replacement, such as a controlled TCP-connect check.</li>
+  </ul>
+
+  <h2 id="terminal">5. Terminal and agent contract</h2>
+  <h3>5.1 Job ownership and lifecycle</h3>
+  <p><code>start_job()</code> accepts a validated, approved action and returns a job. Normal jobs have a 600-second wall ceiling; exceptions use their stricter approved 1–120 second ceiling. It rejects missing or unbounded deadlines, arbitrary renderer Docker options, external mounts and environment dictionaries.</p>
+  <pre><code>Before start(): proposed → approved | denied | skipped (dispatcher-owned)
+Job states after approval:
+  preparing → running | stopping | blocked | error | timed_out | interrupted
+  running → stopping | completed | failed | timed_out | interrupted
+  stopping → canceled | interrupted | error
+Final: completed, failed, timed_out, interrupted, blocked, error, canceled
+
+Independent fields: input_owner=agent|operator; owner_revision;
+queued_count; in_flight_count; pending_decisions; waiting_reasons[]
+Requests: queued → preparing_transport → ready → dispatched → finished
+Any unsent request → canceled | blocked | expired; all terminal, no later send.
+Final job states reject input/network work. Retrying creates a newly approved job.</code></pre>
+  <ul>
+    <li>Linux PTY in the worker supervisor; terminal bytes travel over the existing engine bridge, process control stays in the backend. Agent-launched commands start with agent ownership; manual commands with operator ownership.</li>
+    <li>Launch the exact approved command in a fresh session with staged workspace, UTF-8 locale, <code>TERM=xterm-256color</code>, <code>PAGER=cat</code> and <code>GIT_PAGER=cat</code>. Stdout/stderr merge in the PTY.</li>
+    <li>Closing the dock hides it, not stop. Interrupt sends SIGINT to the foreground group. Stop revokes network capability and cancels queued requests first, then SIGTERM to the job/container and SIGKILL after two seconds. Descendants do not survive the action.</li>
+    <li>Session/engagement switch, exit and lost ownership revoke jobs and browser leases. A host watchdog owns the advisory-lock connection; the gateway lease expires after 15 seconds and renewal needs a fresh controller health acknowledgement.</li>
+    <li>Suspend revokes before sleep; resume marks stale jobs interrupted and requires explicit continuation. Engine restart cleans orphan containers and restores read-only completed output. Differentiate infrastructure interruption from target failure.</li>
+    <li>The browser worker preserves cookies/storage only within the engagement identity lifecycle; traffic is bound to an active browser action lease and revoked on completion.</li>
+  </ul>
+  <h3>5.2 Typed control messages and events</h3>
+  <p>Extend the existing JSON bridge. Job messages carry <code>engagement_id</code>, <code>session_id</code>, <code>job_id</code> and <code>generation</code>; engine events add a monotonic job <code>seq</code>. Client commands carry a unique <code>command_id</code> for duplicate rejection and acknowledgement.</p>
+  <table>
+    <tr><th>Direction / type</th><th>Payload and behavior</th></tr>
+    <tr><td>UI → terminal_submit</td><td>Command and purpose; creates a normal ShellAction for review. A saved script uses RunScriptAction and its source hash.</td></tr>
+    <tr><td>UI → terminal_input_request</td><td>Staged text or secret_ref, owner_revision, cursor and command_id. Requests a decision; is not executable input.</td></tr>
+    <tr><td>UI → terminal_resize</td><td>Integer cols 20–400, rows 5–200; coalesced and applied to the PTY.</td></tr>
+    <tr><td>UI → terminal_control</td><td>take_control, return_to_agent, interrupt, stop or subscribe; ownership changes increment owner_revision atomically.</td></tr>
+    <tr><td>Engine → terminal_started / output / state / finished</td><td>Redacted command, dimensions, owner, sanitized sequence-tagged data, final state, exit/signal, durations, truncation and evidence reference. Exactly one finalization is persisted.</td></tr>
+    <tr><td>Engine → rate_status</td><td>Canonical rate pair, derived spacing, per-job queue counts, confirmed/reserved/uncertain budget, DNS/setup counters, waiting reasons, generation and fingerprint.</td></tr>
+    <tr><td>Engine → command_ack / snapshot</td><td>Applied/rejected command_id with generic reason; subscription snapshot plus last seq for safe reconnection.</td></tr>
+  </table>
+  <p>Input is capped at 16 KiB; control messages at 64 KiB; output frames at 4 KiB with at most 16 KiB per 50 ms tick and a 128 KiB outbound queue. One priority writer drains control/approval/stop before output; apply read backpressure between PTY and headless state rather than dropping bytes. Renderer delivery may skip frames because main retains every accepted byte and can send a serialized snapshot.</p>
+  <h3>5.3 Agent continuation and plans</h3>
+  <ul>
+    <li>ShellAction and RunScriptAction launch a job and return a running observation while active; a fast exit may return a final observation. A running job stays the current plan step until it exits.</li>
+    <li>Add TerminalAction operations read, wait, input, interrupt and stop, with job_id, generation and cursor. Input carries owner_revision, purpose and either text or secret_ref, and creates a fresh ask-mode decision. Add TcpConnectAction as in §3.5.</li>
+    <li><code>read</code> returns at most 4,000 characters of plain text with ANSI removed and a new cursor. <code>wait</code> returns only on the requested condition, an approval/ownership change, stop or deadline. Never invoke the model on every chunk.</li>
+    <li>Maximum six automatic model continuations per job, within the existing model/turn budget. At the limit, keep the tool running and stop automatic model/input work; completion still finalizes evidence without an extra call.</li>
+    <li>Take control stops agent writes and automatic next-step execution while leaving the program running. Return to agent supplies the current cursor and state and never repeats previous input.</li>
+  </ul>
+  <h3>5.4 Output, privacy and replay</h3>
+  <ul>
+    <li>Decode UTF-8 and sanitize before any untrusted display, model or log boundary. Match registered secrets and credential patterns on a normalized view that removes ANSI and tracks carriage-return edits. After 100 ms, render a redaction marker for unresolved sensitive bytes and keep suppressing that token; never flush possible secret bytes raw. Ordinary password prompts stay visible.</li>
+    <li>Preserve supported terminal drawing, but disable clipboard writes, automatic link/file opening and executable escape handlers. Only explicit user activation opens approved http/https URLs.</li>
+    <li>No raw stdin persistence; record actor, timestamp, byte count and operation only. Credential input uses secret references and is never model-visible by default. State the limitation that unknown obfuscated secrets are not detectable.</li>
+    <li>Retain at most the existing 1,000,000-byte sanitized output cap per action and 10,000 scrollback lines. Continue draining after the cap, emit one truncation marker, and coalesce UI frames at up to 20 updates/second.</li>
+    <li>Keep sanitized headless xterm state in Electron main with the serialize addon, matching renderer dimensions. On reload send reset, full screen/modes/cursor and a sequence barrier, then frames. Completed history is read-only; replay cannot execute input or escapes. If a checkpoint is missing or incompatible, show the plain-text log with an explicit unavailable label.</li>
+  </ul>
+
+  <h2 id="ui">6. UI</h2>
+  <p>Static design references, not a running prototype. Desktop scale is 1080 px. Use the app's existing theme variables, font stack, accent and choice-panel styling.</p>
+  <div class="mock-scroll"><div class="mock" role="img" aria-label="Desktop mockup with Discuss, Activity and a live terminal dock">
+    <div class="bar"><span>Dylen Pen Tester · Authorized practice engagement</span><span class="pill">60 requests/min · Illustrative state</span></div>
+    <div class="body"><aside><strong>DYLEN</strong><div class="selected">Discuss</div><div>Coverage</div><div class="rule">Engagements</div><div class="selected">Practice application</div><div>Policy · Help</div></aside>
+      <div class="content"><div class="columns"><div><div class="label">Discuss</div><p>Checking the observed endpoints. Each request shares this engagement's allowance.</p><p class="faint">You can take control of the running command below.</p></div><div><div class="label">Activity</div><p>Inspect response headers <span class="pill">Running</span></p><div class="rule faint">Action #42 · Open terminal</div></div></div>
+        <div class="terminal"><div class="toolbar"><span>Terminal · Action #42 ▾</span><span><span class="pill">Agent has input</span><span class="control">Take control</span><span class="control">Interrupt</span><span class="control">Stop</span></span></div>
+          <div class="screen">$ python inspect_headers.py
+Checking the approved endpoints…
+[1/3] /catalog    200
+[2/3] /help       200
+<span class="faint">Waiting for the next request slot · 1 queued</span>
+▌</div><div class="toolbar"><span class="faint">1 request/second · Shared with browser and scripts</span><span class="faint">Hide terminal</span></div></div>
+        <div class="rule faint">Ask Coach why this step matters…</div>
+      </div></div></div></div>
+  <div class="mock-scroll"><div class="mock" role="img" aria-label="Desktop policy and explicit one-run rate exception mockup">
+    <div class="bar"><span>Engagement policy</span><span class="pill">Target actions paused</span></div>
+    <div class="body"><aside><strong>DYLEN</strong><div>Discuss</div><div>Coverage</div><div class="selected">Policy</div></aside><div class="content">
+      <div class="label">Request rate</div><span class="field">60</span><span class="field">requests / minute ▾</span><span class="faint">One slot each second, including DNS and connect probes.</span>
+      <div class="attention"><strong>This run cannot keep the configured request rate</strong><p>The tool requires a scoped transport whose individual requests cannot be counted. No target traffic has been released for this blocked operation.</p><p class="faint">Show exact command, approved target, source hash when applicable, and timeout here. Scope checks remain mandatory.</p>
+        <div class="choice"><strong>Use supported alternative</strong><br><span class="faint">Review the proposed controlled method before starting it.</span></div>
+        <div class="choice"><strong>Skip</strong><br><span class="faint">Keep this step marked skipped with its reason.</span></div>
+        <div class="choice"><strong>Run once without rate cap</strong><br><span class="faint">Only shown when the remaining scope and safety constraints can be enforced. If requests are uncountable, disclose that the request-count budget is also waived for this run.</span></div>
+      </div><p class="faint">No persistent permission is created by this choice.</p>
+    </div></div></div></div>
+  <ul>
+    <li>Dock with resizable height, command selector, status, input owner and explicit controls. Open it automatically when a job starts without stealing keyboard focus from Discuss. Activity's “Open terminal” selects the matching job.</li>
+    <li>Rate waiting is normal progress: show queue state in the dock and compact engagement status. Approval waiting is a prominent accent decision panel. Show a plain recovery panel when Docker/gateway is unavailable; permit reading sessions and planning while target execution is blocked.</li>
+    <li>Hide the terminal when unused; keep Discuss/Activity as the learning surface. Do not duplicate output in Discuss or label routine output “evidence”; only the finalized evidence record gets that label.</li>
+    <li>Accessible names and tooltips on every icon; visible focus. Keep Take control, Return to agent, Stop and exception choices in text. No global shortcuts that capture typing outside the focused terminal.</li>
+  </ul>
+
+  <h2 id="work">7. Completed 17 November 2026</h2>
+  <h3>7.1 Product</h3>
+  <ul>
+    <li>Delayed connection setup and HTTP/2 retry pacing — covered by existing lease scope (<code>FairSendScheduler</code> grants one exclusive lease per exchange; the gateway holds it across setup and releases only on response/error in <code>_finish</code>; each redirect, retry, stream and WebSocket message takes its own slot). No code change needed.</li>
+    <li>Browser WebSocket path — recorded as an explicit product limitation (HOWTO, README): the controlled browser closes WebSocket connections with recorded blocked coverage instead of relaying them; ping/pong/close frames are never counted.</li>
+    <li>Compose-contained controller — resolved as documented native-controller requirement (HOWTO, README); the host Docker socket is not exposed.</li>
+  </ul>
+  <h3>7.2 Documentation and cleanup</h3>
+  <ul>
+    <li>README terminal/rate section and policy editor budget/rate guidance added.</li>
+    <li>Dead host runners removed (<code>run_shell</code>, <code>run_workspace_script</code> plus <code>_execute_script</code>, <code>RUNNERS</code> and their now-unused imports).</li>
+  </ul>
+
+  <h2 id="open">8. Decisions</h2>
+  <table>
+    <tr><th>Decision</th><th>Outcome</th></tr>
+    <tr><td>Compose-contained controller</td><td>Resolved 17 November 2026: documented native-controller requirement; host Docker socket not exposed.</td></tr>
+  </table>
+
+  <h2 id="map">9. Code map</h2>
+  <p class="small muted">Primary implementation locations, for orientation only.</p>
+  <p class="files"><code>app/runtime/execution.py</code> <code>app/runtime/gateway.py</code> <code>app/runtime/gateway_service.py</code> <code>app/runtime/worker.py</code> <code>app/runtime/worker_bridge.py</code> <code>app/runtime/browser.py</code> <code>app/runtime/dns.py</code> <code>app/runtime/tls.py</code> <code>app/runtime/watchdog.py</code> <code>app/security/rate_limit.py</code> <code>app/security/rate_exceptions.py</code> <code>app/security/scope_rules.py</code> <code>app/security/infrastructure.py</code> <code>app/security/redaction.py</code> <code>app/tools/dispatch.py</code> <code>app/agent/executor.py</code> <code>app/ui/desktop_bridge.py</code> <code>desktop/src/main/index.ts</code> <code>desktop/src/main/terminalState.ts</code> <code>desktop/src/renderer/src/hooks/useTerminalWorkspace.ts</code> <code>desktop/src/renderer/src/components/TerminalDock.tsx</code> <code>desktop/src/renderer/src/components/RateLimitControl.tsx</code></p>
+
+</main></body>
+</html>

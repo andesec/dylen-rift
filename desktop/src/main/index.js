@@ -1,89 +1,94 @@
-var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
-    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
-    return new (P || (P = Promise))(function (resolve, reject) {
-        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
-        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
-        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
-        step((generator = generator.apply(thisArg, _arguments || [])).next());
-    });
-};
-var __generator = (this && this.__generator) || function (thisArg, body) {
-    var _ = { label: 0, sent: function() { if (t[0] & 1) throw t[1]; return t[1]; }, trys: [], ops: [] }, f, y, t, g = Object.create((typeof Iterator === "function" ? Iterator : Object).prototype);
-    return g.next = verb(0), g["throw"] = verb(1), g["return"] = verb(2), typeof Symbol === "function" && (g[Symbol.iterator] = function() { return this; }), g;
-    function verb(n) { return function (v) { return step([n, v]); }; }
-    function step(op) {
-        if (f) throw new TypeError("Generator is already executing.");
-        while (g && (g = 0, op[0] && (_ = 0)), _) try {
-            if (f = 1, y && (t = op[0] & 2 ? y["return"] : op[0] ? y["throw"] || ((t = y["return"]) && t.call(y), 0) : y.next) && !(t = t.call(y, op[1])).done) return t;
-            if (y = 0, t) op = [op[0] & 2, t.value];
-            switch (op[0]) {
-                case 0: case 1: t = op; break;
-                case 4: _.label++; return { value: op[1], done: false };
-                case 5: _.label++; y = op[1]; op = [0]; continue;
-                case 7: op = _.ops.pop(); _.trys.pop(); continue;
-                default:
-                    if (!(t = _.trys, t = t.length > 0 && t[t.length - 1]) && (op[0] === 6 || op[0] === 2)) { _ = 0; continue; }
-                    if (op[0] === 3 && (!t || (op[1] > t[0] && op[1] < t[3]))) { _.label = op[1]; break; }
-                    if (op[0] === 6 && _.label < t[1]) { _.label = t[1]; t = op; break; }
-                    if (t && _.label < t[2]) { _.label = t[2]; _.ops.push(op); break; }
-                    if (t[2]) _.ops.pop();
-                    _.trys.pop(); continue;
-            }
-            op = body.call(thisArg, _);
-        } catch (e) { op = [6, e]; y = 0; } finally { f = t = 0; }
-        if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true };
-    }
-};
-var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
-    if (pack || arguments.length === 2) for (var i = 0, l = from.length, ar; i < l; i++) {
-        if (ar || !(i in from)) {
-            if (!ar) ar = Array.prototype.slice.call(from, 0, i);
-            ar[i] = from[i];
-        }
-    }
-    return to.concat(ar || Array.prototype.slice.call(from));
-};
-import { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, shell } from 'electron';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
 import * as fs from 'fs';
 import { PythonBridge } from './pythonBridge';
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = dirname(__filename);
+import { TerminalState } from './terminalState';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+// Keep saved renderer preferences in their existing directory across the rebrand.
+const userDataPath = resolve(app.getPath('appData'), 'Dylen Pen Tester');
+fs.mkdirSync(userDataPath, { recursive: true });
+app.setPath('userData', userDataPath);
+
 // Ensure app identity is established before ready
-app.name = 'Dylen Pen Tester';
-app.setName('Dylen Pen Tester');
-var mainWindow = null;
-var pythonBridge = null;
+app.name = 'Dylen Rift';
+app.setName('Dylen Rift');
+let mainWindow = null;
+let pythonBridge = null;
+const terminalState = new TerminalState();
+const RENDERER_ENGINE_MESSAGES = new Set([
+    'action', 'ready', 'get_catalogs', 'get_sessions', 'refresh_sessions', 'policy_edit', 'help', 'status',
+    'workspace_files', 'workspace_read', 'workspace_save', 'script_question', 'workspace_run', 'policy_propose',
+    'resume_session', 'new_session', 'set_thinking_level', 'set_model', 'set_permission', 'set_mode', 'set_experience',
+    'pause', 'stop', 'resume_state', 'response', 'restart_engine', 'terminal_submit', 'terminal_input_request',
+    'terminal_resize', 'terminal_control', 'rate_policy_review', 'rate_exception_review',
+]);
+function trustedRenderer(event) {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame)
+        return false;
+    try {
+        const source = new URL(event.senderFrame.url);
+        if (source.protocol === 'file:')
+            return true;
+        const dev = process.env.VITE_DEV_SERVER_URL;
+        return !!dev && source.origin === new URL(dev).origin;
+    }
+    catch {
+        return false;
+    }
+}
+async function confirmTrustedDecision(request) {
+    if (!mainWindow || mainWindow.isDestroyed())
+        return request.cancel_key;
+    if (!/^[a-f0-9]{32}$/.test(request.challenge_id) || !/^[a-f0-9]{64}$/.test(request.digest) || !Array.isArray(request.choices) || request.choices.length < 1 || request.choices.length > 3) {
+        return request.cancel_key;
+    }
+    const choices = request.choices.filter((choice) => choice && typeof choice.key === 'string' && typeof choice.label === 'string');
+    if (choices.length !== request.choices.length || !choices.some((choice) => choice.key === request.cancel_key))
+        return request.cancel_key;
+    const cancelId = choices.findIndex((choice) => choice.key === request.cancel_key);
+    const result = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: request.title.slice(0, 120),
+        message: request.message.slice(0, 500),
+        detail: request.detail?.slice(0, 4000),
+        buttons: choices.map((choice) => choice.label.slice(0, 120)),
+        cancelId,
+        defaultId: cancelId,
+        noLink: true,
+    });
+    return choices[result.response]?.key ?? request.cancel_key;
+}
 function setupMenu() {
-    var _this = this;
-    var isMac = process.platform === 'darwin';
-    var template = __spreadArray(__spreadArray([], (isMac
-        ? [
-            {
-                label: 'Dylen Pen Tester',
-                submenu: [
-                    { role: 'about', label: 'About Dylen Pen Tester' },
-                    { type: 'separator' },
-                    { role: 'services' },
-                    { type: 'separator' },
-                    { role: 'hide', label: 'Hide Dylen Pen Tester' },
-                    { role: 'hideOthers' },
-                    { role: 'unhide' },
-                    { type: 'separator' },
-                    { role: 'quit', label: 'Quit Dylen Pen Tester' },
-                ],
-            },
-        ]
-        : []), true), [
+    const isMac = process.platform === 'darwin';
+    const template = [
+        ...(isMac
+            ? [
+                {
+                    label: 'Dylen Rift',
+                    submenu: [
+                        { role: 'about', label: 'About Dylen Rift' },
+                        { type: 'separator' },
+                        { role: 'services' },
+                        { type: 'separator' },
+                        { role: 'hide', label: 'Hide Dylen Rift' },
+                        { role: 'hideOthers' },
+                        { role: 'unhide' },
+                        { type: 'separator' },
+                        { role: 'quit', label: 'Quit Dylen Rift' },
+                    ],
+                },
+            ]
+            : []),
         {
             label: 'File',
             submenu: [
                 {
                     label: 'New Engagement',
                     accelerator: 'CmdOrCtrl+N',
-                    click: function () {
-                        mainWindow === null || mainWindow === void 0 ? void 0 : mainWindow.webContents.send('menu-action', 'new_session');
+                    click: () => {
+                        mainWindow?.webContents.send('menu-action', 'new_session');
                     },
                 },
                 { type: 'separator' },
@@ -92,24 +97,25 @@ function setupMenu() {
         },
         {
             label: 'Edit',
-            submenu: __spreadArray([
+            submenu: [
                 { role: 'undo' },
                 { role: 'redo' },
                 { type: 'separator' },
                 { role: 'cut' },
                 { role: 'copy' },
-                { role: 'paste' }
-            ], (isMac
-                ? [
-                    { role: 'pasteAndMatchStyle' },
-                    { role: 'delete' },
-                    { role: 'selectAll' },
-                ]
-                : [
-                    { role: 'delete' },
-                    { type: 'separator' },
-                    { role: 'selectAll' },
-                ]), true),
+                { role: 'paste' },
+                ...(isMac
+                    ? [
+                        { role: 'pasteAndMatchStyle' },
+                        { role: 'delete' },
+                        { role: 'selectAll' },
+                    ]
+                    : [
+                        { role: 'delete' },
+                        { type: 'separator' },
+                        { role: 'selectAll' },
+                    ]),
+            ],
         },
         {
             label: 'View',
@@ -127,46 +133,40 @@ function setupMenu() {
         },
         {
             label: 'Window',
-            submenu: __spreadArray([
+            submenu: [
                 { role: 'minimize' },
-                { role: 'zoom' }
-            ], (isMac
-                ? [
-                    { type: 'separator' },
-                    { role: 'front' },
-                    { type: 'separator' },
-                    { role: 'window' },
-                ]
-                : [{ role: 'close' }]), true),
+                { role: 'zoom' },
+                ...(isMac
+                    ? [
+                        { type: 'separator' },
+                        { role: 'front' },
+                        { type: 'separator' },
+                        { role: 'window' },
+                    ]
+                    : [{ role: 'close' }]),
+            ],
         },
         {
             role: 'help',
             submenu: [
                 {
-                    label: 'Dylen Pen Tester Documentation',
-                    click: function () { return __awaiter(_this, void 0, void 0, function () {
-                        return __generator(this, function (_a) {
-                            switch (_a.label) {
-                                case 0: return [4 /*yield*/, shell.openExternal('https://github.com/andesec/dylen-pt')];
-                                case 1:
-                                    _a.sent();
-                                    return [2 /*return*/];
-                            }
-                        });
-                    }); },
+                    label: 'Dylen Rift Documentation',
+                    click: async () => {
+                        await shell.openExternal('https://github.com/andesec/dylen-pt');
+                    },
                 },
             ],
         },
-    ], false);
-    var menu = Menu.buildFromTemplate(template);
+    ];
+    const menu = Menu.buildFromTemplate(template);
     Menu.setApplicationMenu(menu);
 }
 function createWindow() {
-    var cjsPreload = resolve(__dirname, '../preload/index.cjs');
-    var jsPreload = resolve(__dirname, '../preload/index.js');
-    var preloadPath = fs.existsSync(cjsPreload) ? cjsPreload : jsPreload;
-    // Resolve logo icon for window and dock (standard macOS padded ocean-dark icon)
-    var iconPath = resolve(__dirname, '../../build/icon.png');
+    const cjsPreload = resolve(__dirname, '../preload/index.cjs');
+    const jsPreload = resolve(__dirname, '../preload/index.js');
+    const preloadPath = fs.existsSync(cjsPreload) ? cjsPreload : jsPreload;
+    // Use the Rift icon for the native window and Dock.
+    const iconPath = resolve(__dirname, '../../build/icon.png');
     if (process.platform === 'darwin' && app.dock) {
         app.dock.setIcon(iconPath);
     }
@@ -176,7 +176,7 @@ function createWindow() {
         height: 900,
         minWidth: 900,
         minHeight: 600,
-        title: 'Dylen Pen Tester',
+        title: 'Dylen Rift',
         backgroundColor: '#0d1117',
         titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
         trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 16 } : undefined,
@@ -185,13 +185,39 @@ function createWindow() {
         icon: iconPath,
         webPreferences: {
             preload: preloadPath,
-            sandbox: false,
+            sandbox: true,
             nodeIntegration: false,
             contextIsolation: true,
         },
     });
+    const devServer = process.env.VITE_DEV_SERVER_URL;
+    let connectSource = "'self'";
+    if (devServer) {
+        const devUrl = new URL(devServer);
+        const websocketUrl = `${devUrl.protocol === 'https:' ? 'wss:' : 'ws:'}//${devUrl.host}`;
+        connectSource = `'self' ${websocketUrl}`;
+    }
+    const contentSecurityPolicy = [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        `connect-src ${connectSource}`,
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-src 'none'",
+        "frame-ancestors 'none'",
+    ].join('; ');
+    mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+        callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [contentSecurityPolicy] } });
+    });
     // Keep macOS native window controls, shadow, and frame theme synced with renderer
-    ipcMain.on('set-theme-mode', function (_event, isDark) {
+    ipcMain.removeAllListeners('set-theme-mode');
+    ipcMain.on('set-theme-mode', (event, isDark) => {
+        if (!trustedRenderer(event) || typeof isDark !== 'boolean')
+            return;
         if (process.platform === 'darwin') {
             nativeTheme.themeSource = isDark ? 'dark' : 'light';
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -199,20 +225,25 @@ function createWindow() {
             }
         }
     });
-    if (process.env.VITE_DEV_SERVER_URL) {
-        mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+    if (devServer) {
+        mainWindow.loadURL(devServer);
     }
     else {
         mainWindow.loadFile(resolve(__dirname, '../renderer/index.html'));
     }
-    pythonBridge = new PythonBridge(mainWindow);
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    mainWindow.webContents.on('will-navigate', (event, url) => {
+        if (url !== mainWindow?.webContents.getURL())
+            event.preventDefault();
+    });
+    pythonBridge = new PythonBridge(mainWindow, confirmTrustedDecision, (event) => terminalState.apply(event));
     pythonBridge.start();
-    mainWindow.webContents.on('did-finish-load', function () {
+    mainWindow.webContents.on('did-finish-load', () => {
         if (pythonBridge) {
             pythonBridge.replayCachedEvents();
         }
     });
-    mainWindow.on('closed', function () {
+    mainWindow.on('closed', () => {
         mainWindow = null;
         if (pythonBridge) {
             pythonBridge.kill();
@@ -220,15 +251,17 @@ function createWindow() {
         }
     });
 }
-app.whenReady().then(function () {
+app.whenReady().then(() => {
     createWindow();
-    app.on('activate', function () {
+    powerMonitor.on('suspend', () => pythonBridge?.send({ type: 'runtime_suspend' }));
+    powerMonitor.on('resume', () => pythonBridge?.send({ type: 'runtime_resume' }));
+    app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
             createWindow();
         }
     });
 });
-app.on('window-all-closed', function () {
+app.on('window-all-closed', () => {
     if (pythonBridge) {
         pythonBridge.kill();
     }
@@ -236,8 +269,20 @@ app.on('window-all-closed', function () {
         app.quit();
     }
 });
-ipcMain.on('send-to-engine', function (_event, payload) {
-    if (pythonBridge) {
-        pythonBridge.send(payload);
+ipcMain.on('send-to-engine', (event, payload) => {
+    if (!trustedRenderer(event) || !payload || typeof payload !== 'object' || Array.isArray(payload))
+        return;
+    const type = payload.type;
+    if (typeof type !== 'string' || !RENDERER_ENGINE_MESSAGES.has(type) || type === 'trusted_decision_result')
+        return;
+    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > 65536)
+        return;
+    if (type === 'terminal_resize') {
+        const data = payload;
+        if (typeof data.job_id === 'string' && typeof data.generation === 'string' && typeof data.rows === 'number' && typeof data.cols === 'number') {
+            terminalState.resize(data.job_id, data.generation, data.rows, data.cols);
+        }
     }
+    pythonBridge?.send(payload);
 });
+app.on('before-quit', () => terminalState.dispose());

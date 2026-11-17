@@ -1,12 +1,13 @@
 PYTHON ?= python3
 COMPOSE ?= docker compose
 IMAGE ?= dylen-pt
+GATEWAY_IMAGE ?= dylen-pt-gateway
 ENTRYPOINT ?= app
 
 .DEFAULT_GOAL := help
 
 .PHONY: help install dev tui cli run dev-stop lint format format-check fix typecheck test cl clean \
-        hooks-install up docker-build docker-up docker-run docker-shell security-sca security-sast gp
+        hooks-install up runtime-build docker-build docker-up docker-run docker-shell security-sca security-sast gp
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -24,13 +25,13 @@ dev: ## Run the desktop app
 		echo "Installing desktop app dependencies..."; \
 		npm --prefix desktop install; \
 	fi; \
-	echo "Starting dylen-pt desktop app..."; \
+	echo "Starting Dylen Rift desktop app..."; \
 	npm --prefix desktop run dev
 
 tui: cli ## Run the terminal console UI
 cli: ## Run the terminal console UI
 	@set -a; [ -f .env ] && . ./.env; set +a; \
-	echo "Starting dylen-pt terminal TUI..."; \
+	echo "Starting Dylen Rift terminal TUI..."; \
 	uv run python -m $(ENTRYPOINT)
 
 run: install ## Install dependencies, then run desktop app
@@ -83,13 +84,16 @@ hooks-install: ## Install git hooks
 	@chmod +x .githooks/pre-commit 2>/dev/null || true
 	@echo "OK: core.hooksPath set to .githooks"
 
-up: ## Build and run everything (Postgres + browser + app console + Juice Shop)
+up: runtime-build ## Build and run everything (Postgres + browser + app console + Juice Shop)
 	@set -a; [ -f .env ] && . ./.env; set +a; \
 	COMPOSE_PROFILES="$${COMPOSE_PROFILES-juice-shop}" \
 	$(COMPOSE) up --build --attach app
 
-docker-build: ## Build the Docker image
-	docker build -t $(IMAGE) .
+runtime-build: ## Build the controlled worker and pinned gateway images
+	docker build --target production -t $(IMAGE):latest .
+	docker build --target gateway -t $(GATEWAY_IMAGE):latest .
+
+docker-build: runtime-build ## Build the controlled runtime images
 
 docker-up: ## Start browser + Postgres in the background
 	$(COMPOSE) up -d --build

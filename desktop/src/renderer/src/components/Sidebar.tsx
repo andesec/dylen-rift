@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { SidebarSimple as PanelLeftClose, Plus, ChatCircle as MessageSquare, ListChecks as CheckSquare2, MagnifyingGlass as Search, ArrowsClockwise as RefreshCw, UserCircle, Question as CircleHelp } from '@phosphor-icons/react';
-import dylenLogo from '../assets/logo/ocean-light.png';
+import dylenLogo from '../assets/logo/rift.png';
 
 export interface SessionThread {
   id: string;
@@ -37,7 +37,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, sessi
       <div className="sidebar-titlebar app-region-drag">
         <button type="button" className="icon-button app-region-no-drag" onClick={onCollapse} aria-label="Collapse sidebar" title="Collapse sidebar"><PanelLeftClose size={16} /></button>
       </div>
-      <div className="sidebar-brand"><img src={dylenLogo} alt="" /><span>Dylen Pen Tester</span></div>
+      <div className="sidebar-brand"><img src={dylenLogo} alt="" /><span>Dylen Rift</span></div>
       <div className="sidebar-navigation">
         <button type="button" onClick={onNewSession} className="new-engagement"><Plus size={16} />New engagement</button>
         <nav aria-label="Workspace">

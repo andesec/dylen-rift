@@ -19,6 +19,7 @@ from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
+from pydantic_ai.exceptions import ModelHTTPError
 from rich import box
 from rich.panel import Panel
 from rich.table import Table
@@ -40,7 +41,7 @@ from app.agent.compaction import (
 )
 from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.discuss import build_discuss_agent, render_discuss_context
-from app.agent.executor import MatrixSummary, build_executor_agent, execute_plan, run_test_matrix
+from app.agent.executor import MatrixSummary, build_executor_agent, drive_terminal_job, execute_plan, run_test_matrix
 from app.agent.onboarding import build_onboarding_agent, draft_to_document
 from app.agent.prompts import UNIFIED_SYSTEM_PROMPT, load_prompt, render_scope
 from app.agent.research import build_research_agent, generate_research_plan
@@ -71,6 +72,7 @@ from app.db import Database
 from app.engagement.models import Engagement, ScopeDocument, ScopeTarget
 from app.engagement.onboarding import (
     build_gate,
+    clarify_wildcard_scope,
     collect_scope,
     confirm_authorization,
     offer_save,
@@ -83,6 +85,8 @@ from app.providers.catalog import MODEL_CATALOG, resolve_model_id
 from app.providers.factory import build_request_settings
 from app.security.permissions import PermissionEngine, PermissionRuleSpec
 from app.security.policy import (
+    LocalTargetBinding,
+    TlsFingerprintTrust,
     DiscoveryPolicy,
     engagement_policy_path,
     global_policy_path,
@@ -153,7 +157,7 @@ COMMAND_SUMMARY = {
     "/resume": "resume paused tests or switch session",
     "/coach": "ask mentor for explanation, guidance, or steering",
     "/help": "show this help",
-    "/exit": "exit dylen-pt",
+    "/exit": "exit Dylen Rift",
 }
 
 
@@ -161,6 +165,8 @@ class PolicyChangeProposal(BaseModel):
     """Structured, reviewable adjustment suggested from an operator request."""
 
     reason: str
+    local_target_bindings: list[LocalTargetBinding] | None = None
+    tls_fingerprint_trust: list[TlsFingerprintTrust] | None = None
     max_concurrency: int | None = None
     min_interval_seconds: float | None = None
     max_auto_requests: int | None = None
@@ -188,7 +194,27 @@ class PolicyChangeProposal(BaseModel):
 MISSING_KEY_MESSAGE = "Model provider is not configured. Set OPENCODE_API_KEY to continue."
 FAILURE_MESSAGE = "Something went wrong. Check the session log and try again."
 ONBOARDING_TURNS = 20
+RESEARCH_FINISHED_STATUSES = {"done", "skipped", "skipped_by_user"}
 _SCOPE_SUFFIXES = {".json", ".yaml", ".yml", ".csv"}
+
+
+def _failure_message(error: Exception, fallback: str = FAILURE_MESSAGE) -> str:
+    """Explain provider HTTP failures without exposing response bodies."""
+    if isinstance(error, ModelHTTPError):
+        if error.status_code == 401:
+            if isinstance(error.body, dict) and error.body.get("code") == "api_key_expired":
+                return "Your OpenCode API key has expired. Create a new key in OpenCode Console, replace OPENCODE_API_KEY in your configuration, then restart the app."
+            return "OpenCode rejected your API key. Check OPENCODE_API_KEY in your configuration, replace it with a valid key, then restart the app."
+        if error.status_code in {400, 404}:
+            return f"OpenCode rejected the model request (HTTP {error.status_code}). Check the selected model with /model and your OpenCode Go configuration."
+        if error.status_code == 403:
+            return "OpenCode denied access to the model. Check your workspace permissions, privacy settings, and Go subscription."
+        if error.status_code == 429:
+            return "OpenCode's request or usage limit was reached. Check your usage in OpenCode Console before retrying."
+        if error.status_code >= 500:
+            return "OpenCode could not complete the model request because of a provider service error. Try again later."
+        return f"OpenCode could not complete the model request (HTTP {error.status_code}). Check your provider configuration."
+    return fallback
 
 
 def _existing_scope_file(text: str) -> Path | None:
@@ -331,6 +357,7 @@ class EngagementFlow:
         self.database: Database = runtime.database
         self.repositories: Repositories = runtime.repositories
         self.audit: AuditRepository = runtime.audit
+        self.execution = runtime.execution
         self._reset_session_state(runtime.session_id, runtime.blobs)
 
     def _reset_session_state(self, session_id: str, blobs: BlobStore) -> None:
@@ -419,9 +446,9 @@ class EngagementFlow:
             self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
         except EngagementError as exc:
             self.ui.write(Text(str(exc), style=palette.ERROR), target="discuss")
-        except Exception:
+        except Exception as exc:
             logger.exception("Engagement flow failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+            self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
 
         await self._to_command_loop()
 
@@ -440,12 +467,19 @@ class EngagementFlow:
             workspace_state=self.investigation_state,
             on_workspace_change=self._workspace_changed,
             experience=self.experience,
+            execution_runtime=self.execution,
+            on_terminal_event=self._terminal_event,
         )
 
     def _workspace_changed(self, state: dict) -> None:
         """Keep the live UI and flow's cached state aligned with durable state."""
         self.investigation_state = state
         self.ui.set_status(now=state)
+
+    def _terminal_event(self, event: dict) -> None:
+        """Forward already-sanitized runtime events without giving UI authority."""
+        if hasattr(self.ui, "emit"):
+            self.ui.emit(f"terminal_{event.get('event', 'state')}", event)
 
     async def _to_command_loop(self) -> None:
         """Finish the current phase and hand control to the command loop."""
@@ -462,7 +496,7 @@ class EngagementFlow:
         if research is None or research.status != "approved":
             return None, []
         steps = await self.repositories.plans.steps(research.id)
-        return research, [step for step in steps if step.status in {"pending", "denied", "scope_denied", "permission_denied", "policy_denied"}]
+        return research, [step for step in steps if step.status not in RESEARCH_FINISHED_STATUSES]
 
     def _research_continue_prompt(self, steps: Sequence[PlanStepRow]) -> str:
         """Name the exact recovery action before asking to resume research."""
@@ -650,7 +684,7 @@ class EngagementFlow:
                     if step.purpose:
                         step_md += f"\n> *Purpose*: {step.purpose}"
                     self.ui.write_markdown(step_md, target="discuss")
-                if any(step.status == "done" for step in research_steps):
+                if research_steps and all(step.status in RESEARCH_FINISHED_STATUSES for step in research_steps):
                     self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance complete.", palette.FOREGROUND)), target="discuss")
 
         # 3c. Testing Execution History & Findings
@@ -826,8 +860,8 @@ class EngagementFlow:
                 await self._post_research_debrief_and_prompt()
 
         # Case B: Research plan was approved and has pending steps
-        elif research and research.status == "approved" and any(step.status in {"pending", "denied", "scope_denied", "permission_denied", "policy_denied"} for step in research_steps):
-            pending_research = [step for step in research_steps if step.status in {"pending", "denied", "scope_denied", "permission_denied", "policy_denied"}]
+        elif research and research.status == "approved" and any(step.status not in RESEARCH_FINISHED_STATUSES for step in research_steps):
+            pending_research = [step for step in research_steps if step.status not in RESEARCH_FINISHED_STATUSES]
             if await self._confirm_continue(self._research_continue_prompt(pending_research)):
                 continued = await self._continue_research(research, pending_research)
                 if continued:
@@ -997,6 +1031,7 @@ class EngagementFlow:
         config_path: str | None = None, config_version: str | None = None,
         required_change: str | None = None, expected_effect: str | None = None,
         decision_type: str = "action",
+        subject_digest: str | None = None,
     ) -> str:
         """Show the controlling configuration and collect one explicit decision."""
         card = None
@@ -1006,12 +1041,25 @@ class EngagementFlow:
                 config_path=config_path, config_version=config_version,
                 required_change=required_change, expected_effect=expected_effect,
             )
+            if hasattr(self.ui, "request_trusted_action_decision"):
+                return await self.ui.request_trusted_action_decision(
+                    command=command,
+                    purpose=purpose,
+                    target=target,
+                    reason=reason,
+                    subject_digest=subject_digest or "",
+                    decision_type=decision_type,
+                    required_change=required_change,
+                )
             if decision_type == "budget":
                 options = [("extend", "Extend by the configured allowance"), ("skip", "Skip this objective"), ("stop", "Stop")]
                 question = "Investigation limit reached"
             elif decision_type == "response_limit":
                 options = [("extend", "Extend this response limit"), ("skip", "Skip the remaining response data"), ("stop", "Stop")]
                 question = "HTTP response limit reached"
+            elif decision_type == "terminal_input":
+                options = [("once", "Send once"), ("skip", "Skip")]
+                question = "Send this exact terminal input?"
             else:
                 options = [
                     ("once", "Run once"),
@@ -1086,6 +1134,7 @@ class EngagementFlow:
                 ui=self.ui,
                 stop_on_failure=True,
                 progress_steps=all_steps,
+                terminal_driver=self._drive_terminal,
             )
         finally:
             self.ui.activity(None)
@@ -1146,9 +1195,9 @@ class EngagementFlow:
                 )
         except (QuitApp, QuitRun, ResumeRequest):
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("Framework matrix run failed")
-            self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+            self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
             self._refresh_status()
             return
         finally:
@@ -1441,7 +1490,8 @@ class EngagementFlow:
         if mode == "f":
             raw = (await self._read_input("Scope file path", placeholder="/path/to/scope.json")).strip()
             return await self._load_scope_path(Path(raw).expanduser())
-        return await collect_scope(self._read_input, choose=self._choose, notify=self.ui.write)
+        document = await collect_scope(self._read_input, choose=self._choose, notify=self.ui.write)
+        return await clarify_wildcard_scope(document, self._choose)
 
     async def _onboard_chat(self) -> ScopeDocument:
         """Conversational onboarding driven by the concierge agent."""
@@ -1483,6 +1533,7 @@ class EngagementFlow:
                 except EngagementError as exc:
                     self.ui.write(Text(str(exc), style=palette.ERROR))
                 else:
+                    document = await clarify_wildcard_scope(document, self._choose)
                     self.ui.write(_scope_panel(document))
                     self._scope_shown = True
                     choice = await self._choose(
@@ -1611,9 +1662,12 @@ class EngagementFlow:
                             thinking=self.ui,
                         )
                     )
-            except Exception:
+            except QuitRun:
+                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                return False
+            except Exception as exc:
                 logger.exception("Research planning failed")
-                self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+                self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
                 return False
             finally:
                 self.ui.activity(None)
@@ -1654,6 +1708,7 @@ class EngagementFlow:
                 repositories=self.repositories,
                 ui=self.ui,
                 stop_on_failure=True,
+                terminal_driver=self._drive_terminal,
             )
         finally:
             self.ui.activity(None)
@@ -1729,9 +1784,12 @@ class EngagementFlow:
                     )
                 if plan.framework != framework or plan.framework_version != framework_version:
                     raise ValueError("The testing plan did not use the supplied framework catalog.")
-            except Exception:
+            except QuitRun:
+                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                return False
+            except Exception as exc:
                 logger.exception("Test planning failed")
-                self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+                self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
                 return False
             finally:
                 self.ui.activity(None)
@@ -1866,9 +1924,9 @@ class EngagementFlow:
                 keep_going = await self.handle_command(command)
             except ResumeRequest:
                 raise
-            except Exception:
+            except Exception as exc:
                 logger.exception("Command failed: %s", command.split(None, 1)[0])
-                self.ui.write(Text("That command failed; see the session log.", style=palette.ERROR))
+                self.ui.write(Text(_failure_message(exc, "That command failed; see the session log."), style=palette.ERROR))
                 continue
             if not keep_going:
                 raise QuitApp
@@ -1908,9 +1966,9 @@ class EngagementFlow:
                     self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
                 except (QuitApp, ResumeRequest):
                     raise
-                except Exception:
+                except Exception as exc:
                     logger.exception("Could not continue the current run")
-                    self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+                    self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
                 continue
 
             # If an API key is configured and an engagement scope is active, route through the Discuss Agent
@@ -1921,9 +1979,9 @@ class EngagementFlow:
                     self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
                 except (QuitApp, ResumeRequest):
                     raise
-                except Exception:
+                except Exception as exc:
                     logger.exception("Discuss turn failed")
-                    self.ui.write(Text("The security specialist encountered an issue. You can try again or use slash commands.", style=palette.ERROR), target="discuss")
+                    self.ui.write(Text(_failure_message(exc, "The security specialist encountered an issue. You can try again or use slash commands."), style=palette.ERROR), target="discuss")
                 continue
 
             # Fallback deterministic handlers (used when offline or no API key is configured)
@@ -1983,9 +2041,9 @@ class EngagementFlow:
                 self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
             except (QuitApp, ResumeRequest):
                 raise
-            except Exception:
+            except Exception as exc:
                 logger.exception("Error processing message in command loop")
-                self.ui.write(Text(FAILURE_MESSAGE, style=palette.ERROR), target="discuss")
+                self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
 
     async def _discuss_turn(self, user_message: str) -> None:
         """Handle one conversational turn with the Lead Security Specialist."""
@@ -2153,9 +2211,9 @@ class EngagementFlow:
         if self.config.opencode_api_key and self.scope_document is not None:
             try:
                 await self._discuss_turn(cleaned)
-            except Exception:
+            except Exception as exc:
                 logger.exception("Live discuss turn failed")
-                self.ui.write(Text("Discussion assistant encountered an error.", style=palette.ERROR), target="discuss")
+                self.ui.write(Text(_failure_message(exc, "Discussion assistant encountered an error."), style=palette.ERROR), target="discuss")
         elif self.scope_document is None:
             self.ui.write(
                 Text("Target is not set up yet. Enter a target URL, IP, or host (e.g. http://localhost:3000) to begin.", style=palette.WARNING),
@@ -2200,9 +2258,9 @@ class EngagementFlow:
                     file_agent, prompt, deps=None, settings=self._settings(), message_history=self._session_history,
                     thinking=self.ui, image_inputs=[(image_data, "image/png")] if image_data is not None else (),
                 )
-        except Exception:
+        except Exception as exc:
             logger.exception("Engagement file discussion failed")
-            return "The question about this engagement file could not be answered right now."
+            return _failure_message(exc, "The question about this engagement file could not be answered right now.")
         self._session_history = sanitize_history(result.all_messages()) or []
         self.usage.record(result.usage)
         await record_usage(self.repositories, self.session_id, result.usage)
@@ -2358,9 +2416,9 @@ class EngagementFlow:
                 target="discuss",
             )
             self._refresh_status()
-        except Exception:
+        except Exception as exc:
             logger.exception("Manual compaction failed")
-            self.ui.write(Text("Failed to compact session history; check logs.", style=palette.ERROR), target="discuss")
+            self.ui.write(Text(_failure_message(exc, "Failed to compact session history; check logs."), style=palette.ERROR), target="discuss")
         finally:
             self.ui.activity(None)
 
@@ -2405,6 +2463,19 @@ class EngagementFlow:
         """Set the permission preset programmatically from the UI."""
         await self._handle_permissions(preset)
 
+    async def _sync_execution_policy(self, policy: DiscoveryPolicy) -> bool:
+        """Update the active gateway or revoke running target work on mismatch."""
+        if self.engagement is None:
+            return True
+        try:
+            await self.execution.update_policy(str(self.engagement.id), policy)
+            return True
+        except (OSError, RuntimeError, ValueError):
+            logger.exception("Could not apply the saved engagement policy to the active runtime")
+            await self.execution.revoke_engagement(str(self.engagement.id))
+            self.ui.write(Text("The policy was saved, but the active runtime could not apply it. Running target jobs were stopped.", style=palette.ERROR), target="discuss")
+            return False
+
     async def _handle_permissions(self, arg: str) -> None:
         """Show or update the config-backed action permission mode."""
         policy = self.discovery_policy or load_global_policy()
@@ -2427,6 +2498,15 @@ class EngagementFlow:
             self.ui.write(Text("Use ask, auto, or configured.", style=palette.WARNING))
             return
         proposed = policy.model_copy(update={"permission_mode": preset})
+        if self.engagement is not None and hasattr(self.ui, "request_trusted_policy_decision"):
+            decision = await self.ui.request_trusted_policy_decision(
+                title="Review permission preset",
+                message=f"Set this engagement's permission preset to {preset}?",
+                current_fingerprint=policy.fingerprint(),
+                proposed=proposed.model_dump(mode="json"),
+            )
+            if decision != "apply":
+                return
         if self.engagement is not None:
             save_engagement_policy(self.engagement.id, proposed)
             self.discovery_policy = proposed
@@ -2436,6 +2516,8 @@ class EngagementFlow:
             self.permission_engine = PermissionEngine(proposed.permission_mode, proposed.permission_rules)
         if self.dispatcher is not None:
             self.dispatcher.set_discovery_policy(proposed)
+        if self.engagement is not None and not await self._sync_execution_policy(proposed):
+            return
         self._refresh_status()
         location = "this engagement" if self.engagement is not None else "the global template"
         self.ui.write(Text(f"Permission mode set to {preset} in {location}.", style=palette.SUCCESS))
@@ -2495,7 +2577,15 @@ class EngagementFlow:
             return
         target_label = "global template" if update_global else "this engagement only"
         self.ui.write_markdown(f"**Proposed policy change ({target_label})** — {reason}\n\n```diff\n{diff}\n```", target="discuss")
-        choice = await self._choose("Apply this exact policy diff?", [("apply", "Apply change"), ("cancel", "Cancel")], default="cancel")
+        if hasattr(self.ui, "request_trusted_policy_decision"):
+            choice = await self.ui.request_trusted_policy_decision(
+                title="Review global policy" if update_global else "Review engagement policy",
+                message="Apply this exact policy change to the global template?" if update_global else "Apply this exact policy change to the engagement?",
+                current_fingerprint=current.fingerprint(),
+                proposed=proposed.model_dump(mode="json"),
+            )
+        else:
+            choice = await self._choose("Apply this exact policy diff?", [("apply", "Apply change"), ("cancel", "Cancel")], default="cancel")
         if choice != "apply":
             return
         if update_global:
@@ -2506,6 +2596,8 @@ class EngagementFlow:
             if self.dispatcher is not None:
                 self.dispatcher.set_discovery_policy(proposed)
                 await self.dispatcher.publish_state(policy_version=proposed.fingerprint())
+            if not await self._sync_execution_policy(proposed):
+                return
             await self.repositories.sessions.set_workspace(self.session_id, policy_version=proposed.fingerprint())
         await self.audit.append(
             engagement_id=self.engagement.id, event_type="discovery_policy_changed", session_id=self.session_id,
@@ -2934,6 +3026,13 @@ class EngagementFlow:
             return False
         return self.engagement is not None
 
+    async def _drive_terminal(self, observation: Observation) -> Observation:
+        """Continue only the currently approved research terminal job."""
+        if self.dispatcher is None:
+            return observation
+        with llm_call_context(agent="executor", purpose="approved terminal continuation"):
+            return await drive_terminal_job(agent=build_executor_agent(self.config.default_model, self.config.opencode_api_key), deps=self._deps(), settings=self._settings(), dispatcher=self.dispatcher, ui=self.ui, observation=observation, phase="research", usage_tracker=self.usage)
+
     def _deps(self) -> AgentDeps:
         if self.engagement is None or self.scope_gate is None:
             raise EngagementError("No engagement is loaded.")
@@ -2955,7 +3054,24 @@ class EngagementFlow:
         )
 
     async def _run_agent(self, coro):
-        plan, usage, messages = await coro
+        """Run a planner with cancellation before a partial plan can be saved."""
+        task = asyncio.create_task(coro)
+        self.ui.set_execution_state("running")
+        try:
+            while True:
+                if self.ui.is_stop_requested():
+                    self.ui.clear_stop_request()
+                    raise QuitRun
+                if task.done():
+                    break
+                await asyncio.wait({task}, timeout=0.2)
+            plan, usage, messages = task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.ui.end_thinking()
+            self.ui.set_execution_state("idle")
         self.usage.record(usage)
         await record_usage(self.repositories, self.session_id, usage)
         self._session_history = sanitize_history(messages) or []
@@ -3420,7 +3536,8 @@ def _scope_panel(document: ScopeDocument) -> Panel:
     body.append(f"engagement {document.name}\n", style=palette.FOREGROUND)
     body.append(f"default criticality {document.default_criticality}\n", style="dim")
     for target in document.targets:
-        body.append(f"  + {target.kind}: {target.value}", style="")
+        label = "Subdomains" if target.kind == "wildcard" else "Domain" if target.kind == "domain" else target.kind
+        body.append(f"  + {label}: {target.value}", style="")
         if target.criticality != "medium":
             body.append(f" ({target.criticality})", style="dim")
         body.append("\n")

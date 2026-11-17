@@ -3,21 +3,82 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import fnmatch
 import os
 import tempfile
 from pathlib import Path
+from datetime import datetime
+from typing import Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.config import dylen_home
 from app.engagement.models import ScopeDocument, ScopeTarget
 from app.security.permissions import PermissionRuleSpec, Preset
+from app.security.rate_limit import RateLimit
 from app.security.scope import HardDenyPattern
 
 ENGAGEMENT_CONFIG_NAME = "engagement.yaml"
+
+
+class RateLimitPolicy(BaseModel):
+    """Exact engagement request rate as entered by the operator."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: str = "1"
+    per: Literal["second", "minute"] = "second"
+
+    @model_validator(mode="after")
+    def _pair_is_supported(self) -> RateLimitPolicy:
+        """Reject ambiguous, unsafe, or effectively unlimited rate pairs."""
+        self.count = str(self.count).strip()
+        RateLimit(self.count, self.per)
+        return self
+
+    def runtime(self) -> RateLimit:
+        """Return the dependency-free runtime value."""
+        return RateLimit(self.count, self.per)
+
+
+class LocalTargetBinding(BaseModel):
+    """An explicitly reviewed logical origin and concrete lab endpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+    logical_origin: str
+    endpoint_ip: str
+    endpoint_port: int = Field(ge=1, le=65535)
+
+    @model_validator(mode="after")
+    def _endpoint_is_explicit(self) -> LocalTargetBinding:
+        """Reject ambiguous mappings and infrastructure endpoint shortcuts."""
+        from app.security.infrastructure import check_infrastructure
+
+        origin = urlsplit(self.logical_origin)
+        if origin.scheme not in {"http", "https"} or not origin.hostname or origin.username or origin.password or origin.path not in {"", "/"} or origin.query or origin.fragment:
+            raise ValueError("local binding requires one credential-free origin")
+        self.endpoint_ip = str(ipaddress.ip_address(self.endpoint_ip))
+        if not check_infrastructure(self.endpoint_ip).allowed:
+            raise ValueError("local binding cannot target reserved infrastructure")
+        return self
+
+
+class TlsFingerprintTrust(LocalTargetBinding):
+    """A reviewed certificate pin for one concrete target, never a global bypass."""
+
+    fingerprint_sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    expires_at: datetime
+
+    @field_validator("expires_at")
+    @classmethod
+    def _expiry_has_timezone(cls, value: datetime) -> datetime:
+        """Require an unambiguous expiry instant."""
+        if value.tzinfo is None:
+            raise ValueError("certificate trust expiry requires a timezone")
+        return value
 
 
 class DiscoveryPolicy(BaseModel):
@@ -25,16 +86,19 @@ class DiscoveryPolicy(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: int = 1
+    version: Literal[1, 2] = 2
     name: str = ""
     operator: str = "user"
     default_criticality: str = "medium"
     rate_limit_rps: float | None = None
+    rate_limit: RateLimitPolicy | None = Field(default_factory=RateLimitPolicy)
     permission_mode: Preset = "auto"
     targets: list[ScopeTarget] = Field(default_factory=list)
     excluded: list[ScopeTarget] = Field(default_factory=list)
     scope_overrides: list[ScopeTarget] = Field(default_factory=list)
     hard_deny: list[HardDenyPattern] = Field(default_factory=list)
+    local_target_bindings: list[LocalTargetBinding] = Field(default_factory=list, max_length=32)
+    tls_fingerprint_trust: list[TlsFingerprintTrust] = Field(default_factory=list, max_length=32)
     approved_commands: list[str] = Field(default_factory=list)
     permission_rules: list[PermissionRuleSpec] = Field(default_factory=list)
     automatic_methods: list[str] = Field(default_factory=lambda: ["GET", "HEAD"])
@@ -87,6 +151,22 @@ class DiscoveryPolicy(BaseModel):
     def fingerprint(self) -> str:
         """Return a stable identifier for the active configuration."""
         return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:12]
+
+    def effective_rate(self) -> RateLimit:
+        """Return the strictest configured rate without silently relaxing v1."""
+        if self.version == 2:
+            if self.rate_limit is None:
+                raise ValueError("version 2 policy requires rate_limit")
+            return self.rate_limit.runtime()
+        candidates: list[RateLimit] = []
+        if self.rate_limit_rps is not None and self.rate_limit_rps > 0:
+            candidates.append(RateLimit(format(self.rate_limit_rps, ".6f").rstrip("0").rstrip("."), "second"))
+        if self.min_interval_seconds > 0:
+            count = 1 / self.min_interval_seconds
+            candidates.append(RateLimit(format(count, ".6f").rstrip("0").rstrip("."), "second"))
+        if not candidates:
+            raise ValueError("legacy policy has no positive request-rate constraint")
+        return min(candidates, key=lambda value: value.requests_per_second)
 
 
 def global_policy_path() -> Path:
@@ -159,7 +239,7 @@ def _legacy_policy_data(path: Path) -> dict:
     """Map the prior discovery-policy shape into the explicit engagement config."""
     data = _read_yaml(path)
     legacy_fields = {
-        "version", "name", "operator", "default_criticality", "rate_limit_rps", "automatic_methods",
+        "version", "name", "operator", "default_criticality", "rate_limit_rps", "rate_limit", "automatic_methods",
         "standard_paths", "canary_path", "allow_observed_html_paths", "max_concurrency",
         "min_interval_seconds", "max_auto_requests", "max_response_bytes", "additional_get_paths",
         "automatic_dns_lookup", "permission_mode", "targets", "excluded", "scope_overrides", "hard_deny", "approved_commands", "permission_rules",

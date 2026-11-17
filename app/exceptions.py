@@ -27,6 +27,10 @@ class DatabaseUnavailableError(DylenError):
     """Raised when Postgres cannot be reached or migrated (M1 requires it)."""
 
 
+class RuntimeSetupError(DylenError):
+    """Raised with recovery guidance when the controlled runtime cannot start."""
+
+
 class ScopeDeniedError(DylenError):
     """Raised when a target or action is denied by ScopeGate."""
 
@@ -37,6 +41,10 @@ class DestructiveActionError(DylenError):
 
 class PermissionDeniedError(DylenError):
     """Raised when the permission engine denies an action."""
+
+
+class ManagedRequestError(DylenError):
+    """Raised when a script request is blocked, incomplete, or unavailable."""
 
 
 class EngagementError(DylenError):

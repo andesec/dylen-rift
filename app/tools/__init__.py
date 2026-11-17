@@ -1,8 +1,7 @@
-"""Tool layer: raw shell execution and the gated action dispatcher."""
+"""Tool layer; import implementations from their defining modules.
+
+Loading a workspace reader must not also load the dispatcher and agent loop.
+"""
 
 from __future__ import annotations
 
-from app.tools.dispatch import ActionDispatcher, Approver, Observation
-from app.tools.shell import CommandResult, run_shell
-
-__all__ = ["ActionDispatcher", "Approver", "CommandResult", "Observation", "run_shell"]

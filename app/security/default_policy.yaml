@@ -1,4 +1,7 @@
-version: 1
+version: 2
+rate_limit:
+  count: "1"
+  per: second
 permission_mode: auto
 automatic_methods:
   - GET

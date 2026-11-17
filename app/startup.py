@@ -11,11 +11,13 @@ import logging
 import secrets
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from app.config import AppConfig, load_config
 from app.db import Database, init_db
-from app.environment import EnvironmentStatus, run_preflight
+from app.environment import EnvironmentStatus, discover_system_dns_resolvers, run_preflight
 from app.frameworks.catalog import seed_framework_tests
+from app.runtime.execution import ExecutionRuntime
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
 from app.storage.repositories import Repositories
@@ -34,6 +36,7 @@ class Runtime:
     repositories: Repositories
     audit: AuditRepository
     blobs: BlobStore
+    execution: ExecutionRuntime
     environment: EnvironmentStatus | None = None
 
 
@@ -79,6 +82,7 @@ async def bootstrap() -> Runtime:
     repositories = Repositories.from_session_factory(database.session_factory)
     await seed_framework_tests(repositories.framework_tests)
     env_status = await run_preflight()
+    dns_resolvers = config.dns_resolvers or await discover_system_dns_resolvers()
     logger.info("startup: session=%s model=%s env_ready=%s", session_id[:10] + "…", config.default_model, env_status.ready)
     return Runtime(
         config=config,
@@ -87,5 +91,11 @@ async def bootstrap() -> Runtime:
         repositories=repositories,
         audit=AuditRepository(database.session_factory),
         blobs=BlobStore(session_id),
+        execution=ExecutionRuntime(
+            repository_root=Path(__file__).resolve().parent.parent,
+            dns_resolvers=dns_resolvers,
+            budget_repository=repositories.runtime_budget_leases,
+            database_engine=database.engine,
+        ),
         environment=env_status,
     )

@@ -31,12 +31,12 @@ GO_ANTHROPIC_MODELS = {"qwen3.8-max", "qwen3.8-flash", "minimax-m3"}
 GO_RESPONSES_MODELS = {"muse-spark-1.3-contributor", "muse-spark-1.2-contributor"}
 # Zen (secondary)
 ZEN_OPENAI_MODELS = {"big-pickle", "mimo-v2.5-free", "nemotron-3-ultra-free", "nemotron-3.5-lightning-free"}
-API_ALIASES = {"deepseek-v4.1-flash": "deepseek-flash"}
+# Current provider IDs are sent unchanged; no DeepSeek alias translation.
 ```
 
 Notes:
 - Dropping Grok/Luna leaves only **Muse Spark** on `/responses`. Muse Spark Contributor **trains on your prompts** — never use it on sensitive client data.
-- `deepseek-v4.1-flash` maps to the API model name `deepseek-flash`.
+- Updated 2026-11-17: send `deepseek-v4.1-flash` unchanged. The former `deepseek-flash` wire alias now returns HTTP 400.
 - Verify each supported model against the live `…/zen/go/v1/models` catalog before shipping; endpoint sets drift.
 
 ### Structured-output capability sets (PydanticAI profiles won't know these custom IDs)
@@ -142,3 +142,13 @@ Agents now run through `agent.run_stream_events()` (`app/agent/streaming.py::run
 - Prompts (`system.md`, `onboarding.md`) instruct `say` to be Markdown with blank-line paragraph separation and `-` bullets.
 - If the Go provider returns no reasoning for a model, the thinking block simply does not appear.
 
+
+## Authentication error messages (2026-11-17)
+
+Desktop onboarding failed with provider HTTP 401 and `api_key_expired`; the engagement flow replaced it with its generic failure message. `app/flow.py` now maps that structured error to a clear expired-key message with replacement/restart steps, and other provider 401 errors to rejected-key guidance. Existing flow error handlers share the mapper; unrelated error messages and recovery control flow remain unchanged. Provider response bodies are never included in these user messages. Reviewed by source inspection only; no automated checks or model probes were run. Replacing the expired credential is still required.
+
+## Model slug refresh (2026-11-17)
+
+The next onboarding attempt returned HTTP 400: `deepseek-flash` is not included in Go. Read the public `https://opencode.ai/zen/go/v1/models` catalog without credentials or inference calls: DeepSeek now uses `deepseek-v4.1-flash`; MiMo V2.5 Pro is absent and V2.6 Pro is listed. The user explicitly approved replacing the MiMo picker entry. Updated the canonical catalog and both desktop picker lists; removed obsolete DeepSeek translation. All seven outgoing slugs match the public catalog by CLI comparison. Shared flow error messages now cover provider HTTP failures beyond authentication without exposing response bodies. No automated checks or inference requests were run.
+
+Canonical change record: `TODO/provider-model-slugs.md`. Remaining separate defect found during metadata inspection: Qwen 3.8 Max advertises `messages`, but the factory routes it through chat completions. MiMo request parameters and live behavior have not been verified; this change updates slugs and picker names only. Catalog and desktop lists remain static, so future provider changes still require updates.

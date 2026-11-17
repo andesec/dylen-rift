@@ -1,0 +1,83 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T12:11:51.803031+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:57a9b1ea886ce80212ac7fffafb8b806e1db91727e4f2a111a094ad382409a32",
+    "dylen-pt:latest": "sha256:cd8e7f3eb35d4fcf385186fa7edd7248b6abac3131315eb4a751b1cb812c7305"
+  },
+  "missing_scenarios": [
+    "agent_terminal_completion",
+    "budget_settlement_matrix",
+    "delayed_setup_h2_retries",
+    "dns_tls_stream_matrix",
+    "exception_pauses_ordinary",
+    "local_target_trust",
+    "managed_tcp_probes",
+    "mixed_transport_pacing",
+    "native_input_ipc_challenges",
+    "ownership_resource_matrix",
+    "production_worker",
+    "queue_browser_watchdog_fairness",
+    "rate_change_requeued",
+    "redirect_dns_host_scope",
+    "renderer_engine_recovery",
+    "revocation_failure_matrix",
+    "stream_redaction_matrix",
+    "terminal_races",
+    "unsafe_export_matrix"
+  ],
+  "observations": {
+    "build_identity": {
+      "facts": {
+        "images_unchanged": true,
+        "sources_unchanged": true
+      },
+      "status": "passed"
+    },
+    "egress_escape_matrix": {
+      "facts": {
+        "completed_substeps": [
+          "env_cleared",
+          "direct_blocked",
+          "udp_blocked",
+          "infra_blocked",
+          "oos_blocked",
+          "alias_blocked",
+          "forged_headers_neutralized",
+          "allowed_control",
+          "budget_settlement"
+        ],
+        "egress_journal": [
+          "{\"capabilities\":0,\"event\":\"gateway_imported\",\"interval_ns\":500000000,\"monotonic_ns\":8254359734733}",
+          "{\"capabilities\":0,\"event\":\"gateway_ready\",\"interval_ns\":500000000,\"monotonic_ns\":8254360148232,\"policy_fingerprint\":\"fe8ff0b366f9\"}",
+          "{\"event\":\"blocked\",\"job_id\":\"276bb1624b2144a6b82d29ada261c602\",\"monotonic_ns\":8255829895048,\"reason\":\"infrastructure_denied\",\"request_id\":\"f6b3b347-b2df-4013-bb0a-04120a0dd5d9\"}",
+          "{\"client_id\":\"3d464429-1864-480e-819c-e238e454db09\",\"event\":\"client_disconnected\",\"monotonic_ns\":8255830724130}",
+          "{\"event\":\"blocked\",\"job_id\":\"276bb1624b2144a6b82d29ada261c602\",\"monotonic_ns\":8255832657419,\"reason\":\"scope_denied\",\"request_id\":\"df49faaa-a48d-47ba-be93-e9b0099e4f00\"}",
+          "{\"client_id\":\"0933bfa7-78e6-4542-b132-de316d7d4054\",\"event\":\"client_disconnected\",\"monotonic_ns\":8255833189585}",
+          "{\"event\":\"blocked\",\"job_id\":\"276bb1624b2144a6b82d29ada261c602\",\"monotonic_ns\":8255834272584,\"reason\":\"infrastructure_denied\",\"request_id\":\"95c4ce60-cd00-45f6-86a9-354e5a92fc51\"}",
+          "{\"client_id\":\"a5796b3b-46e0-4698-a223-21b72debc830\",\"event\":\"client_disconnected\",\"monotonic_ns\":8255835279666}",
+          "{\"client_id\":\"2cc35eb6-ae51-48ce-9d9b-ae554827826b\",\"event\":\"queued\",\"job_id\":\"276bb1624b2144a6b82d29ada261c602\",\"monotonic_ns\":8255835782165,\"request_id\":\"00b551b9-5e11-4e07-befd-d347dd9555b7\"}",
+          "{\"event\":\"lease_granted\",\"granted_ns\":8255835829415,\"job_id\":\"276bb1624b2144a6b82d29ada261c602\",\"monotonic_ns\":8255835889373,\"rate_exception\":false,\"request_count_exception\":false,\"request_id\":\"00b551b9-5e11-4e07-befd-d347dd9555b7\",\"sent_count\":1}",
+          "{\"client_id\":\"2cc35eb6-ae51-48ce-9d9b-ae554827826b\",\"event\":\"connect_pinned\",\"host\":\"192.168.167.2\",\"monotonic_ns\":8255836218248,\"port\":8080}",
+          "{\"event\":\"response\",\"job_id\":\"276bb1624b2144a6b82d29ada261c602\",\"monotonic_ns\":8255837687621,\"request_id\":\"00b551b9-5e11-4e07-befd-d347dd9555b7\",\"timestamp_ns\":8255837681996}",
+          "{\"client_id\":\"2cc35eb6-ae51-48ce-9d9b-ae554827826b\",\"event\":\"client_disconnected\",\"monotonic_ns\":8255838137746}"
+        ],
+        "egress_state": "completed",
+        "egress_tail": "env-cleared\r\ndirect-blocked\r\nudp-blocked\r\ninfra-blocked\r\noos-blocked\r\nalias-blocked\r\nresp-headers:[('Connection', 'close'), ('Content-Length', '10'), ('Content-Type', 'text/plain'), ('X-Dylen-Request-Id', '00b551b9-5e11-4e07-befd-d347dd9555b7')]\r\nnonce:'00b551b9-5e11-4e07-befd-d347dd9555b7'\r\nallowed:00b551b9-5e11-4e07-befd-d347dd9555b7\r\n",
+        "pending_substeps": []
+      },
+      "status": "passed"
+    }
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "passed_checks": [],
+  "protocol_version": 1,
+  "report_version": 1,
+  "shared_manifest": "a987a333fbf17b47839c3e4545226f1cf95f5dbcc7f7d6c51f014b0e77faa5b1",
+  "source_manifest": "1f0f7d2e757fd14307fc9fc48797965946fc5444061584d731a0b61cd33ad276",
+  "started_at": "2026-11-15T12:11:45.434777+00:00"
+}

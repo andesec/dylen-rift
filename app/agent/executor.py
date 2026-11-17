@@ -30,6 +30,7 @@ from app.agent.schemas import (
     HttpAction,
     RecordTestAction,
     ShellAction,
+    TerminalAction,
     WriteFileAction,
     action_from_json,
 )
@@ -71,6 +72,7 @@ async def execute_plan(
     ui: UI,
     stop_on_failure: bool = False,
     progress_steps: Sequence[PlanStep] | None = None,
+    terminal_driver: Callable[[Observation], Awaitable[Observation]] | None = None,
 ) -> ExecutionSummary:
     """Dispatch each approved plan step in order and record its outcome."""
     summary = ExecutionSummary()
@@ -172,6 +174,8 @@ async def execute_plan(
                     target=step.target,
                     on_start_stream=_start_stream,
                 )
+                if observation.status == "running" and observation.job_id:
+                    observation = await terminal_driver(observation) if terminal_driver is not None else await dispatcher.wait_terminal(observation.job_id)
                 step_duration_ms = int((time.monotonic() - started_step) * 1000)
 
                 ui.write_observation(observation)
@@ -182,6 +186,8 @@ async def execute_plan(
                     phase=phase,
                     target=step.target,
                 )
+                if observation.status == "running" and observation.job_id:
+                    observation = await terminal_driver(observation) if terminal_driver is not None else await dispatcher.wait_terminal(observation.job_id)
                 step_duration_ms = int((time.monotonic() - started_step) * 1000)
                 ui.write_observation(observation)
 
@@ -194,7 +200,7 @@ async def execute_plan(
             )
 
             saved = observation.persisted or observation.summary
-            status_mapped = "done" if observation.status in ("recorded", "ok") else observation.status
+            status_mapped = _step_status(observation.status)
             await repositories.plans.set_step_status(step.id, status_mapped, saved)
             summary.observations.append(f"[{step.title}]\n{observation.summary}")
             summary.action_count += 1
@@ -475,6 +481,51 @@ async def run_test_matrix(
 
 
 
+async def drive_terminal_job(*, agent: Agent, deps: AgentDeps, settings: ModelSettings, dispatcher: ActionDispatcher, ui: UI, observation: Observation, phase: str, usage_tracker: object | None = None) -> Observation:
+    """Let the executor interact only with its approved job, with bounded model use."""
+    runtime = dispatcher.execution_runtime
+    if runtime is None or observation.job_id not in runtime.jobs:
+        return observation
+    job = runtime.jobs[observation.job_id]
+    history: list[ModelMessage] = []
+    cursor = 0
+    continuations = 0
+    while not job.done.is_set():
+        if ui.is_stop_requested():
+            await runtime.stop(job.job_id)
+            break
+        if job.owner == "operator":
+            await runtime.wait_terminal_event(job.job_id, cursor, until="exit")
+            continue
+        await runtime.wait_terminal_event(job.job_id, cursor)
+        if job.done.is_set() or job.owner != "agent":
+            continue
+        if continuations >= 6:
+            ui.write_agent("The terminal input decision budget is exhausted. Take control to answer the running program, or stop it.")
+            break
+        latest = await dispatcher.dispatch(TerminalAction(operation="read", job_id=job.job_id, generation=job.generation, cursor=cursor), phase=phase)
+        cursor = latest.cursor or cursor
+        try:
+            result = await run_agent_streamed(agent, json.dumps({"terminal_job": {"job_id": job.job_id, "generation": job.generation, "owner_revision": job.owner_revision, "cursor": cursor}, "observation": latest.to_prompt(), "allowed_action_kind": "terminal"}), deps=deps, settings=settings, message_history=history, thinking=ui)
+            history = result.messages
+            await record_usage(deps, agent="executor", usage=result.usage, messages=history)
+            if usage_tracker is not None and hasattr(usage_tracker, "record"):
+                usage_tracker.record(result.usage)
+            continuations += 1
+            action = result.output.action
+            if not isinstance(action, TerminalAction) or action.job_id != job.job_id or action.generation != job.generation:
+                ui.write_agent("The terminal decision did not address the approved job. No additional command was run.")
+                continue
+            outcome = await dispatcher.dispatch(action, phase=phase)
+            cursor = outcome.cursor if outcome.cursor is not None else cursor
+            ui.write_observation(outcome)
+        except Exception:
+            logger.exception("Terminal continuation failed for job %s", job.job_id)
+            ui.write_agent("Agent input could not continue. Take control of the terminal or stop the running program.")
+            break
+    return await dispatcher.wait_terminal(job.job_id)
+
+
 async def _run_single_test(
     *,
     agent: Agent,
@@ -636,6 +687,9 @@ async def _run_single_test(
                 observation = await dispatcher.dispatch(action, phase="testing", target=None)
                 ui.write_observation(observation)
 
+            if observation.status == "running" and observation.job_id:
+                observation = await drive_terminal_job(agent=agent, deps=deps, settings=settings, dispatcher=dispatcher, ui=ui, observation=observation, phase="testing", usage_tracker=usage_tracker)
+                ui.write_observation(observation)
             if ui.is_pause_requested():
                 return "paused"
             if ui.is_stop_requested():
@@ -780,5 +834,7 @@ def _step_result_summary(action: Action, observation: Observation) -> str:
     if observation.status in {"skipped", "skipped_by_user"}:
         return "Skipped by operator"
     if observation.status in {"denied", "denied_by_user", "scope_denied", "permission_denied", "policy_denied"}:
+        return observation.summary[:180]
+    if observation.status in {"blocked", "canceled", "interrupted"} or observation.exit_code is None:
         return observation.summary[:180]
     return _diagnose_failure(observation.status, observation.exit_code, observation.summary)

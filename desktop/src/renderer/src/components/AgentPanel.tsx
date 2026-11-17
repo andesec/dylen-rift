@@ -34,6 +34,8 @@ export interface AgentEventItem {
 interface AgentPanelProps {
   events: AgentEventItem[];
   focusAction?: { actionId: number; nonce: number } | null;
+  terminalActionIds?: ReadonlySet<number>;
+  onOpenTerminal?: (actionId: number) => void;
 }
 
 interface ActivityResult {
@@ -44,6 +46,7 @@ interface ActivityResult {
   exitCode?: number | null;
   timestamp: string;
   actionId?: number;
+  evidenceId?: number;
   scopeRule?: string;
 }
 
@@ -57,6 +60,7 @@ function resultFromEvent(event: AgentEventItem): ActivityResult | null {
       status: event.observation.status,
       exitCode: event.observation.exitCode,
       actionId: event.observation.actionId,
+      evidenceId: event.observation.evidenceId,
       scopeRule: event.observation.scopeRule,
       timestamp: event.timestamp,
     };
@@ -105,7 +109,7 @@ function outputLanguage(output: string): 'javascript' | 'html' | 'shell' | 'plai
 }
 
 /** Show readable output first; mount an output editor only on request. */
-const ActivityCard: React.FC<{ result: ActivityResult }> = ({ result }) => {
+const ActivityCard: React.FC<{ result: ActivityResult; terminalActionIds?: ReadonlySet<number>; onOpenTerminal?: (actionId: number) => void }> = ({ result, terminalActionIds, onOpenTerminal }) => {
   const [expanded, setExpanded] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const status = result.status || '';
@@ -120,9 +124,10 @@ const ActivityCard: React.FC<{ result: ActivityResult }> = ({ result }) => {
     <article className="activity-card">
       <div className="activity-card-heading">
         <strong>{result.title}</strong>
-        <span className="activity-card-meta">{result.actionId != null && <span>#{result.actionId}</span>}{result.timestamp}</span>
+        <span className="activity-card-meta">{result.actionId != null && <span>#{result.actionId}</span>}{result.actionId != null && terminalActionIds?.has(result.actionId) && onOpenTerminal && <button type="button" className="activity-terminal-link" onClick={() => onOpenTerminal(result.actionId as number)}>Open terminal</button>}{result.timestamp}</span>
       </div>
       {result.command && <div className="activity-command-preview">{result.title === 'Command result' && <span>$</span>}<code>{result.command}</code></div>}
+      {result.evidenceId != null && <p className="activity-evidence">Evidence #{result.evidenceId}</p>}
       {approvedUrl && <p className="activity-scope">Approved URL: {approvedUrl}</p>}
       {status && <div className={`activity-result-status status-${running ? 'running' : success ? 'success' : 'danger'}`}>
         {running ? <Loader2 size={13} className="animate-spin" /> : success ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
@@ -139,7 +144,7 @@ const ActivityCard: React.FC<{ result: ActivityResult }> = ({ result }) => {
 };
 
 /** Keep output readable and preserve scroll position while reviewing earlier activity. */
-export const AgentPanel: React.FC<AgentPanelProps> = ({ events, focusAction = null }) => {
+export const AgentPanel: React.FC<AgentPanelProps> = ({ events, focusAction = null, terminalActionIds, onOpenTerminal }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusedNonce = useRef<number | null>(null);
   const highlightTimer = useRef<number | null>(null);
@@ -171,7 +176,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ events, focusAction = nu
       <div className="execution-feed" ref={scrollRef} onScroll={() => { const feed = scrollRef.current; if (feed) { const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; followOutput.current = nearBottom; setIsFollowing(nearBottom); } }}>
         {events.length === 0 ? <p className="execution-empty">No activity yet.</p> : events.map((event) => event.type === 'objective'
           ? <div key={event.id} className="execution-objective"><h3>{event.content}</h3></div>
-          : <div key={event.id} className={`execution-entry ${event.observation?.actionId === highlightedAction ? 'activity-focused' : ''}`} data-action-id={event.observation?.actionId}><ActivityCard result={resultFromEvent(event) || { title: 'Update', output: '', timestamp: event.timestamp }} /></div>)}
+          : <div key={event.id} className={`execution-entry ${event.observation?.actionId === highlightedAction ? 'activity-focused' : ''}`} data-action-id={event.observation?.actionId}><ActivityCard result={resultFromEvent(event) || { title: 'Update', output: '', timestamp: event.timestamp }} terminalActionIds={terminalActionIds} onOpenTerminal={onOpenTerminal} /></div>)}
       </div>
       {!isFollowing && <button type="button" className="activity-continue" onClick={() => { followOutput.current = true; setIsFollowing(true); if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }}><ArrowDown size={13} />Continue to bottom</button>}
     </section>

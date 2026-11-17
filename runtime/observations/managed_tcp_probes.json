@@ -1,0 +1,47 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T12:27:41.027598+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "error_type": null,
+  "facts": {
+    "completed_substeps": [
+      "allowed_refused_pacing",
+      "timeout_accounting",
+      "infrastructure_denied",
+      "out_of_scope_denied",
+      "budget_settlement"
+    ],
+    "current_stage": "denials",
+    "leases": [
+      {
+        "granted": 8,
+        "settled_sent": 3,
+        "settled_unused": 5,
+        "state": "sealed"
+      }
+    ],
+    "pending_substeps": [],
+    "probe_gap_ns": 2506715776,
+    "timeout_result": [
+      {
+        "port": 80,
+        "request_id": "ecbe0b8e-4893-4eff-ac4a-815c08d6a0c9",
+        "status": "timeout"
+      }
+    ]
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:d81769b38953f093c66a7bc05f40ed86737ea6849b68bb2cd5de286c1864d24b",
+    "dylen-pt:latest": "sha256:1181a0d505cd3021e53cc2acd90b27ab5df35d68da8eb2107567d1a29323709d"
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "protocol_version": 1,
+  "report_version": 1,
+  "scenario": "managed_tcp_probes",
+  "shared_manifest": "d6762689a6a9ece6ec77ec31bdb82b52d38d47561bb44e12836e5b297fceaaf6",
+  "source_manifest": "69b6b95b45ab684e08e4e8957d962e82b29aab725d7f89d7ec529bf37619c563",
+  "status": "passed"
+}

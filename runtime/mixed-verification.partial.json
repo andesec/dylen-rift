@@ -1,0 +1,64 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T11:57:03.100149+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:43e92678914b3aab3a374f4d20af106c7be6aed87cacea977bf45e8324c84316",
+    "dylen-pt:latest": "sha256:f0b75e1717a77a6bb4d074a57e2ac5771d51e56f2a42c0af3e874e99246b6d3b"
+  },
+  "missing_scenarios": [
+    "agent_terminal_completion",
+    "budget_settlement_matrix",
+    "delayed_setup_h2_retries",
+    "dns_tls_stream_matrix",
+    "egress_escape_matrix",
+    "exception_pauses_ordinary",
+    "local_target_trust",
+    "managed_tcp_probes",
+    "native_input_ipc_challenges",
+    "ownership_resource_matrix",
+    "production_worker",
+    "queue_browser_watchdog_fairness",
+    "rate_change_requeued",
+    "redirect_dns_host_scope",
+    "renderer_engine_recovery",
+    "revocation_failure_matrix",
+    "stream_redaction_matrix",
+    "terminal_races",
+    "unsafe_export_matrix"
+  ],
+  "observations": {
+    "build_identity": {
+      "facts": {
+        "images_unchanged": true,
+        "sources_unchanged": true
+      },
+      "status": "passed"
+    },
+    "mixed_transport_pacing": {
+      "facts": {
+        "completed_substeps": [
+          "concurrent_mixed_sends",
+          "single_shared_sequence",
+          "budget_settlement"
+        ],
+        "current_stage": "single_shared_sequence",
+        "min_gap_ns": 500961660,
+        "pending_substeps": []
+      },
+      "status": "passed"
+    }
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "passed_checks": [
+    "A1"
+  ],
+  "protocol_version": 1,
+  "report_version": 1,
+  "shared_manifest": "fa891ad01e9480f94ca721fed79b4ab5446e5d95689c4cb93aaf68fa7544a2ab",
+  "source_manifest": "fad5a798db3640b2f527d4eab59d34f50b42c837e9a4181d1267347988eb1775",
+  "started_at": "2026-11-15T11:56:52.911916+00:00"
+}

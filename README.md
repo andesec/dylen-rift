@@ -1,4 +1,4 @@
-# dylen-pt
+# Dylen Rift
 
 A locally running, console-based pentesting suite that performs a full penetration test in front of the learner — and teaches the techniques as it works.
 
@@ -8,7 +8,7 @@ It is a **terminal app**, in the same class as Claude Code or Gemini CLI: the co
 
 ## What it is
 
-dylen-pt runs a real pentest against an **authorized** target and narrates every step, so the learner watches the methodology happen instead of reading about it afterward. The pentest comes first; teaching is how the learner participates in the run.
+Dylen Rift runs a real pentest against an **authorized** target and narrates every step, so the learner watches the methodology happen instead of reading about it afterward. The pentest comes first; teaching is how the learner participates in the run.
 
 - **Plan-first, always.** Every run starts with a research plan, then a testing plan, presented before execution. Interactive plans can be approved or edited; auto plans are narrated.
 - **Mentor channel `/coach`.** Ask "why did you do that?" mid-run without stopping it, or inject direction ("also check X") that is promoted into the plan.
@@ -60,7 +60,7 @@ setting `COMPOSE_PROFILES=` (empty) in `.env`. Directly:
 Stop with `Ctrl-C`, or `make dev-stop` from another shell.
 
 - **Watch the browser:** open <http://localhost:6080/vnc.html> (noVNC). Chromium exposes CDP on `9222` for the Playwright tool.
-- **OrbStack (macOS, supported):** dylen-pt is a console app, so there is no web UI for it — `make up` attaches the console to your terminal. OrbStack additionally exposes Juice Shop at <http://juice-shop.dylen-pt.orb.local> and noVNC at <http://browser.dylen-pt.orb.local>. Full guidance in [`HOWTO.md`](HOWTO.md).
+- **OrbStack (macOS, supported):** Dylen Rift is a console app, so there is no web UI for it — `make up` attaches the console to your terminal. OrbStack additionally exposes Juice Shop at <http://juice-shop.dylen-pt.orb.local> and noVNC at <http://browser.dylen-pt.orb.local>. Full guidance in [`HOWTO.md`](HOWTO.md).
 
 ### Local console
 
@@ -77,6 +77,27 @@ Use the provided `.vscode` launch configs:
 - **Python: Local CLI** — debug the console app against the local `uv` environment.
 - **Docker: attach (debugpy)** — builds `docker-compose.debug.yml`, waits for the debugger, then attaches on `5678`.
 - **Docker: production (no debug)** — starts the Compose stack and opens noVNC.
+
+---
+
+## Live terminal and request rate
+
+Approved commands run in an isolated terminal dock under Discuss and Activity;
+hiding it never stops the job. Take control stages your input (text or a
+secret reference), Return to agent gives input back — a separate confirmation
+is always asked before anything is sent.
+
+Every target request shares the engagement's rate (e.g. `1 request/second`),
+shown in the header with a live queue and confirmed/reserved/uncertain budget
+counts. The total budget (`max_auto_requests`, default 50) is configurable
+per engagement in `engagement.yaml`. Tools that cannot be paced pause with a
+native dialog: use the supported alternative, skip, or run once without the
+rate cap where scope still allows it.
+
+Limits worth knowing: the controlled browser does not relay WebSocket traffic
+(connections close with recorded blocked coverage; ping/pong/close frames are
+never counted), and target execution needs the native desktop app or CLI —
+the Dockerized app container cannot own the host Docker socket.
 
 ---
 
@@ -145,7 +166,7 @@ Compose sets `DYLEN_PT_DATABASE_URL` on the app service to reach Postgres.
 
 ## Authorized use only
 
-dylen-pt is an offensive security tool. Only run it against systems you **own or have explicit written authorization to test**. ScopeGate is fail-closed and default-deny; do not weaken or bypass it. Prefer non-destructive, evidence-preserving testing, and never exfiltrate data beyond the minimum needed to evidence a finding.
+Dylen Rift is an offensive security tool. Only run it against systems you **own or have explicit written authorization to test**. ScopeGate is fail-closed and default-deny; do not weaken or bypass it. Prefer non-destructive, evidence-preserving testing, and never exfiltrate data beyond the minimum needed to evidence a finding.
 
 ---
 

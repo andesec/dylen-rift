@@ -1,0 +1,32 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T13:47:35.265371+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "error_type": "RuntimeError",
+  "facts": {
+    "completed_substeps": [
+      "lock_exclusive"
+    ],
+    "current_stage": "confinement_enforced",
+    "pending_substeps": [
+      "lock_exclusive",
+      "confinement_enforced",
+      "stale_cleaned",
+      "budget_settlement"
+    ]
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:0b3a13a33500a89e6a0b658baf93bb27ea6dbee16344fb271786973007df2baf",
+    "dylen-pt:latest": "sha256:bfccd6b505ea3c36160f5e0d890f1f9998b3df758727d87741b42575f14db2f9"
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "protocol_version": 1,
+  "report_version": 1,
+  "scenario": "ownership_resource_matrix",
+  "shared_manifest": "d6762689a6a9ece6ec77ec31bdb82b52d38d47561bb44e12836e5b297fceaaf6",
+  "source_manifest": "b6394a9cb41530edc2d9bece1feed890108f15b3e2939ce3cda2f7f77bfbb7b5",
+  "status": "failed"
+}

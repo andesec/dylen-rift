@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar, SessionThread } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -8,14 +8,17 @@ import { CoverageMatrix } from './components/CoverageMatrix';
 import { SplitWorkspace } from './components/SplitWorkspace';
 import { PlanEditor } from './components/PlanEditor';
 import { EngagementFiles } from './components/EngagementFiles';
-import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption, StatusState, WorkspaceFileSelection } from './types';
-import dylenLogo from './assets/logo/ocean-light.png';
+import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption, StatusState, WorkspaceFileSelection, EngineEvent, RendererEngineMessage } from './types';
+import { useTerminalWorkspace } from './hooks/useTerminalWorkspace';
+import { TerminalDock } from './components/TerminalDock';
+import { RateLimitControl } from './components/RateLimitControl';
+import dylenLogo from './assets/logo/rift.png';
 
 declare global {
   interface Window {
     dylen?: {
-      sendToEngine: (payload: Record<string, unknown>) => void;
-      onEngineEvent: (callback: (event: { event: string; data: Record<string, any> }) => void) => () => void;
+      sendToEngine: (payload: RendererEngineMessage) => void;
+      onEngineEvent: (callback: (event: EngineEvent) => void) => () => void;
       onMenuAction?: (callback: (action: string) => void) => () => void;
       setThemeMode?: (isDark: boolean) => void;
     };
@@ -43,6 +46,13 @@ interface PolicyChatEntry {
 }
 
 export const App: React.FC = () => {
+  // Sol-owned capability controller. Terra should consume this instance and must not create another global engine subscription.
+  const terminalWorkspace = useTerminalWorkspace();
+  const announcedTerminalJobs = useRef(new Set<string>());
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const policyDialogRef = useRef<HTMLDialogElement>(null);
+  const [selectedTerminalJobId, setSelectedTerminalJobId] = useState<string | null>(null);
   const [currentThemeId, setCurrentThemeId] = useState<string>(
     () => {
       const saved = localStorage.getItem('dylen_theme');
@@ -70,7 +80,7 @@ export const App: React.FC = () => {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [agentEvents, setAgentEvents] = useState<AgentEventItem[]>([]);
   const [activityFocus, setActivityFocus] = useState<{ actionId: number; nonce: number } | null>(null);
-  const [activeCommands, setActiveCommands] = useState<Record<string, CommandStreamItem>>({});
+  const [, setActiveCommands] = useState<Record<string, CommandStreamItem>>({});
 
   const [sessions, setSessions] = useState<SessionThread[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>('');
@@ -108,8 +118,8 @@ export const App: React.FC = () => {
       description: 'Specialized coding and payload analysis model.',
     },
     {
-      id: 'mimo-v2.5-pro',
-      name: 'MiMo V2.5 Pro',
+      id: 'mimo-v2.6-pro',
+      name: 'MiMo V2.6 Pro',
       family: 'mimo',
       reasoningLevels: ['low', 'medium', 'high'],
       defaultReasoning: 'medium',
@@ -158,6 +168,7 @@ export const App: React.FC = () => {
   } | null>(null);
 
   useEffect(() => {
+    setPolicyOpen(false);
     setSelectedWorkspaceFile(null);
     setWorkspaceFiles([]);
     setWorkspaceError(null);
@@ -174,6 +185,13 @@ export const App: React.FC = () => {
   const [activityMessage, setActivityMessage] = useState<string | null>(null);
   const [isThinking, setIsThinking] = useState(false);
   const [thinkingBuffer, setThinkingBuffer] = useState('');
+
+  useEffect(() => {
+    const dialog = policyDialogRef.current;
+    if (!policyOpen || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [policyOpen]);
 
   useEffect(() => {
     const history = policyChatHistory.current;
@@ -230,6 +248,22 @@ export const App: React.FC = () => {
   }, [isInitializing]);
 
   useEffect(() => {
+    const jobs = terminalWorkspace.view.jobs;
+    let openForLiveJob = false;
+    for (const job of jobs) {
+      if (announcedTerminalJobs.current.has(job.jobId)) continue;
+      announcedTerminalJobs.current.add(job.jobId);
+      if (job.state === 'preparing' || job.state === 'running' || job.state === 'stopping') openForLiveJob = true;
+    }
+    if (openForLiveJob) setTerminalOpen(true);
+    setSelectedTerminalJobId((current) => {
+      if (current && jobs.some((job) => job.jobId === current)) return current;
+      const live = [...jobs].reverse().find((job) => job.state === 'preparing' || job.state === 'running' || job.state === 'stopping');
+      return (live ?? jobs.at(-1))?.jobId ?? null;
+    });
+  }, [terminalWorkspace.view.jobs]);
+
+  useEffect(() => {
     if (!window.dylen) {
       setMessages([
         {
@@ -243,7 +277,10 @@ export const App: React.FC = () => {
       return;
     }
 
-    const unsubscribe = window.dylen.onEngineEvent(({ event, data }) => {
+    const unsubscribe = window.dylen.onEngineEvent((engineEvent) => {
+      terminalWorkspace.handleEngineEvent(engineEvent);
+      const { event } = engineEvent;
+      const data = engineEvent.data as Record<string, any>;
       switch (event) {
         case 'models_catalog': {
           if (data.models && Array.isArray(data.models)) {
@@ -590,8 +627,9 @@ export const App: React.FC = () => {
           break;
         }
         case 'workspace_saved': {
-          if (pendingWorkspaceSave.current?.name === data.source_name || pendingWorkspaceSave.current?.name === data.name) {
-            setSelectedWorkspaceFile({ name: data.name, content: pendingWorkspaceSave.current.content });
+          const saved = pendingWorkspaceSave.current;
+          if (saved && (saved.name === data.source_name || saved.name === data.name)) {
+            setSelectedWorkspaceFile({ name: data.name, content: saved.content });
             pendingWorkspaceSave.current = null;
           }
           setWorkspaceError(null);
@@ -714,7 +752,7 @@ export const App: React.FC = () => {
               {
                 id: String(Date.now() + Math.random()),
                 sender: 'system',
-                text: '**Dylen disconnected**\n\nThe engine stopped. Quit and reopen Dylen to continue.',
+                text: '**Dylen Rift disconnected**\n\nThe engine stopped. Quit and reopen Dylen Rift to continue.',
                 isMarkdown: true,
                 timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
               },
@@ -900,6 +938,19 @@ export const App: React.FC = () => {
     window.dylen?.sendToEngine({ type: 'stop' });
   };
 
+  const terminalActionIds = useMemo(() => new Set(terminalWorkspace.view.jobs.map((job) => job.actionId)), [terminalWorkspace.view.jobs]);
+  const openTerminalForAction = (actionId: number) => {
+    const job = terminalWorkspace.view.jobs.find((item) => item.actionId === actionId);
+    if (!job) return;
+    setSelectedTerminalJobId(job.jobId);
+    setTerminalOpen(true);
+    setActiveTab('chat');
+  };
+  const openPolicySettings = () => {
+    terminalWorkspace.actions.refresh();
+    setPolicyOpen(true);
+  };
+
   const handleRetryDatabase = () => {
     setDatabaseUnavailable(false);
     setIsInitializing(true);
@@ -918,12 +969,12 @@ export const App: React.FC = () => {
         <section className="startup-recovery app-region-no-drag" role="alert" aria-labelledby="database-unavailable-title">
           <img src={dylenLogo} alt="" className="splash-logo" />
           <h1 id="database-unavailable-title">PostgreSQL isn’t ready</h1>
-          <p>Dylen couldn’t connect to or prepare its database, which it needs to start.</p>
+          <p>Dylen Rift couldn’t connect to or prepare its database, which it needs to start.</p>
           <div className="startup-recovery-instructions">
-            <p>If you use Dylen’s Docker setup, start Docker or OrbStack. Then run this in a terminal from the Dylen project folder:</p>
+            <p>If you use Dylen Rift’s Docker setup, start Docker or OrbStack. Then run this in a terminal from the Dylen Rift project folder:</p>
             <code>docker compose up -d postgres</code>
           </div>
-          <p>If you use a separate database, check that it’s running and that <code>DYLEN_PT_DATABASE_URL</code> is correct. Restart Dylen after changing environment variables.</p>
+          <p>If you use a separate database, check that it’s running and that <code>DYLEN_PT_DATABASE_URL</code> is correct. Restart Dylen Rift after changing environment variables.</p>
           <button type="button" onClick={handleRetryDatabase}>Try again</button>
         </section>
       </div>
@@ -956,9 +1007,11 @@ export const App: React.FC = () => {
           nowOpen={nowOpen}
           canStop={executionState !== 'idle' || Boolean(pendingChoice)}
           canEditPolicy={Boolean(status.policy_version)}
+          terminalOpen={terminalOpen}
           onToggleNow={() => setNowOpen((open) => !open)}
           onStop={handleStop}
-          onEditPolicy={() => window.dylen?.sendToEngine({ type: 'policy_edit' })}
+          onEditPolicy={openPolicySettings}
+          onToggleTerminal={() => { if (!terminalOpen) terminalWorkspace.actions.refresh(); setTerminalOpen((open) => !open); }}
           onOpenFiles={() => { setSelectedWorkspaceFile(null); setWorkspaceFiles([]); setWorkspaceError(null); setFilesOpen(true); window.dylen?.sendToEngine({ type: 'workspace_files' }); }}
           onSelectExperience={handleSelectExperience}
           onOpenSidebar={() => setSidebarOpen(true)}
@@ -978,6 +1031,7 @@ export const App: React.FC = () => {
 
         <main className="flex-1 flex overflow-hidden">
           {activeTab === 'chat' && (
+            <div className="workspace-with-dock">
             <SplitWorkspace split={splitMode} swapped={panelsSwapped} conversation={
                 <ChatView
                   key={currentSessionId}
@@ -1008,12 +1062,20 @@ export const App: React.FC = () => {
                   onStopExecution={handleStop}
                   onOpenActivity={handleOpenActivity}
                 />
-              } activity={<AgentPanel events={agentEvents} focusAction={activityFocus} />} />
+              } activity={<AgentPanel events={agentEvents} focusAction={activityFocus} terminalActionIds={terminalActionIds} onOpenTerminal={openTerminalForAction} />} />
+            {terminalOpen && <TerminalDock workspace={terminalWorkspace} selectedJobId={selectedTerminalJobId} onSelectJob={setSelectedTerminalJobId} onHide={() => setTerminalOpen(false)} />}
+            </div>
           )}
 
           {activeTab === 'coverage' && (
             <CoverageMatrix summary={status.coverage} rows={status.coverage_matrix || []} onViewStatus={() => { setActiveTab('chat'); window.dylen?.sendToEngine({ type: 'status' }); }} />
           )}
+          {policyOpen && <dialog ref={policyDialogRef} className="policy-settings" aria-labelledby="policy-settings-title" onCancel={() => setPolicyOpen(false)}>
+            <header><h2 id="policy-settings-title">Engagement policy</h2><p>Set the request rate for all target tools in this engagement.</p></header>
+            {terminalWorkspace.view.error && <p role="alert">{terminalWorkspace.view.error}</p>}
+            <RateLimitControl rate={terminalWorkspace.view.rate} budget={terminalWorkspace.view.budget} suspended={terminalWorkspace.view.suspended} waiting={terminalWorkspace.view.waiting} queue={terminalWorkspace.view.queue} pendingException={terminalWorkspace.view.pendingException} onReviewRate={terminalWorkspace.actions.reviewRate} />
+            <footer><button type="button" onClick={() => { setPolicyOpen(false); window.dylen?.sendToEngine({ type: 'policy_edit' }); }}>Edit full policy</button><button type="button" onClick={() => setPolicyOpen(false)}>Close</button></footer>
+          </dialog>}
           {pendingEdit && <div className="editor-backdrop" role="dialog" aria-modal="true" aria-label="Edit YAML">
             <div className={`editor-panel ${pendingEdit.isPolicy ? 'has-policy-chat' : ''}`}>
               <header><h2>{pendingEdit.isPolicy ? 'Edit engagement policy' : 'Edit plan'}</h2><p>Review the complete YAML before saving. Changes are checked and confirmed before they take effect.</p></header>
@@ -1044,7 +1106,7 @@ export const App: React.FC = () => {
         <div className="splash-screen app-region-drag" role="status" aria-live="polite">
           <div className="splash-brand app-region-no-drag">
             <img src={dylenLogo} alt="" className="splash-logo" />
-            <h1 className="splash-title">Dylen Pen Tester</h1>
+            <h1 className="splash-title">Dylen Rift</h1>
             <div className="splash-status">
               <span className="splash-spinner" aria-hidden="true" />
               <span>Loading session…</span>

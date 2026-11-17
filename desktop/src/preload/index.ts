@@ -1,8 +1,24 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+export type RendererEngineMessageType =
+  | 'action' | 'ready' | 'get_catalogs' | 'get_sessions' | 'refresh_sessions' | 'policy_edit' | 'help' | 'status'
+  | 'workspace_files' | 'workspace_read' | 'workspace_save' | 'script_question' | 'workspace_run' | 'policy_propose'
+  | 'resume_session' | 'new_session' | 'set_thinking_level' | 'set_model' | 'set_permission' | 'set_mode' | 'set_experience'
+  | 'pause' | 'stop' | 'resume_state' | 'response' | 'restart_engine' | 'terminal_submit' | 'terminal_input_request'
+  | 'terminal_resize' | 'terminal_control' | 'rate_policy_review' | 'rate_exception_review';
+
+export interface RendererEngineMessage extends Record<string, unknown> {
+  type: RendererEngineMessageType;
+}
+
+export interface EngineEventEnvelope {
+  event: string;
+  data: Record<string, unknown>;
+}
+
 export interface DylenAPI {
-  sendToEngine: (payload: Record<string, unknown>) => void;
-  onEngineEvent: (callback: (event: { event: string; data: Record<string, unknown> }) => void) => () => void;
+  sendToEngine: (payload: RendererEngineMessage) => void;
+  onEngineEvent: (callback: (event: EngineEventEnvelope) => void) => () => void;
   onMenuAction?: (callback: (action: string) => void) => () => void;
   setThemeMode?: (isDark: boolean) => void;
 }

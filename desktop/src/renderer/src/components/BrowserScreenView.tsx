@@ -3,7 +3,7 @@ import { Globe, Cursor as MousePointer, ShieldCheck, ArrowsClockwise as RefreshC
 
 export const BrowserScreenView: React.FC = () => {
   const [currentUrl, setCurrentUrl] = useState('http://localhost:3000');
-  const [clickMarker, setClickMarker] = useState<{ x: number; y: number } | null>({ x: 320, y: 180 });
+  const [clickMarker] = useState<{ x: number; y: number } | null>({ x: 320, y: 180 });
 
   return (
     <div className="flex-1 flex flex-col h-full bg-background p-6 overflow-y-auto">

@@ -51,7 +51,6 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({ pendingChoice, con
           <details><summary>Technical detail</summary><code>{context.command}</code></details>
         </div>}
 
-        {/* Action Buttons Row */}
         <div className="decision-options">
           {pendingChoice.options.map((opt) => {
             const k = opt.key.toLowerCase();

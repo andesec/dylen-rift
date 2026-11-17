@@ -35,11 +35,15 @@ async def run() -> int:
         else:
             print(str(exc))
         return 1
-    if is_desktop:
-        await run_desktop_flow(runtime)
-    else:
-        from app.ui.app import DylenApp
-        await DylenApp(runtime).run_async()
+    try:
+        if is_desktop:
+            await run_desktop_flow(runtime)
+        else:
+            from app.ui.app import DylenApp
+            await DylenApp(runtime).run_async()
+    finally:
+        await runtime.execution.close()
+        await runtime.database.engine.dispose()
     return 0
 
 

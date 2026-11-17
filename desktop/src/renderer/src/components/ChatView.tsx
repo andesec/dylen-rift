@@ -1,12 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ArrowUp, ArrowDown, CaretDown as ChevronDown, CaretRight as ChevronRight, CircleNotch as Loader2, Copy, Check, Shield, ShieldCheck, Hand, ListBullets, ArrowRight, Compass, UserCircle, Info, Brain, Play, ClipboardText } from '@phosphor-icons/react';
+import { ArrowUp, ArrowDown, CaretDown as ChevronDown, CaretRight as ChevronRight, CircleNotch as Loader2, Copy, Check, Shield, ShieldCheck, Hand, ListBullets, ArrowRight, Compass, UserCircle, Info, Brain, Play, ClipboardText, Square } from '@phosphor-icons/react';
 import { MessageItem, PendingPrompt, PendingChoice, ChoiceOption } from '../types';
 import { MarkdownContent } from './MarkdownContent';
 import { CodeEditor } from './CodeEditor';
 import { ModelItem, ModelPickerPopover, getModelReasoningLevels } from './ModelPickerPopover';
 import { ApprovalModal } from './ApprovalModal';
 import { SelectListModal } from './SelectListModal';
-import dylenLogo from '../assets/logo/ocean-light.png';
+import dylenLogo from '../assets/logo/rift.png';
 
 interface ChatViewProps {
   draft?: { text: string; revision: number } | null;
@@ -206,7 +206,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
             }
             // Thinking remains open until its response arrives, then defaults closed.
             const thinkingOpen = openThinkingMap[message.id] ?? true;
-            const speaker = message.sender === 'user' ? 'You' : message.sender === 'coach' ? 'Mentor' : message.sender === 'system' ? 'System' : 'Dylen Pen Tester';
+            const speaker = message.sender === 'user' ? 'You' : message.sender === 'coach' ? 'Mentor' : message.sender === 'system' ? 'System' : 'Dylen Rift';
             return (
             <article key={message.id} className={`transcript-message message-${message.sender}`} aria-label={`Message from ${speaker}`}>
               <div className="message-meta">
@@ -269,7 +269,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                 )) : <p className="popover-empty">No matching commands.</p>}
               </div>
             )}
-            <label className="sr-only" htmlFor="engagement-message">Message Dylen</label>
+            <label className="sr-only" htmlFor="engagement-message">Message Dylen Rift</label>
             {pendingPrompt?.secret ? (
               <input
                 id="engagement-message"
@@ -336,6 +336,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                   </button>
                   <ModelPickerPopover isOpen={openMenu === 'models'} models={models} currentModelId={modelName} thinkingLevel={thinkingLevel} onClose={() => setOpenMenu(null)} onSelectModel={onSelectModel} onSelectThinkingLevel={onSelectThinkingLevel} />
                 </div>
+                {isRunning && onStopExecution && <button type="button" className="now-stop" aria-label="Stop current run" title="Stop planning or the current run" onClick={onStopExecution}><Square size={12} weight="fill" />Stop</button>}
                 <button type="button" className="send-button" aria-label="Send message" title="Send (Enter). Shift + Enter for a new line." disabled={!inputText.trim() || Boolean(pendingSelectList)} onClick={handleSubmit}><ArrowUp size={18} /></button>
               </div>
             </div>

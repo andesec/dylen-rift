@@ -1,4 +1,4 @@
-import dylenLogo from './assets/logo/ocean-light.png';
+import dylenLogo from './assets/logo/rift.png';
 
 export interface ThemeDefinition {
   id: string;

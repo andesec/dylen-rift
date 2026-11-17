@@ -14,9 +14,6 @@ GO_ANTHROPIC_BASE_URL = "https://opencode.ai/zen/go"
 
 MUSE_SPARK_TRAINS_WARNING = "Muse Spark Contributor trains on your prompts — never use it on sensitive client data."
 
-# Canonical id -> API wire name. The user may type either side (see resolve_model_id).
-API_ALIASES = {"deepseek-v4.1-flash": "deepseek-flash"}
-
 
 @dataclass(frozen=True)
 class ModelInfo:
@@ -36,14 +33,14 @@ class ModelInfo:
 MODEL_CATALOG: dict[str, ModelInfo] = {
     "deepseek-v4.1-flash": ModelInfo(
         id="deepseek-v4.1-flash",
-        api_name="deepseek-flash",
+        api_name="deepseek-v4.1-flash",
         wire="chat",
         family="deepseek",
         structured_output="prompted",
         retention="0-day",
         trains_on_prompts=False,
         cost_note="Metered against the Go subscription cap; check opencode.ai usage.",
-        description="Default. Fast DeepSeek chat model (API name: deepseek-flash).",
+        description="Default. Fast DeepSeek chat model.",
     ),
     "muse-spark-1.3-contributor": ModelInfo(
         id="muse-spark-1.3-contributor",
@@ -89,9 +86,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         cost_note="Metered against the Go subscription cap; check opencode.ai usage.",
         description="Specialized coding and payload analysis model.",
     ),
-    "mimo-v2.5-pro": ModelInfo(
-        id="mimo-v2.5-pro",
-        api_name="mimo-v2.5-pro",
+    "mimo-v2.6-pro": ModelInfo(
+        id="mimo-v2.6-pro",
+        api_name="mimo-v2.6-pro",
         wire="chat",
         family="mimo",
         structured_output="prompted",
@@ -113,8 +110,7 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
     ),
 }
 
-_ALIAS_TO_CANONICAL = {alias: canonical for canonical, alias in API_ALIASES.items()}
-_ALIAS_TO_CANONICAL.update({info.api_name: info.id for info in MODEL_CATALOG.values()})
+_ALIAS_TO_CANONICAL = {info.api_name: info.id for info in MODEL_CATALOG.values()}
 
 
 def resolve_model_id(model_id_or_alias: str) -> str:

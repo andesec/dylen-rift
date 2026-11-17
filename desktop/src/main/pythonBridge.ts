@@ -3,6 +3,17 @@ import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
 import { BrowserWindow } from 'electron';
 import * as readline from 'readline';
+import type { EngineEnvelope } from './terminalState';
+
+export interface TrustedDecisionRequest {
+  challenge_id: string;
+  digest: string;
+  title: string;
+  message: string;
+  detail?: string;
+  choices: Array<{ key: string; label: string }>;
+  cancel_key: string;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -12,10 +23,20 @@ export class PythonBridge {
   private window: BrowserWindow | null = null;
   private isAlive = false;
   private generation = 0;
-  private cachedEvents: Record<string, any> = {};
+  private cachedEvents: Record<string, EngineEnvelope> = {};
+  private onTrustedDecision: (request: TrustedDecisionRequest) => Promise<string>;
+  private onEngineEvent: (event: EngineEnvelope) => Promise<EngineEnvelope | null>;
+  private eventQueue: Promise<void> = Promise.resolve();
+  private decisionQueue: Promise<void> = Promise.resolve();
 
-  constructor(window: BrowserWindow) {
+  constructor(
+    window: BrowserWindow,
+    onTrustedDecision: (request: TrustedDecisionRequest) => Promise<string>,
+    onEngineEvent: (event: EngineEnvelope) => Promise<EngineEnvelope | null>,
+  ) {
     this.window = window;
+    this.onTrustedDecision = onTrustedDecision;
+    this.onEngineEvent = onEngineEvent;
   }
 
   public replayCachedEvents() {
@@ -56,17 +77,34 @@ export class PythonBridge {
       const rl = readline.createInterface({ input: this.process.stdout });
       rl.on('line', (line) => {
         try {
-          const parsed = JSON.parse(line.trim());
+          const parsed = JSON.parse(line.trim()) as EngineEnvelope;
+          if (!parsed || typeof parsed !== 'object' || typeof parsed.event !== 'string' || !parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) return;
           if (parsed.event === 'error' && parsed.data?.code === 'DB_UNAVAILABLE') {
             databaseUnavailable = true;
             return;
           }
-          if (parsed.event === 'models_catalog' || parsed.event === 'sessions_catalog') {
-            this.cachedEvents[parsed.event] = parsed;
+          if (parsed.event === 'trusted_decision_request') {
+            const request = parsed.data as unknown as TrustedDecisionRequest;
+            this.decisionQueue = this.decisionQueue.then(async () => {
+              try {
+                const decision = await this.onTrustedDecision(request);
+                this.send({ type: 'trusted_decision_result', challenge_id: request.challenge_id, digest: request.digest, decision });
+              } catch {
+                this.send({ type: 'trusted_decision_result', challenge_id: request.challenge_id, digest: request.digest, decision: request.cancel_key });
+              }
+            });
+            return;
           }
-          if (this.window && !this.window.isDestroyed()) {
-            this.window.webContents.send('engine-event', parsed);
-          }
+          this.eventQueue = this.eventQueue.then(async () => {
+            const outgoing = await this.onEngineEvent(parsed);
+            if (!outgoing) return;
+            if (outgoing.event === 'models_catalog' || outgoing.event === 'sessions_catalog' || outgoing.event === 'terminal_workspace') {
+              this.cachedEvents[outgoing.event] = outgoing;
+            }
+            if (this.window && !this.window.isDestroyed()) this.window.webContents.send('engine-event', outgoing);
+          }).catch((error) => {
+            console.error('[PythonBridge] Could not process an engine event:', error);
+          });
         } catch {
           const trimmed = line.trim();
           console.log(`[Python Engine stdout] ${trimmed}`);
@@ -93,7 +131,7 @@ export class PythonBridge {
       this.isAlive = false;
       const exitEvent = {
         event: 'engine_exit',
-        data: { code, generation, reason: databaseUnavailable ? 'DB_UNAVAILABLE' : undefined },
+        data: { code, generation, reason: databaseUnavailable ? 'DB_UNAVAILABLE' : undefined } as Record<string, unknown>,
       };
       this.cachedEvents.engine_exit = exitEvent;
       if (this.window && !this.window.isDestroyed()) {

@@ -1,6 +1,12 @@
-# dylen-pt — Plan
+# Dylen Rift — Plan
 
-> Feature specification (2026-11-14, revision 2): [Live terminal and engagement rate control](../TODO/terminal-and-engagement-rate-control.html). Includes the disposition of the supplied 35-point review, code-grounded corrections, runtime/terminal contracts, expected files, desktop mockups, and verification gates. Implementation is not yet approved.
+> Branding decision (2026-11-17): **Dylen Rift** uses the standalone blue/cyan manta with its long internal lightning split. Implementation and verification boundaries: [rebrand plan](../TODO/dylen-rift-rebrand.md). Existing infrastructure names, storage paths and environment variables retain their established identifiers.
+
+> Current Sol continuation (2026-11-15): use [the replacement completion prompt](../TODO/sol-completion-prompt.md), also embedded in section 12 of the feature specification. It follows the latest recorded conservative pacing decision, freezes the existing scope and requires a finite completion ledger. It does not authorize reduced scope, weaker safeguards or unapproved checks.
+
+> Feature specification (2026-11-14, revision 2): [Live terminal and engagement rate control](../TODO/terminal-and-engagement-rate-control.html). Includes the 35-point review disposition, contracts, expected files, mockups and verification gates. [Section 11](../TODO/terminal-and-engagement-rate-control.html#handoff) contains the manual Sol/Terra ownership split.
+
+> **Implementation checkpoint — 2026-11-14: `BLOCKED_AT_GATE`.** Sol implementation is present but not release-ready. A disposable Item 1 proof passed once (`1 passed in 18.74s`) before later production changes to trusted capability injection, explicit DNS, scoped TLS, durable budget leases and gateway orchestration. The changed path has not been rebuilt or reverified, so that earlier result is historical evidence only. Shell/script/explicit HTTP, PTY control, native decisions, exact rates, Electron security and the renderer controller are implemented in code. Controlled browser execution, managed TCP-connect checks, approved worker export, local-lab binding, self-signed fingerprint trust and current A1–A17 evidence remain incomplete. Concurrent Terra renderer work and its handoff are present in the checkout but have not received combined Sol verification. See [notes/13-terminal-runtime-handoff.md](notes/13-terminal-runtime-handoff.md).
 
 > Incorporates review comments + research (`notes/07-comment-decisions.md`). Fact-checks: `notes/05-factcheck.md`, `notes/06-opencode-port.md`.
 

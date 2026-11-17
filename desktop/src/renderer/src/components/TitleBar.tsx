@@ -13,9 +13,11 @@ interface TitleBarProps {
   nowOpen: boolean;
   canStop: boolean;
   canEditPolicy: boolean;
+  terminalOpen: boolean;
   onToggleNow: () => void;
   onStop: () => void;
   onEditPolicy: () => void;
+  onToggleTerminal: () => void;
   onOpenFiles: () => void;
   onSelectExperience: (experience: 'professional' | 'learning') => void;
   onSelectTheme: (themeId: string) => void;
@@ -26,7 +28,7 @@ interface TitleBarProps {
 }
 
 /** Keep workspace context primary and appearance controls secondary. */
-export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, splitMode, sidebarOpen, activeTab, experience, nowTitle, nowOpen, canStop, canEditPolicy, onToggleNow, onStop, onEditPolicy, onOpenFiles, onSelectExperience, onSelectTheme, onToggleDark, onToggleSplit, onSwapPanels, onOpenSidebar }) => {
+export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, splitMode, sidebarOpen, activeTab, experience, nowTitle, nowOpen, canStop, canEditPolicy, terminalOpen, onToggleNow, onStop, onEditPolicy, onToggleTerminal, onOpenFiles, onSelectExperience, onSelectTheme, onToggleDark, onToggleSplit, onSwapPanels, onOpenSidebar }) => {
   return (
     <header className={`workspace-header app-region-drag ${sidebarOpen ? '' : 'sidebar-hidden'}`}>
       <div className="workspace-breadcrumb app-region-no-drag">
@@ -35,7 +37,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, spl
       </div>
       <div className="header-actions app-region-no-drag">
         {activeTab === 'chat' && canStop && <button type="button" className="now-stop" onClick={onStop}><Square size={12} weight="fill" />Stop</button>}
-        {activeTab === 'chat' && <button type="button" className="header-policy" disabled={!canEditPolicy} title={canEditPolicy ? 'Edit engagement policy' : 'Set up a target to edit its policy'} onClick={onEditPolicy}>Policy</button>}
+        {activeTab === 'chat' && <button type="button" className="header-policy" disabled={!canEditPolicy} title={canEditPolicy ? 'Engagement policy and rate limits' : 'Set up a target to edit its policy'} onClick={onEditPolicy}>Policy</button>}
+        {activeTab === 'chat' && <button type="button" className="header-policy" aria-pressed={terminalOpen} aria-controls="terminal-dock" title={terminalOpen ? 'Hide terminal' : 'Show terminal'} onClick={onToggleTerminal}>Terminal</button>}
         {activeTab === 'chat' && <button type="button" className="header-policy" onClick={onOpenFiles}>Files</button>}
         <div className="experience-switch" aria-label="Experience mode"><button type="button" aria-pressed={experience === 'professional'} onClick={() => onSelectExperience('professional')}>Professional</button><button type="button" aria-pressed={experience === 'learning'} onClick={() => onSelectExperience('learning')}>Learning</button></div>
         {activeTab === 'chat' && splitMode && <button type="button" className="icon-button" onClick={onSwapPanels} aria-label="Swap conversation and activity" title="Swap panels"><ArrowsLeftRight size={15} /></button>}

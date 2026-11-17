@@ -17,11 +17,11 @@ try {
     let content = fs.readFileSync(plistPath, 'utf8');
     content = content.replace(
       /<key>CFBundleDisplayName<\/key>\s*<string>[^<]*<\/string>/,
-      '<key>CFBundleDisplayName</key>\n\t<string>Dylen Pen Tester</string>'
+      '<key>CFBundleDisplayName</key>\n\t<string>Dylen Rift</string>'
     );
     content = content.replace(
       /<key>CFBundleName<\/key>\s*<string>[^<]*<\/string>/,
-      '<key>CFBundleName</key>\n\t<string>Dylen Pen Tester</string>'
+      '<key>CFBundleName</key>\n\t<string>Dylen Rift</string>'
     );
     fs.writeFileSync(plistPath, content, 'utf8');
   }

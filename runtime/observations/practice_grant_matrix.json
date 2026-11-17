@@ -1,0 +1,30 @@
+{
+  "cleanup": "passed",
+  "completed_at": "2026-11-15T13:45:36.164865+00:00",
+  "dependencies": {
+    "cryptography": "50.0.2",
+    "mitmproxy": "12.3.1"
+  },
+  "error_type": null,
+  "facts": {
+    "completed_substeps": [
+      "closed_by_default",
+      "grant_opens_path",
+      "scope_bound",
+      "revoke_closes"
+    ],
+    "current_stage": "revoke_closes",
+    "pending_substeps": []
+  },
+  "images": {
+    "dylen-pt-gateway:latest": "sha256:0b3a13a33500a89e6a0b658baf93bb27ea6dbee16344fb271786973007df2baf",
+    "dylen-pt:latest": "sha256:bfccd6b505ea3c36160f5e0d890f1f9998b3df758727d87741b42575f14db2f9"
+  },
+  "pacing": "serialized_exchange_then_interval",
+  "protocol_version": 1,
+  "report_version": 1,
+  "scenario": "practice_grant_matrix",
+  "shared_manifest": "d6762689a6a9ece6ec77ec31bdb82b52d38d47561bb44e12836e5b297fceaaf6",
+  "source_manifest": "1063317dc7ac60f99c12bb95ee8c5e2fc170b947a3a19bef6818337620f2adb2",
+  "status": "passed"
+}

@@ -12,12 +12,13 @@ written back to TOML. ``/model`` persists the non-secret default model via
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import tomllib
 from pathlib import Path
 
 import tomli_w
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.exceptions import ConfigError
 
@@ -35,6 +36,7 @@ ENV_DEFAULT_MODEL = "DYLEN_PT_DEFAULT_MODEL"
 ENV_THINKING_LEVEL = "DYLEN_PT_THINKING_LEVEL"
 ENV_CACHE_RETENTION = "DYLEN_PT_CACHE_RETENTION"
 ENV_LOG_LEVEL = "DYLEN_PT_LOG_LEVEL"
+ENV_DNS_RESOLVERS = "DYLEN_PT_DNS_RESOLVERS"
 
 
 def dylen_home() -> Path:
@@ -61,6 +63,7 @@ class AppConfig(BaseModel):
     log_level: str = DEFAULT_LOG_LEVEL
     opencode_api_key: str = ""
     database_url: str = DEFAULT_DATABASE_URL
+    dns_resolvers: list[str] = Field(default_factory=list, description="Optional DNS override; empty uses the system's default DNS settings.")
 
     @field_validator("default_model", "thinking_level", "cache_retention", "log_level")
     @classmethod
@@ -75,6 +78,20 @@ class AppConfig(BaseModel):
         if value not in THINKING_LEVELS:
             raise ValueError(f"unknown thinking level: {value}")
         return value
+
+    @field_validator("dns_resolvers")
+    @classmethod
+    def _explicit_dns_resolvers(cls, values: list[str]) -> list[str]:
+        """Allow only explicit unicast resolver IPs outside loopback/link-local."""
+        result: list[str] = []
+        for value in values:
+            address = ipaddress.ip_address(value.strip())
+            if address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified:
+                raise ValueError("runtime DNS resolvers must be explicit unicast addresses")
+            normalized = str(address)
+            if normalized not in result:
+                result.append(normalized)
+        return result
 
 
 def _read_toml(path: Path) -> dict:
@@ -110,18 +127,25 @@ def load_config(path: Path | None = None) -> AppConfig:
         model = _section(data, "model")
         cache = _section(data, "cache")
         logging_section = _section(data, "logging")
+        runtime = _section(data, "runtime")
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError("Configuration file is invalid.") from exc
 
     # Env overrides TOML on conflict; secrets are env-only and never read from TOML.
-    config = AppConfig(
-        default_model=os.environ.get(ENV_DEFAULT_MODEL, model.get("default", DEFAULT_MODEL)),
-        thinking_level=os.environ.get(ENV_THINKING_LEVEL, model.get("thinking_level", DEFAULT_THINKING_LEVEL)),
-        cache_retention=os.environ.get(ENV_CACHE_RETENTION, cache.get("retention", DEFAULT_CACHE_RETENTION)),
-        log_level=os.environ.get(ENV_LOG_LEVEL, logging_section.get("level", DEFAULT_LOG_LEVEL)).upper(),
-        opencode_api_key=os.environ.get(ENV_API_KEY, ""),
-        database_url=os.environ.get(ENV_DATABASE_URL, DEFAULT_DATABASE_URL),
-    )
+    configured_resolvers = os.environ.get(ENV_DNS_RESOLVERS)
+    dns_resolvers = [value.strip() for value in configured_resolvers.split(",") if value.strip()] if configured_resolvers is not None else runtime.get("dns_resolvers", [])
+    try:
+        config = AppConfig(
+            default_model=os.environ.get(ENV_DEFAULT_MODEL, model.get("default", DEFAULT_MODEL)),
+            thinking_level=os.environ.get(ENV_THINKING_LEVEL, model.get("thinking_level", DEFAULT_THINKING_LEVEL)),
+            cache_retention=os.environ.get(ENV_CACHE_RETENTION, cache.get("retention", DEFAULT_CACHE_RETENTION)),
+            log_level=os.environ.get(ENV_LOG_LEVEL, logging_section.get("level", DEFAULT_LOG_LEVEL)).upper(),
+            opencode_api_key=os.environ.get(ENV_API_KEY, ""),
+            database_url=os.environ.get(ENV_DATABASE_URL, DEFAULT_DATABASE_URL),
+            dns_resolvers=dns_resolvers,
+        )
+    except ValidationError as exc:
+        raise ConfigError("Configuration file is invalid.") from exc
     dylen_home().mkdir(parents=True, exist_ok=True)
     return config
 
@@ -133,6 +157,7 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
         "model": {"default": config.default_model, "thinking_level": config.thinking_level},
         "cache": {"retention": config.cache_retention},
         "logging": {"level": config.log_level},
+        "runtime": {"dns_resolvers": config.dns_resolvers},
     }
     resolved.parent.mkdir(parents=True, exist_ok=True)
     with open(resolved, "wb") as handle:
