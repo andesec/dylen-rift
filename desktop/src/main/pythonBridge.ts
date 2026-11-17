@@ -1,7 +1,7 @@
 import { spawn, ChildProcess } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import * as readline from 'readline';
 import type { EngineEnvelope } from './terminalState';
 
@@ -48,14 +48,19 @@ export class PythonBridge {
   }
 
   public start() {
-    const rootDir = resolve(__dirname, '../../..');
+    const rootDir = app.isPackaged ? resolve(process.resourcesPath, 'backend') : resolve(__dirname, '../../..');
     const generation = ++this.generation;
     
-    // Attempt python binary in uv virtualenv or default python
-    const venvPython = resolve(rootDir, '.venv/bin/python');
-    const pythonCmd = process.platform === 'win32' 
-      ? resolve(rootDir, '.venv/Scripts/python.exe')
-      : venvPython;
+    const pythonCmd = app.isPackaged
+      ? resolve(rootDir, 'python/bin/python3.13')
+      : process.platform === 'win32' ? resolve(rootDir, '.venv/Scripts/python.exe') : resolve(rootDir, '.venv/bin/python');
+    // Finder launches need the host's standard Docker/OrbStack locations too.
+    const packagedEnvironment = app.isPackaged ? {
+      PYTHONPATH: resolve(rootDir, 'site-packages'),
+      PYTHONHOME: resolve(rootDir, 'python'),
+      PYTHONDONTWRITEBYTECODE: '1',
+      PATH: [resolve(app.getPath('home'), '.orbstack/bin'), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'].join(':'),
+    } : {};
 
     console.log(`[PythonBridge] Launching Python engine from ${rootDir}...`);
 
@@ -63,6 +68,7 @@ export class PythonBridge {
       cwd: rootDir,
       env: {
         ...process.env,
+        ...packagedEnvironment,
         PYTHONUNBUFFERED: '1',
         DYLEN_DESKTOP: '1',
       },

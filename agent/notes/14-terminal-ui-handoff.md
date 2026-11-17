@@ -2,6 +2,8 @@
 
 ## 2026-11-17 Dylen Rift branding
 
+Repository/install follow-up: user requested renaming the checkout and GitHub repo to `dylen-rift`, then explicitly chose a self-contained macOS install with a bundled backend. Authenticated GitHub CLI confirmed `andesec/dylen-rift`; origin now uses that SSH URL. Built and installed the signed Apple Silicon app in `~/Applications/Dylen Rift.app`, including pinned portable Python 3.13.18, frozen production dependencies, app/resources/migrations and packaged bridge paths. Strict deep signature verification passed before and after installation; the installed interpreter reports 3.13.18. Credentials were copied to the previously absent private `~/.dylen-pt/.env` with mode 600, outside the bundle. Docker/PostgreSQL, sessions and established infrastructure identifiers remain unchanged. No tests, target actions, model calls or installed-app launch; launch remains with the operator because session resume may continue engagement work. Canonical decisions and remaining folder move: `TODO/dylen-rift-rebrand.md`.
+
 In-app follow-up: user requested rounded-square logos after a screenshot showed the square renderer master in sidebar and transcript. Added one shared 22% corner-radius rule covering sidebar, transcript avatars and both startup screens. Existing image sizes and artwork are unchanged. Inspected the image call sites and CSS selectors; no automated/browser checks or app restart.
 
 User approved Dylen Rift and the standalone manta with its long internal lightning split. Updated app labels, native menus/bundle metadata, renderer logo imports, assistant identity and product documentation. Kept established backend paths/identifiers and explicitly retained Electron's existing settings directory. Canonical files and boundaries: `TODO/dylen-rift-rebrand.md`.
@@ -94,3 +96,7 @@ Activity cards that never receive `actionId` still cannot offer Open terminal. T
 ## User-guide wording for Sol
 
 The terminal opens under Discuss and Activity when a command is running, and it does not take the cursor out of the conversation. Hide terminal only hides the panel. Stop and Interrupt are separate. Take control lets you stage a line or a secret reference; Return to agent gives input back. Either way, the app asks for a separate confirmation before anything is sent. On an activity card, Open terminal jumps to that action. The rate in the header opens the rate editor. Type the count and period you want and choose Review rate; the app asks before it changes the engagement. “Verification reported” only repeats the runtime’s own flag. A finished command stays visible and cannot take new input.
+
+## 2026-11-17 folder rename completed
+
+Moved the main checkout to `/Users/nd/dev/andesec/dylen-rift`, repaired its existing linked worktree and confirmed Git status was identical across the move. Fetch/push origin is `git@github.com:andesec/dylen-rift.git`. Ignored local Python launchers use the new absolute path. The signed, self-contained `~/Applications/Dylen Rift.app` is installed independently of the checkout. Reopen the renamed directory in Codex. Installation/signature/interpreter checks succeeded; app launch and engagement behavior remain unverified, with no target/model activity performed.

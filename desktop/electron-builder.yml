@@ -10,6 +10,13 @@ files:
   - build/icon.png
 
 mac:
+  extraResources:
+    - from: .packaging/backend
+      to: backend
+  icon: build/icon.icns
+  # Non-executable backend resources are sealed by the outer app signature.
+  signIgnore:
+    - 'Contents/Resources/backend/(?!.*(?:\.so$|\.dylib$|/python3\.13$|/node$))'
   category: public.app-category.developer-tools
   target:
     - target: dmg
@@ -18,8 +25,6 @@ mac:
         - x64
   hardenedRuntime: true
   gatekeeperAssess: false
-  entitlements: build/entitlements.mac.plist
-  entitlementsInherit: build/entitlements.mac.plist
 
 win:
   icon: build/icon.ico

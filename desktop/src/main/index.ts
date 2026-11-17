@@ -154,7 +154,7 @@ function setupMenu() {
         {
           label: 'Dylen Rift Documentation',
           click: async () => {
-            await shell.openExternal('https://github.com/andesec/dylen-pt');
+            await shell.openExternal('https://github.com/andesec/dylen-rift');
           },
         },
       ],

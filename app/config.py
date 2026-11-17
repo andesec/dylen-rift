@@ -3,7 +3,7 @@
 Sources, in increasing precedence:
 1. Built-in defaults.
 2. ``~/.dylen-pt/config.toml`` (non-secrets only; see ``config.example.toml``).
-3. Environment variables (override TOML on conflict).
+3. Private ``~/.dylen-pt/.env`` values, then project/process environment variables.
 
 ``OPENCODE_API_KEY`` and ``DYLEN_PT_DATABASE_URL`` are env-only and are never
 written back to TOML. ``/model`` persists the non-secret default model via
@@ -119,6 +119,7 @@ def load_config(path: Path | None = None) -> AppConfig:
     try:
         from dotenv import load_dotenv
         load_dotenv()
+        load_dotenv(dylen_home() / ".env")
     except Exception:
         pass
     resolved = path or config_path()

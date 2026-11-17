@@ -3,6 +3,7 @@ desktop/node_modules/
 desktop/dist/
 desktop/out/
 desktop/.vite/
+desktop/.packaging/
 node_modules/
 
 # Byte-compiled / optimized / DLL files

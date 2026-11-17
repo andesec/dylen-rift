@@ -1,5 +1,7 @@
 # Dylen Rift — Plan
 
+> Repository/install follow-up (2026-11-17): user requested `andesec/dylen-rift`, the local `dylen-rift` folder and a self-contained macOS app with bundled Python backend. The [rebrand plan](../TODO/dylen-rift-rebrand.md#repository-rename-and-self-contained-installation) owns packaging, credentials outside the bundle and installation results. Docker/PostgreSQL remain external services.
+
 > Branding decision (2026-11-17): **Dylen Rift** uses the standalone blue/cyan manta with its long internal lightning split. Implementation and verification boundaries: [rebrand plan](../TODO/dylen-rift-rebrand.md). Existing infrastructure names, storage paths and environment variables retain their established identifiers.
 
 > Current Sol continuation (2026-11-15): use [the replacement completion prompt](../TODO/sol-completion-prompt.md), also embedded in section 12 of the feature specification. It follows the latest recorded conservative pacing decision, freezes the existing scope and requires a finite completion ledger. It does not authorize reduced scope, weaker safeguards or unapproved checks.

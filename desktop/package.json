@@ -12,7 +12,7 @@
     "postinstall": "node scripts/prep-mac.cjs",
     "build": "tsc && vite build && electron-builder",
     "build:electron": "tsc -p tsconfig.node.json && vite build",
-    "pack:mac": "electron-builder --mac",
+    "pack:mac": "bash scripts/package-backend.sh && vite build && electron-builder --mac dir --arm64",
     "pack:win": "electron-builder --win",
     "pack:linux": "electron-builder --linux"
   },

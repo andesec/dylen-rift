@@ -4,6 +4,24 @@ A terminal pentest suite. It chats you through scope, shows a research plan and 
 testing plan, you approve them, and it tests the target in front of you under a
 scope gate. Runs in Docker or locally.
 
+## macOS app (Apple Silicon)
+
+The self-contained **Dylen Rift.app** includes Python, the backend, production
+dependencies, migrations and bundled skills. It runs independently of the source
+checkout. Docker/OrbStack and PostgreSQL remain required external services.
+
+Build with `npm --prefix desktop run pack:mac`. Install the resulting
+`desktop/dist/mac-arm64/Dylen Rift.app` in `~/Applications`.
+
+The installed app reads private environment values from `~/.dylen-pt/.env`.
+Keep that file readable only by your user (`chmod 600 ~/.dylen-pt/.env`). Existing
+process and project environment values take precedence. Credentials are never
+included in the app bundle. Sessions, database/container names and the existing
+`~/.dylen-pt` configuration paths remain unchanged.
+
+Source: [andesec/dylen-rift](https://github.com/andesec/dylen-rift).
+Local checkout: `/Users/nd/dev/andesec/dylen-rift`.
+
 ## Run it
 
 ```bash
