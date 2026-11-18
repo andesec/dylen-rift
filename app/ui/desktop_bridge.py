@@ -19,6 +19,7 @@ from collections import deque
 from collections.abc import Coroutine, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -86,9 +87,9 @@ def _serialize_renderable(content: Any) -> str:
         if title:
             return f"**{title}**\n\n{body}"
         return body
-    console = Console(file=None, width=120, record=True)
-    console.print(content)
-    return console.export_text().rstrip()
+    with StringIO() as output:
+        Console(file=output, width=120, color_system=None).print(content)
+        return output.getvalue().rstrip()
 
 
 class DesktopLiveStreamController(LiveStreamController):
@@ -139,7 +140,7 @@ class DesktopUI(UI):
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
         self._pending_requests: dict[str, asyncio.Future[Any]] = {}
-        self._pending_request_types: dict[str, str] = {}
+        self._pending_request_details: dict[str, tuple[str, bool]] = {}
         self._pending_trusted_decisions: dict[str, tuple[str, set[str], asyncio.Future[str]]] = {}
         self._pause_requested = False
         self._stop_requested = False
@@ -498,13 +499,13 @@ class DesktopUI(UI):
         data["request_id"] = request_id
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending_requests[request_id] = future
-        self._pending_request_types[request_id] = event_type
+        self._pending_request_details[request_id] = (event_type, data.get("secret") is True)
         self.emit(event_type, data)
         try:
             return await future
         finally:
             self._pending_requests.pop(request_id, None)
-            self._pending_request_types.pop(request_id, None)
+            self._pending_request_details.pop(request_id, None)
 
     async def ask(
         self, prompt: str, *, default: str | None = None, placeholder: str | None = None,
@@ -1228,13 +1229,13 @@ class DesktopUI(UI):
             if request_id:
                 fut = self._pending_requests.get(request_id)
                 if fut is not None and not fut.done():
-                    if self._pending_request_types.get(request_id) == "ask_prompt" and val is not None:
+                    if self._pending_request_details.get(request_id) == ("ask_prompt", False) and val is not None:
                         self._persist_user_message(str(val))
                     fut.set_result(val)
             else:
                 for req_id, fut in list(self._pending_requests.items()):
                     if not fut.done():
-                        if self._pending_request_types.get(req_id) == "ask_prompt" and val is not None:
+                        if self._pending_request_details.get(req_id) == ("ask_prompt", False) and val is not None:
                             self._persist_user_message(str(val))
                         fut.set_result(val)
                         break
@@ -1334,7 +1335,7 @@ class DesktopUI(UI):
             if self._pending_requests:
                 for req_id, fut in list(self._pending_requests.items()):
                     if not fut.done():
-                        fut.set_result("deny" if self._pending_request_types.get(req_id) == "ask_choice" else "/stop")
+                        fut.set_result("deny" if self._pending_request_details.get(req_id) == ("ask_choice", False) else "/stop")
                         break
         elif msg_type == "resume_state":
             self.clear_pause_request()

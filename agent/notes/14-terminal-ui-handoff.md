@@ -1,5 +1,13 @@
 # Terminal UI handoff
 
+## 2026-11-18 shared terminal design review
+
+The operator clarified that the terminal belongs to them throughout. The agent types in the same visible session, shell state persists, and the operator can answer a foreground prompt, interrupt with Ctrl+C, or stop the agent while leaving the foreground process running. The [design plan](../../TODO/shared-terminal-plan.html) records the per-engagement Docker workspace and tabbed terminal design. The [screen mockup](../../TODO/shared-terminal-preview.html) uses the installed xterm.js and Fit addon, with sample output and separate buffers per tab. Inspection of the app found a default action list, a per-job output emulator with keyboard input disabled, and separate forms for commands and replies. Source inspection only. This design review changed no application or runtime code.
+
+## 2026-11-18 command history
+
+The dock selected the first available job and kept it selected as later jobs ran. The [command history plan](../../TODO/terminal-command-history.md) records the new default session view, the existing job controls, and the verification boundary. Unknown job lifecycle events now request a workspace snapshot so output-free jobs can appear. The text conversion preserves lines ending in carriage return and newline, and live command labels use the registered secret sanitizer before truncation. Direct shell input still goes through the existing engagement checks and per-job input confirmation. Source and diff inspection only.
+
 ## 2026-11-17 Dylen Rift branding
 
 Repository/install follow-up: user requested renaming the checkout and GitHub repo to `dylen-rift`, then explicitly chose a self-contained macOS install with a bundled backend. Authenticated GitHub CLI confirmed `andesec/dylen-rift`; origin now uses that SSH URL. Built and installed the signed Apple Silicon app in `~/Applications/Dylen Rift.app`, including pinned portable Python 3.13.18, frozen production dependencies, app/resources/migrations and packaged bridge paths. Strict deep signature verification passed before and after installation; the installed interpreter reports 3.13.18. Credentials were copied to the previously absent private `~/.dylen-pt/.env` with mode 600, outside the bundle. Docker/PostgreSQL, sessions and established infrastructure identifiers remain unchanged. No tests, target actions, model calls or installed-app launch; launch remains with the operator because session resume may continue engagement work. Canonical decisions and remaining folder move: `TODO/dylen-rift-rebrand.md`.

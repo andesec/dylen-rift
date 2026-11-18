@@ -677,6 +677,13 @@ b, strong { font-weight: inherit; }
 .terminal-screen, .terminal-screen .xterm { height: 100%; }
 .terminal-screen { user-select: text; }
 .terminal-screen .xterm-viewport { background-color: rgb(var(--bg-primary)) !important; }
+.terminal-history { height: 100%; overflow: auto; user-select: text; padding: 8px 12px; font: 13px "Ubuntu Mono", ui-monospace, monospace; }
+.terminal-history:focus-visible { outline: 1px solid rgb(var(--text-accent)); outline-offset: -1px; }
+.terminal-history ol { margin: 0; padding: 0; list-style: none; }
+.terminal-history li + li { margin-top: 12px; padding-top: 8px; border-top: 1px solid rgb(var(--border-default)); }
+.terminal-history-heading { display: flex; gap: 12px; margin-bottom: 4px; color: rgb(var(--text-muted)); font-size: 11px; }
+.terminal-history code { color: rgb(var(--text-accent)); }
+.terminal-history code, .terminal-history pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .terminal-input, .terminal-command { flex-wrap: wrap; padding: 8px 10px; }
 .terminal-input, .terminal-command { align-items: flex-end; border-top: 1px solid rgb(var(--border-default)); }
 .terminal-input label, .terminal-command label { display: flex; flex-direction: column; gap: 3px; min-width: 0; color: rgb(var(--text-muted)); font-size: 10px; }

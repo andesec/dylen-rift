@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -24,6 +24,7 @@ from app.runtime.protocol import PROTOCOL_VERSION, RuntimeStatus, source_manifes
 from app.runtime.watchdog import RuntimeWatchdog
 from app.security.policy import DiscoveryPolicy
 from app.security.rate_exceptions import RateExceptionGrant
+from app.security.redaction import redact
 from app.tools.workspace import MAX_FILE_BYTES, MAX_IMAGE_BYTES, is_workspace_image, read_workspace_path_for_staging, save_worker_output, workspace_path
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ class TerminalJob:
     state: JobState = "preparing"
     owner: Literal["agent", "operator"] = "agent"
     owner_revision: int = 0
+    manual_handoff: bool = False
     output: str = ""
     output_start_cursor: int = 0
     output_cursor: int = 0
@@ -98,6 +100,12 @@ class TerminalJob:
     cleanup_task: asyncio.Task[None] | None = field(default=None, repr=False)
     output_files: list[str] = field(default_factory=list)
     export_versions: dict[str, str | None] = field(default_factory=dict, repr=False)
+    registered_secrets: InitVar[list[str] | None] = None
+    _display_command: str = field(init=False, repr=False)
+
+    def __post_init__(self, registered_secrets: list[str] | None) -> None:
+        """Redact the full command before creating its bounded display label."""
+        self._display_command = redact(self.command, registered_secrets=registered_secrets or ())[:500]
 
     def snapshot(self) -> dict[str, Any]:
         """Return a display-safe complete job snapshot."""
@@ -109,10 +117,11 @@ class TerminalJob:
             "session_id": self.session_id,
             "action_id": self.action_id,
             "generation": self.generation,
-            "command": self.command[:500],
+            "command": self._display_command,
             "state": self.state,
             "owner": self.owner,
             "owner_revision": self.owner_revision,
+            "manual_handoff": self.manual_handoff,
             "output": retained,
             "output_start_cursor": retained_start,
             "cursor": self.output_cursor,
@@ -239,7 +248,7 @@ class ExecutionRuntime:
             raise ValueError("controlled jobs require an engagement policy snapshot")
         job_id = uuid.uuid4().hex
         suffix = job_id[:12]
-        job = TerminalJob(job_id, engagement_id, session_id, action_id, self.generation, command, owner=owner, visible=visible)
+        job = TerminalJob(job_id, engagement_id, session_id, action_id, self.generation, command, owner=owner, visible=visible, registered_secrets=registered_secrets)
         job.output_files = list(output_files or [])
         if len(job.output_files) > 32 or len(set(job.output_files)) != len(job.output_files):
             raise ValueError("reviewed output names must be bounded and unique")
@@ -691,6 +700,12 @@ class ExecutionRuntime:
         job.owner_revision += 1
         self._emit(job, {"event": "ownership", "owner": owner, "owner_revision": job.owner_revision})
         return job
+
+    def show_manual_handoff(self, job: TerminalJob) -> None:
+        """Publish a display notice when the agent can no longer continue a live job."""
+        if job.state == "running" and not job.done.is_set() and not job.manual_handoff:
+            job.manual_handoff = True
+            self._emit(job, {"event": "manual_handoff"})
 
     async def interrupt(self, job_id: str) -> None:
         """Send SIGINT to the isolated foreground process group."""

@@ -12,6 +12,7 @@ import json
 import difflib
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,7 +42,7 @@ from app.agent.compaction import (
 )
 from app.agent.deps import AgentDeps, build_agent, record_usage
 from app.agent.discuss import build_discuss_agent, render_discuss_context
-from app.agent.executor import MatrixSummary, build_executor_agent, drive_terminal_job, execute_plan, run_test_matrix
+from app.agent.executor import FINISHED_TEST_OUTCOMES, build_executor_agent, drive_terminal_job, execute_plan, run_test_matrix
 from app.agent.onboarding import build_onboarding_agent, draft_to_document
 from app.agent.prompts import UNIFIED_SYSTEM_PROMPT, load_prompt, render_scope
 from app.agent.research import build_research_agent, generate_research_plan
@@ -101,7 +102,7 @@ from app.security.scope import HardDenyPattern, ScopeGate
 from app.startup import Runtime
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
-from app.storage.models import FrameworkTest, Plan as PlanRow, PlanStep as PlanStepRow
+from app.storage.models import FrameworkTest, Plan as PlanRow, PlanStep as PlanStepRow, TestOutcome
 from app.storage.repositories import Repositories
 from app.storage.session_dir import ensure_session_dir, secure_file
 from app.telemetry.context import audit_session, llm_call_context
@@ -818,11 +819,12 @@ class EngagementFlow:
             reconstructed_msgs.append(
                 ModelResponse(parts=[TextPart(content="Testing plan committed to WSTG framework matrix.")])
             )
-            resolved_outcomes = [r for r in outcomes_list if r.status != "pending"]
-            if resolved_outcomes or findings:
-                outcomes_str = "\n".join(f"- {r.test_ref}: {r.status} — {r.notes or ''}" for r in resolved_outcomes)
+            recorded_outcomes = [r for r in outcomes_list if r.status != "pending"]
+            if recorded_outcomes or findings:
+                outcomes_str = "\n".join(f"- {r.test_ref}: {r.status} — {r.notes or ''}" for r in recorded_outcomes)
                 findings_str = "\n".join(f"- [{str(f.severity).upper()}] {f.title} ({f.target})" for f in findings)
-                summary_text = f"# Milestone: Testing Progress\n\nResolved Tests ({len(resolved_outcomes)}):\n{outcomes_str}\n\nConfirmed Findings ({len(findings)}):\n{findings_str}"
+                outcome_counts = Counter(row.status for row in outcomes_list)
+                summary_text = f"# Milestone: Testing Progress\n\n{_format_test_outcomes(outcome_counts, len(outcomes_list))}\n\nRecorded outcomes:\n{outcomes_str}\n\nConfirmed Findings ({len(findings)}):\n{findings_str}"
                 reconstructed_msgs.append(
                     ModelRequest(parts=[UserPromptPart(content=summary_text)])
                 )
@@ -882,9 +884,8 @@ class EngagementFlow:
             all_catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
             queue_tests = [t for t in all_catalog if t.test_ref in remaining]
             self._paused_test_queue = queue_tests if queue_tests else None
-            if not remaining:
-                self.ui.write(Text("Testing is complete for the selected tiers.", style=palette.SUCCESS))
-            elif await self._confirm_continue(f"Continue testing? {len(remaining)} framework tests remain."):
+            self.ui.write(await self._resume_coverage_summary(plan), target="discuss")
+            if remaining and await self._confirm_continue(f"Continue testing? {len(remaining)} framework tests remain."):
                 choice = await self._choose(
                     "How would you like to continue testing?",
                     [
@@ -1210,36 +1211,28 @@ class EngagementFlow:
             )
             self._refresh_status()
             return
-        if summary.finished_early and summary.remaining_queue:
-            self._paused_test_queue = summary.remaining_queue
-            self.ui.set_execution_state("paused")
-            self.ui.write(
-                Text(
-                    f"Testing pass paused: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings (type /resume to continue)",
-                    style=palette.WARNING,
-                ),
-                target="discuss",
-            )
-        elif summary.finished_early:
-            self._paused_test_queue = None
-            self.ui.set_execution_state("idle")
-            self.ui.write(
-                Text(
-                    f"Testing pass stopped: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings",
-                    style=palette.WARNING,
-                ),
-                target="discuss",
-            )
-        else:
-            self._paused_test_queue = None
-            self.ui.set_execution_state("idle")
-            self.ui.write(
-                Text(
-                    f"Testing pass complete: {summary.resolved}/{summary.total} tests resolved · {summary.failed} findings",
-                    style=palette.SUCCESS,
-                ),
-                target="discuss",
-            )
+        if self.ui.is_stop_requested():
+            self.ui.clear_stop_request()
+            self.ui.clear_pause_request()
+            summary.interruption = "stopped"
+        self._paused_test_queue = (summary.remaining_queue or None) if summary.interruption == "paused" else None
+        self.ui.set_execution_state("paused" if self._paused_test_queue else "idle")
+        pass_status = {
+            "paused": "paused",
+            "stopped": "stopped",
+            "unfinished": "ended early",
+            None: "ended",
+        }[summary.interruption]
+        coverage = _format_test_outcomes(summary.outcomes, summary.total)
+        resume_hint = " (type /resume to continue)" if self._paused_test_queue else ""
+        finished = sum(summary.outcomes[status] for status in FINISHED_TEST_OUTCOMES)
+        self.ui.write(
+            Text(
+                f"Testing pass {pass_status}: {coverage}{resume_hint}",
+                style=palette.SUCCESS if summary.interruption is None and finished == summary.total else palette.WARNING,
+            ),
+            target="discuss",
+        )
         self._refresh_status()
 
     async def resume_testing(self) -> bool:
@@ -1258,7 +1251,7 @@ class EngagementFlow:
             remaining_refs = await self._unresolved_tests(reviewed)
 
         if not remaining_refs:
-            self.ui.write(Text("All in-scope framework tests are already completed.", style=palette.SUCCESS), target="discuss")
+            self.ui.write(await self._resume_coverage_summary(reviewed), target="discuss")
             return False
 
         self.ui.write(
@@ -1281,7 +1274,7 @@ class EngagementFlow:
         resolved = {row.test_ref for row in outcomes if row.status != "pending"}
         return [test.test_ref for test in catalog if test.tier in plan.tiers_in_scope and test.test_ref not in resolved]
 
-    async def _coverage_rows(self, plan: TestingPlan | None = None) -> list[dict]:
+    async def _coverage_rows(self, plan: TestingPlan | None = None, *, outcomes: dict[str, TestOutcome] | None = None) -> list[dict]:
         """Join the complete in-scope catalog with explicit session outcomes."""
         if plan is None:
             stored = await self.repositories.plans.latest(self.session_id, "testing", status="approved")
@@ -1289,7 +1282,8 @@ class EngagementFlow:
                 return []
             plan = TestingPlan.model_validate(stored.body_json)
         catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
-        outcomes = {row.test_ref: row for row in await self.repositories.test_outcomes.list_for_session(self.session_id)}
+        if outcomes is None:
+            outcomes = {row.test_ref: row for row in await self.repositories.test_outcomes.list_for_session(self.session_id)}
         return [
             {
                 "ref": test.test_ref, "title": test.title, "category": test.category,
@@ -1304,15 +1298,26 @@ class EngagementFlow:
         """Send the same catalog-backed rows used by the report to the UI."""
         self.ui.set_status(coverage_matrix=await self._coverage_rows(plan))
 
+    async def _resume_coverage_summary(self, plan: TestingPlan) -> Text:
+        """Describe recorded coverage independently of which checks the queue can resume."""
+        coverage = await self._coverage_rows(plan)
+        if not coverage:
+            return Text("No framework checks match the selected tiers.", style=palette.WARNING)
+        counts = Counter(row["status"] for row in coverage)
+        finished = sum(counts[status] for status in FINISHED_TEST_OUTCOMES)
+        return Text(
+            f"Selected tiers: {_format_test_outcomes(counts, len(coverage))}.",
+            style=palette.SUCCESS if finished == len(coverage) else palette.WARNING,
+        )
+
     async def _testing_progress(self, testing: PlanRow | None) -> str:
         """Render the persisted testing plan's matrix progress for resume."""
         if testing is None:
             return "testing plan: none\n"
         plan = TestingPlan.model_validate(testing.body_json)
-        catalog = await self.repositories.framework_tests.list_for_version(plan.framework, plan.framework_version)
-        total = len([test for test in catalog if test.tier in plan.tiers_in_scope])
-        remaining = len(await self._unresolved_tests(plan))
-        return f"testing plan: v{testing.version} · {total - remaining}/{total} framework tests resolved\n"
+        coverage = await self._coverage_rows(plan)
+        counts = Counter(row["status"] for row in coverage)
+        return f"testing plan: v{testing.version} · {_format_test_outcomes(counts, len(coverage))}\n"
 
     async def resolve_test_slice(
         self,
@@ -2077,9 +2082,9 @@ class EngagementFlow:
         observations = await self._research_observations()
         findings = await self.repositories.findings.list_for_session(self.session_id)
         outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
-        resolved_count = len([r for r in outcomes if r.status != "pending"])
         findings_count = len(findings)
-        tests_summary = f"{resolved_count} tests resolved, {findings_count} findings recorded" if resolved_count else None
+        counts = Counter(row.status for row in outcomes)
+        tests_summary = f"Saved check outcomes: {_format_test_outcomes(counts, len(outcomes))}" if outcomes else None
         context = render_discuss_context(
             entries=self.scope_document.allowed_entries(),
             default_criticality=self.scope_document.default_criticality,
@@ -2615,6 +2620,8 @@ class EngagementFlow:
         with llm_call_context(agent="policy_editor", purpose="propose discovery policy change"):
             result = await run_agent_streamed(editor, prompt, deps=None, settings=self._settings(), thinking=self.ui if show_thinking else None)
         await record_usage(self.repositories, self.session_id, result.usage)
+        self.usage.record(result.usage)
+        self.ui.set_status(usage=self.usage.summary())
         proposal: PolicyChangeProposal = result.output
         changes = proposal.model_dump(exclude_none=True, exclude={"reason"})
         proposed = DiscoveryPolicy.model_validate({**current.model_dump(), **changes})
@@ -2645,12 +2652,24 @@ class EngagementFlow:
             report_path = ensure_session_dir(self.session_id) / "report.md"
 
         findings = await self.repositories.findings.list_for_session(self.session_id)
-        coverage_rows = await self._coverage_rows()
+        outcomes = {row.test_ref: row for row in await self.repositories.test_outcomes.list_for_session(self.session_id)}
+        coverage_rows = await self._coverage_rows(outcomes=outcomes)
         obs = await self._research_observations()
         eng_name = self.engagement.name if self.engagement else self.scope_document.name
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-        counts = {status: sum(row["status"] == status for row in coverage_rows) for status in ("pass", "fail", "na", "pending", "skipped", "blocked", "error")}
+        counts = Counter(row["status"] for row in coverage_rows)
+        testing_recorded = bool(outcomes or findings)
+        if not testing_recorded:
+            evidence = await self.repositories.evidence.list_for_session(self.session_id)
+            testing_recorded = any(record.meta_json.get("phase") == "testing" for record in evidence)
+        finished = sum(counts[status] for status in FINISHED_TEST_OUTCOMES)
+        if not testing_recorded:
+            testing_summary = "No testing was recorded for this session."
+        elif coverage_rows and finished == len(coverage_rows):
+            testing_summary = "Testing was completed for the selected framework tiers."
+        else:
+            testing_summary = "Testing coverage is incomplete for the selected framework tiers."
 
         lines: list[str] = [
             f"# Penetration Testing Report & Executive Debrief — {eng_name}",
@@ -2663,7 +2682,7 @@ class EngagementFlow:
             "",
             "## 1. Executive Summary & Scope",
             "",
-            "This document presents the methodology, infrastructure topography, technical observations, framework verification results, and verified findings for the authorized penetration testing assessment.",
+            testing_summary,
             "",
             "### Authorized In-Scope Targets",
             "",
@@ -2684,8 +2703,6 @@ class EngagementFlow:
             "---",
             "",
             "## 2. Infrastructure Topography & Reconnaissance Profile",
-            "",
-            "The assessment began with phased, non-destructive reconnaissance to discover the target's infrastructure topography, host profiling, route surface, and trust boundaries.",
             "",
         ])
 
@@ -2737,12 +2754,13 @@ class EngagementFlow:
         if findings:
             for f in findings:
                 sev_str = str(f.severity or "info").upper()
-                cvss_str = f" (`{f.cvss_vector}`)" if f.cvss_vector else ""
+                evidence_labels = ", ".join(f"`#{evidence_id}`" for evidence_id in f.evidence_ids)
                 lines.extend([
                     f"### [{sev_str}] {f.title}",
                     "",
                     f"- **Target**: `{f.target}`",
-                    f"- **Severity**: **{sev_str}**{cvss_str}",
+                    f"- **Severity**: **{sev_str}**",
+                    f"- **Evidence IDs**: {evidence_labels or 'None recorded'}",
                     "",
                     "#### Technical Description & Proof",
                     f"{f.description}",
@@ -2760,7 +2778,7 @@ class EngagementFlow:
                 lines.append("---")
                 lines.append("")
         else:
-            lines.append("No confirmed vulnerabilities were identified during this assessment.\n")
+            lines.append("No confirmed findings were recorded for this session.\n")
 
         lines.extend([
             "## 5. Epistemic Classification & Strategic Recommendations",
@@ -3058,13 +3076,12 @@ class EngagementFlow:
         task = asyncio.create_task(coro)
         self.ui.set_execution_state("running")
         try:
-            while True:
-                if self.ui.is_stop_requested():
-                    self.ui.clear_stop_request()
-                    raise QuitRun
-                if task.done():
-                    break
+            while not task.done() and not self.ui.is_stop_requested():
                 await asyncio.wait({task}, timeout=0.2)
+            stopped = self.ui.is_stop_requested()
+            if stopped and (not task.done() or task.cancelled() or task.exception() is not None):
+                self.ui.clear_stop_request()
+                raise QuitRun
             plan, usage, messages = task.result()
         finally:
             if not task.done():
@@ -3072,8 +3089,12 @@ class EngagementFlow:
             await asyncio.gather(task, return_exceptions=True)
             self.ui.end_thinking()
             self.ui.set_execution_state("idle")
-        self.usage.record(usage)
         await record_usage(self.repositories, self.session_id, usage)
+        self.usage.record(usage)
+        if stopped or self.ui.is_stop_requested():
+            self.ui.clear_stop_request()
+            self.ui.set_status(usage=self.usage.summary())
+            raise QuitRun
         self._session_history = sanitize_history(messages) or []
         self._refresh_status()
         return plan
@@ -3302,6 +3323,16 @@ class EngagementFlow:
 
 
 # -- Rich renderables --------------------------------------------------------
+
+
+def _format_test_outcomes(counts: Counter[str], total: int) -> str:
+    """Describe coverage using the same outcome categories across summaries."""
+    finished = sum(counts[status] for status in FINISHED_TEST_OUTCOMES)
+    pending = counts["pending"] + total - counts.total()
+    return (
+        f"{finished}/{total} checks finished ({counts['na']} not applicable, {counts['fail']} with findings) · "
+        f"{counts['blocked']} blocked · {counts['error']} ended in error · {counts['skipped']} skipped · {pending} pending"
+    )
 
 
 def _format_step_command(step: PlanStep) -> str:

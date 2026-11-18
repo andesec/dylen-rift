@@ -11,6 +11,8 @@ import dylenLogo from '../assets/logo/rift.png';
 interface ChatViewProps {
   draft?: { text: string; revision: number } | null;
   onDraftConsumed: () => void;
+  inputText: string;
+  onInputTextChange: (text: string) => void;
   messages: MessageItem[];
   isOnboarding: boolean;
   resumeWaiting: boolean;
@@ -82,8 +84,8 @@ const InlinePlanMessage: React.FC<{ message: MessageItem }> = ({ message }) => {
 };
 
 /** Conversation, decisions, and composition share one readable column. */
-export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, messages, isOnboarding, resumeWaiting, pendingPrompt, pendingChoice = null, approvalContext = null, pendingSelectList = null, activityMessage, isThinking, thinkingBuffer, modelName, thinkingLevel = 'medium', permissionsPreset, models, executionState = 'idle', onSelectModel, onSelectThinkingLevel, onSelectPermissionPreset, onSendPrompt, onDirectMessage, onSelectChoice, onSelectListOption, onStopExecution, onOpenActivity }) => {
-  const [inputText, setInputText] = useState('');
+export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, inputText, onInputTextChange, messages, isOnboarding, resumeWaiting, pendingPrompt, pendingChoice = null, approvalContext = null, pendingSelectList = null, activityMessage, isThinking, thinkingBuffer, modelName, thinkingLevel = 'medium', permissionsPreset, models, executionState = 'idle', onSelectModel, onSelectThinkingLevel, onSelectPermissionPreset, onSendPrompt, onDirectMessage, onSelectChoice, onSelectListOption, onStopExecution, onOpenActivity }) => {
+  const [secretAnswer, setSecretAnswer] = useState<{ promptId: string; text: string } | null>(null);
   const [liveThinkingOpen, setLiveThinkingOpen] = useState(true);
   const [isFollowing, setIsFollowing] = useState(true);
   const [openThinkingMap, setOpenThinkingMap] = useState<Record<string, boolean>>({});
@@ -96,21 +98,29 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
   const followTranscript = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout>>();
   const hasDecision = Boolean(pendingChoice || pendingSelectList);
+  const secretPrompt = pendingPrompt?.secret && !pendingChoice ? pendingPrompt : null;
+  const secretPromptId = secretPrompt?.id;
+  const secretText = secretAnswer && secretAnswer.promptId === secretPromptId ? secretAnswer.text : '';
+  const composerText = secretPrompt ? secretText : inputText;
   const isRunning = executionState !== 'idle';
   const isIntroduction = isOnboarding && !messages.some((message) => message.sender === 'user') && !resumeWaiting && !hasDecision && !isRunning && !isThinking;
   const currentModel = models.find((model) => model.id === modelName || modelName.includes(model.id));
   const effort = getModelReasoningLevels(currentModel, modelName).find((level) => level.key.toLowerCase() === thinkingLevel.toLowerCase() || level.label.toLowerCase() === thinkingLevel.toLowerCase());
   const permission = PERMISSIONS.find((preset) => preset.id === permissionsPreset.toLowerCase());
-  const commandQuery = inputText.startsWith('/') ? inputText.toLowerCase() : '';
+  const commandQuery = !secretPrompt && inputText.startsWith('/') ? inputText.toLowerCase() : '';
   const commands = SLASH_COMMANDS.filter((item) => `${item.command} ${item.desc}`.toLowerCase().includes(commandQuery));
 
   useEffect(() => {
     if (draft) {
-      setInputText(draft.text);
+      onInputTextChange(draft.text);
       textareaRef.current?.focus();
       onDraftConsumed();
     }
-  }, [draft, onDraftConsumed]);
+  }, [draft, onDraftConsumed, onInputTextChange]);
+
+  useEffect(() => {
+    setSecretAnswer(null);
+  }, [secretPromptId]);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -118,7 +128,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
       textarea.style.height = 'auto';
       textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
     }
-  }, [inputText]);
+  }, [inputText, secretPromptId]);
 
   useEffect(() => {
     const feed = feedRef.current;
@@ -148,17 +158,23 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
 
   /** Draft actions never submit a target or run a command implicitly. */
   const prepareDraft = (text: string) => {
-    setInputText(text);
+    onInputTextChange(text);
     setOpenMenu(null);
     textareaRef.current?.focus();
   };
 
   /** A pending decision must be answered through its explicit choice controls. */
   const handleSubmit = () => {
-    if (!inputText.trim() || pendingSelectList) return;
-    if (pendingPrompt && !pendingChoice) onSendPrompt(pendingPrompt.id, inputText.trim());
-    else onDirectMessage(inputText.trim());
-    setInputText('');
+    const text = composerText.trim();
+    if (!text || pendingSelectList) return;
+    if (secretPrompt) {
+      onSendPrompt(secretPrompt.id, text);
+      setSecretAnswer(null);
+    } else {
+      if (pendingPrompt && !pendingChoice) onSendPrompt(pendingPrompt.id, text);
+      else onDirectMessage(text);
+      onInputTextChange('');
+    }
     setOpenMenu(null);
     followTranscript.current = true;
     setIsFollowing(true);
@@ -270,20 +286,21 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
               </div>
             )}
             <label className="sr-only" htmlFor="engagement-message">Message Dylen Rift</label>
-            {pendingPrompt?.secret ? (
+            {secretPrompt ? (
               <input
+                key={secretPrompt.id}
                 id="engagement-message"
                 type="password"
                 autoComplete="off"
-                value={inputText}
-                onChange={(event) => setInputText(event.target.value)}
+                value={secretText}
+                onChange={(event) => setSecretAnswer({ promptId: secretPrompt.id, text: event.target.value })}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                     event.preventDefault();
                     handleSubmit();
                   }
                 }}
-                placeholder={pendingPrompt.placeholder || pendingPrompt.prompt}
+                placeholder={secretPrompt.placeholder || secretPrompt.prompt}
                 aria-label="Secret answer"
               />
             ) : (
@@ -294,7 +311,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                 value={inputText}
                 disabled={Boolean(pendingSelectList)}
                 onChange={(event) => {
-                  setInputText(event.target.value);
+                  onInputTextChange(event.target.value);
                   setOpenMenu(event.target.value.startsWith('/') ? 'commands' : null);
                 }}
                 onKeyDown={(event) => {
@@ -337,7 +354,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, mess
                   <ModelPickerPopover isOpen={openMenu === 'models'} models={models} currentModelId={modelName} thinkingLevel={thinkingLevel} onClose={() => setOpenMenu(null)} onSelectModel={onSelectModel} onSelectThinkingLevel={onSelectThinkingLevel} />
                 </div>
                 {isRunning && onStopExecution && <button type="button" className="now-stop" aria-label="Stop current run" title="Stop planning or the current run" onClick={onStopExecution}><Square size={12} weight="fill" />Stop</button>}
-                <button type="button" className="send-button" aria-label="Send message" title="Send (Enter). Shift + Enter for a new line." disabled={!inputText.trim() || Boolean(pendingSelectList)} onClick={handleSubmit}><ArrowUp size={18} /></button>
+                <button type="button" className="send-button" aria-label="Send message" title="Send (Enter). Shift + Enter for a new line." disabled={!composerText.trim() || Boolean(pendingSelectList)} onClick={handleSubmit}><ArrowUp size={18} /></button>
               </div>
             </div>
           </div>

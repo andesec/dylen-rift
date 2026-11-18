@@ -104,11 +104,15 @@ progress, then offers to continue unfinished work. Nothing runs without your yes
 Approved commands run in an isolated terminal dock under Discuss and Activity,
 and the dock never steals the cursor from the conversation. The terminal opens
 when a command starts. The **Terminal** button beside **Policy** opens or hides
-the dock at any time; hiding it does not stop the job. Take control lets you
-stage a line or a secret reference, Return to agent gives input back — either
-way, the app asks for a separate confirmation before anything is sent. Stop and
-Interrupt are separate. On an activity card, Open terminal jumps to that action.
-A finished command stays visible and cannot take new input.
+the dock at any time. **Command history** shows the session’s retained terminal
+jobs in action order, with their commands and output. Scroll up to read earlier
+output. Scroll back to the bottom to follow live output again.
+
+Select a job from the terminal menu or choose **Open terminal** on an Activity
+card to see that job’s terminal screen. **Take control** lets you stage text or
+a secret reference for confirmation. **Return to agent** gives input back.
+**Interrupt** and **Stop** control the selected job. Hiding the dock leaves
+jobs running.
 
 Stop beside Send cancels research/testing plan generation or stops the current
 run. It leaves the conversation draft intact; an unfinished plan is not saved

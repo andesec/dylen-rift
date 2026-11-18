@@ -49,6 +49,7 @@ export const App: React.FC = () => {
   // Sol-owned capability controller. Terra should consume this instance and must not create another global engine subscription.
   const terminalWorkspace = useTerminalWorkspace();
   const announcedTerminalJobs = useRef(new Set<string>());
+  const announcedTerminalHandoffs = useRef(new Set<string>());
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const policyDialogRef = useRef<HTMLDialogElement>(null);
@@ -75,6 +76,7 @@ export const App: React.FC = () => {
   const [databaseUnavailable, setDatabaseUnavailable] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [composerDraft, setComposerDraft] = useState<{ text: string; revision: number } | null>(null);
+  const [sessionDrafts, setSessionDrafts] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<'chat' | 'coverage'>('chat');
 
   const [messages, setMessages] = useState<MessageItem[]>([]);
@@ -247,21 +249,31 @@ export const App: React.FC = () => {
     return () => clearTimeout(safetyTimer);
   }, [isInitializing]);
 
+  const terminalJobs = useMemo(() => terminalWorkspace.view.jobs
+    .filter((job) => job.sessionId === currentSessionId)
+    .sort((a, b) => a.actionId - b.actionId), [currentSessionId, terminalWorkspace.view.jobs]);
+
   useEffect(() => {
-    const jobs = terminalWorkspace.view.jobs;
+    let handoffJobId: string | null = null;
     let openForLiveJob = false;
-    for (const job of jobs) {
+    for (const job of terminalJobs) {
+      if (job.state === 'running' && job.manualHandoff && !announcedTerminalHandoffs.current.has(job.jobId)) {
+        announcedTerminalHandoffs.current.add(job.jobId);
+        handoffJobId = job.jobId;
+      }
       if (announcedTerminalJobs.current.has(job.jobId)) continue;
       announcedTerminalJobs.current.add(job.jobId);
       if (job.state === 'preparing' || job.state === 'running' || job.state === 'stopping') openForLiveJob = true;
     }
+    if (handoffJobId) {
+      setSelectedTerminalJobId(handoffJobId);
+      setActiveTab('chat');
+      setTerminalOpen(true);
+      return;
+    }
     if (openForLiveJob) setTerminalOpen(true);
-    setSelectedTerminalJobId((current) => {
-      if (current && jobs.some((job) => job.jobId === current)) return current;
-      const live = [...jobs].reverse().find((job) => job.state === 'preparing' || job.state === 'running' || job.state === 'stopping');
-      return (live ?? jobs.at(-1))?.jobId ?? null;
-    });
-  }, [terminalWorkspace.view.jobs]);
+    setSelectedTerminalJobId((current) => terminalJobs.some((job) => job.jobId === current) ? current : null);
+  }, [terminalJobs]);
 
   useEffect(() => {
     if (!window.dylen) {
@@ -938,9 +950,9 @@ export const App: React.FC = () => {
     window.dylen?.sendToEngine({ type: 'stop' });
   };
 
-  const terminalActionIds = useMemo(() => new Set(terminalWorkspace.view.jobs.map((job) => job.actionId)), [terminalWorkspace.view.jobs]);
+  const terminalActionIds = useMemo(() => new Set(terminalJobs.map((job) => job.actionId)), [terminalJobs]);
   const openTerminalForAction = (actionId: number) => {
-    const job = terminalWorkspace.view.jobs.find((item) => item.actionId === actionId);
+    const job = terminalJobs.find((item) => item.actionId === actionId);
     if (!job) return;
     setSelectedTerminalJobId(job.jobId);
     setTerminalOpen(true);
@@ -961,6 +973,11 @@ export const App: React.FC = () => {
   const prepareCommand = (text: string) => {
     setActiveTab('chat');
     setComposerDraft({ text, revision: Date.now() });
+  };
+
+  /** Keep ordinary composer text with the session across workspace views. */
+  const updateSessionDraft = (text: string) => {
+    setSessionDrafts((previous) => ({ ...previous, [currentSessionId]: text }));
   };
 
   if (databaseUnavailable) {
@@ -1037,6 +1054,8 @@ export const App: React.FC = () => {
                   key={currentSessionId}
                   draft={composerDraft}
                   onDraftConsumed={() => setComposerDraft(null)}
+                  inputText={sessionDrafts[currentSessionId] ?? ''}
+                  onInputTextChange={updateSessionDraft}
                   messages={messages}
                   isOnboarding={!status.phase || status.phase === 'onboarding' || status.phase === 'scoping'}
                   resumeWaiting={resumeWaiting}
@@ -1063,7 +1082,7 @@ export const App: React.FC = () => {
                   onOpenActivity={handleOpenActivity}
                 />
               } activity={<AgentPanel events={agentEvents} focusAction={activityFocus} terminalActionIds={terminalActionIds} onOpenTerminal={openTerminalForAction} />} />
-            {terminalOpen && <TerminalDock workspace={terminalWorkspace} selectedJobId={selectedTerminalJobId} onSelectJob={setSelectedTerminalJobId} onHide={() => setTerminalOpen(false)} />}
+            {terminalOpen && <TerminalDock workspace={terminalWorkspace} jobs={terminalJobs} selectedJobId={selectedTerminalJobId} onSelectJob={setSelectedTerminalJobId} onHide={() => setTerminalOpen(false)} />}
             </div>
           )}
 

@@ -52,6 +52,7 @@ export interface TerminalJobView {
   readonly state: TerminalJobState;
   readonly owner: TerminalOwner;
   readonly ownerRevision: number;
+  readonly manualHandoff: boolean;
   readonly seq: number;
   readonly cursor: number;
   readonly terminalSnapshot: string;

@@ -1530,10 +1530,7 @@ class ActionDispatcher:
 
     def _redact_known(self, value: str) -> str:
         """Mask registered session values before generic pattern redaction."""
-        safe = value
-        for secret in sorted((item for item in self._secret_values.values() if item), key=len, reverse=True):
-            safe = safe.replace(secret, "[REDACTED]")
-        return redact(safe)
+        return redact(value, registered_secrets=self._secret_values.values())
 
     def _resolve_http_body(self, value: Any) -> Any:
         """Resolve credential markers recursively immediately before transport."""

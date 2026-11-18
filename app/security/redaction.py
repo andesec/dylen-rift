@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Iterable
 
 REDACTED = "[REDACTED]"
 
@@ -34,11 +35,15 @@ _PRIVILEGED_TERMINAL = re.compile(
 )
 
 
-def redact(text: str) -> str:
-    """Return text with known secret shapes replaced by the marker."""
+def redact(text: str, *, registered_secrets: Iterable[str] = ()) -> str:
+    """Replace registered values and known secret shapes with the marker."""
     if not text:
         return text
     result = text
+    if registered_secrets:
+        for secret in sorted((value for value in registered_secrets if value), key=len, reverse=True):
+            result = result.replace(secret, REDACTED)
+
     for pattern in _PATTERNS:
         if "authorization" in pattern.pattern.lower():
             result = pattern.sub(rf"\g<1>{REDACTED}", result)

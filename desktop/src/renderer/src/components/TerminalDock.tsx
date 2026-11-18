@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -10,8 +10,9 @@ const DEFAULT_HEIGHT = 248;
 
 interface TerminalDockProps {
   workspace: TerminalWorkspaceController;
+  jobs: readonly TerminalJobView[];
   selectedJobId: string | null;
-  onSelectJob: (jobId: string) => void;
+  onSelectJob: (jobId: string | null) => void;
   onHide: () => void;
 }
 
@@ -124,8 +125,46 @@ const TerminalScreen: React.FC<{ job: TerminalJobView; actions: TerminalWorkspac
     : <div className="terminal-screen" role="region" aria-label={`Plain text output for action ${job.actionId}`}><p>Screen state is unavailable. Showing the retained text log.</p><pre>{job.plainTextFallback}</pre></div>;
 };
 
+/** Show the session's retained output while letting the reader scroll back. */
+const TerminalHistory: React.FC<{ jobs: readonly TerminalJobView[] }> = ({ jobs }) => {
+  const historyRef = useRef<HTMLDivElement>(null);
+  const followOutput = useRef(true);
+
+  useLayoutEffect(() => {
+    const history = historyRef.current;
+    if (history && followOutput.current) history.scrollTop = history.scrollHeight;
+  }, [jobs]);
+
+  return (
+    <div
+      ref={historyRef}
+      className="terminal-history"
+      role="region"
+      aria-label="Command history"
+      tabIndex={0}
+      onScroll={(event) => {
+        const history = event.currentTarget;
+        followOutput.current = history.scrollHeight - history.scrollTop - history.clientHeight < 24;
+      }}
+    >
+      <ol>
+        {jobs.map((job) => (
+          <li key={job.jobId}>
+            <div className="terminal-history-heading">
+              <span>Action #{job.actionId} · {job.state.replaceAll('_', ' ')}</span>
+              {job.outputTruncated && <span>Output truncated</span>}
+            </div>
+            {job.command && <code>$ {job.command}</code>}
+            {job.plainTextFallback && <pre>{job.plainTextFallback}</pre>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+};
+
 /** Live terminal dock. Hiding it leaves the job running. */
-export const TerminalDock: React.FC<TerminalDockProps> = ({ workspace, selectedJobId, onSelectJob, onHide }) => {
+export const TerminalDock: React.FC<TerminalDockProps> = ({ workspace, jobs, selectedJobId, onSelectJob, onHide }) => {
   const { view, actions } = workspace;
   const [height, setHeight] = useState(DEFAULT_HEIGHT);
   const [command, setCommand] = useState('');
@@ -139,7 +178,7 @@ export const TerminalDock: React.FC<TerminalDockProps> = ({ workspace, selectedJ
   const [inputNotice, setInputNotice] = useState<string | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const dockRef = useRef<HTMLElement>(null);
-  const job = view.jobs.find((item) => item.jobId === selectedJobId) ?? null;
+  const job = jobs.find((item) => item.jobId === selectedJobId) ?? null;
   const live = job != null && !FINAL_STATES.has(job.state);
   const canStage = live && job?.owner === 'operator' && view.waiting === 'idle';
   const controlsReady = live && view.waiting === 'idle';
@@ -193,9 +232,9 @@ export const TerminalDock: React.FC<TerminalDockProps> = ({ workspace, selectedJ
       <header className="terminal-dock-toolbar">
         <label className="terminal-job-picker">
           <span>Terminal</span>
-          <select aria-label="Terminal job" value={job?.jobId ?? ''} onChange={(event) => onSelectJob(event.target.value)}>
-            {view.jobs.length === 0 && <option value="">No terminal job</option>}
-            {view.jobs.map((item) => {
+          <select aria-label="Terminal view" value={job?.jobId ?? ''} onChange={(event) => onSelectJob(event.target.value || null)}>
+            <option value="">Command history</option>
+            {jobs.map((item) => {
               const commandLabel = item.command ? ` · ${item.command.slice(0, 60)}` : '';
               return <option key={item.jobId} value={item.jobId}>Action #{item.actionId} · {item.state.replaceAll('_', ' ')}{commandLabel}</option>;
             })}
@@ -204,18 +243,28 @@ export const TerminalDock: React.FC<TerminalDockProps> = ({ workspace, selectedJ
         {job && <span className={`terminal-owner is-${job.owner}`}>{job.owner === 'operator' ? 'You have input' : 'Agent has input'}</span>}
         {job && job.evidenceId != null && <span className="terminal-evidence" title="The finalized evidence record for this job.">Evidence #{job.evidenceId}</span>}
         <div className="terminal-controls">
-          <button type="button" disabled={!controlsReady || job?.owner !== 'agent'} title={job?.owner === 'operator' ? 'You already have input.' : controlsReady ? 'Take input from the agent. This does not approve a command.' : `Unavailable while the job is ${stateLabel || 'unavailable'}.`} onClick={() => job && actions.takeControl(job.jobId)}>Take control</button>
-          <button type="button" disabled={!controlsReady || job?.owner !== 'operator'} title={job?.owner === 'agent' ? 'The agent already has input.' : controlsReady ? 'Return input to the agent. Earlier input is not repeated.' : `Unavailable while the job is ${stateLabel || 'unavailable'}.`} onClick={() => job && actions.returnToAgent(job.jobId)}>Return to agent</button>
-          <button type="button" disabled={!controlsReady} title={controlsReady ? 'Send an interrupt to the running job.' : `Unavailable while the job is ${stateLabel || 'unavailable'}.`} onClick={() => job && actions.interrupt(job.jobId)}>Interrupt</button>
-          <button type="button" className="is-stop" disabled={!controlsReady} title={controlsReady ? 'Stop the job. Hiding the terminal does not stop it.' : `Unavailable while the job is ${stateLabel || 'unavailable'}.`} onClick={() => job && actions.stop(job.jobId)}>Stop</button>
+          {job && <>
+            <button type="button" disabled={!controlsReady || job.owner !== 'agent'} title={job.owner === 'operator' ? 'You already have input.' : controlsReady ? 'Take input from the agent. This does not approve a command.' : `Unavailable while the job is ${stateLabel}.`} onClick={() => actions.takeControl(job.jobId)}>Take control</button>
+            <button type="button" disabled={!controlsReady || job.owner !== 'operator'} title={job.owner === 'agent' ? 'The agent already has input.' : controlsReady ? 'Return input to the agent. Earlier input is not repeated.' : `Unavailable while the job is ${stateLabel}.`} onClick={() => actions.returnToAgent(job.jobId)}>Return to agent</button>
+            <button type="button" disabled={!controlsReady} title={controlsReady ? 'Send an interrupt to the running job.' : `Unavailable while the job is ${stateLabel}.`} onClick={() => actions.interrupt(job.jobId)}>Interrupt</button>
+            <button type="button" className="is-stop" disabled={!controlsReady} title={controlsReady ? 'Stop the job. Hiding the terminal does not stop it.' : `Unavailable while the job is ${stateLabel}.`} onClick={() => actions.stop(job.jobId)}>Stop</button>
+          </>}
           <button type="button" onClick={onHide} title="Hide the terminal. The job keeps running.">Hide terminal</button>
         </div>
       </header>
       {statusCopy && <p className={view.error ? 'terminal-banner is-alert' : 'terminal-banner'} role={view.error ? 'alert' : 'status'}>{statusCopy}{view.readiness.state !== 'ready' && view.readiness.recoverable && !view.error && <span> <button type="button" onClick={() => actions.refresh()}>Refresh</button></span>}</p>}
       <div className="terminal-screen-wrap">
-        {job ? <TerminalScreen key={`${job.jobId}:${job.generation}`} job={job} actions={actions} live={live} /> : <p className="terminal-empty">No terminal job is available.</p>}
+        {job
+          ? <TerminalScreen key={`${job.jobId}:${job.generation}`} job={job} actions={actions} live={live} />
+          : jobs.length > 0
+            ? <TerminalHistory key={jobs[0].sessionId} jobs={jobs} />
+            : <p className="terminal-empty">No commands have run in this session.</p>}
       </div>
-      {job && live && job.owner === 'agent' && <p className="terminal-hint">Take control to stage input. Owning the terminal does not approve it.</p>}
+      {job?.manualHandoff && job.state === 'running' ? <p className="terminal-hint" role="status">
+        {job.owner === 'agent'
+          ? 'The agent could not continue this job. Check the terminal output. If the program needs input, choose Take control, or choose Stop to end the job.'
+          : 'You have control. Check the terminal output and respond if the program needs input, or choose Stop to end the job.'}
+      </p> : job && live && job.owner === 'agent' && <p className="terminal-hint">Take control to stage input. Owning the terminal does not approve it.</p>}
       {job && canStage && (
         <form
           className="terminal-input"

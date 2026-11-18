@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rift · Terminal preview</title>
+  <link rel="stylesheet" href="../desktop/node_modules/@xterm/xterm/css/xterm.css">
+  <style>
+    :root { color-scheme: dark; font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; background: #282c34; color: #f4f4f5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px; color: #aeb1b8; font-weight: 600; }
+    .lights { display: inline-flex; gap: 8px; margin-right: 8px; }
+    .lights i { width: 13px; height: 13px; border-radius: 50%; background: #ff6159; box-shadow: inset 0 1px 1px #ffffff55; }
+    .lights i:nth-child(2) { background: #ffbd2e; }
+    .lights i:nth-child(3) { background: #28c840; }
+    nav { display: flex; margin: 0 8px 8px; background: #343638; border: 1px solid #41444a; border-radius: 15px; }
+    nav button { flex: 1; min-width: 0; height: 26px; padding: 0 12px; border: 1px solid transparent; border-radius: 14px; color: #a5a8ad; background: transparent; font: 600 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    nav button[aria-selected="true"] { background: #3d4043; color: #fafafa; border-color: #545960; box-shadow: inset 0 1px 2px #ffffff0b; }
+    nav button:focus-visible { outline: 2px solid #92bbfe; outline-offset: -2px; }
+    main { position: relative; flex: 1; min-height: 0; }
+    section { position: absolute; inset: 0; padding: 2px 3px; }
+    .terminal-host { height: 100%; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <header><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><span aria-hidden="true">📁</span><span id="title">…/engagements/demo</span></header>
+  <nav role="tablist" aria-label="Terminal sessions">
+    <button id="tab1" role="tab" aria-controls="pane1" aria-selected="false" tabindex="-1">…/engagements/demo/reports</button>
+    <button id="tab2" role="tab" aria-controls="pane2" aria-selected="true">…/engagements/demo</button>
+  </nav>
+  <main>
+    <section id="pane1" role="tabpanel" aria-labelledby="tab1" hidden><div class="terminal-host"></div></section>
+    <section id="pane2" role="tabpanel" aria-labelledby="tab2"><div class="terminal-host"></div></section>
+  </main>
+  <script src="../desktop/node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../desktop/node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script>
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const sessions = new Map();
+    const prompt = 'rift@docker demo $ ';
+    const output = [
+      prompt + 'cd reports\r\n',
+      'rift@docker reports $ pwd\r\n',
+      '/workspace/engagements/demo/reports\r\n',
+      'rift@docker reports $ '
+    ];
+    let active;
+    function selectTab(tab) {
+      for (const item of tabs) {
+        const selected = item === tab;
+        item.setAttribute('aria-selected', String(selected));
+        item.tabIndex = selected ? 0 : -1;
+        document.getElementById(item.getAttribute('aria-controls')).hidden = !selected;
+      }
+      document.getElementById('title').textContent = tab.textContent;
+      active = sessions.get(tab);
+      if (!active) {
+        const terminal = new Terminal({
+          fontFamily: 'Menlo, Monaco, Consolas, monospace', fontSize: 13,
+          cursorStyle: 'block', cursorBlink: true, screenReaderMode: true,
+          theme: { background: '#282c34', foreground: '#f4f4f5', cursor: '#e8e9ed' }
+        });
+        const fit = new FitAddon.FitAddon();
+        terminal.loadAddon(fit);
+        const pane = document.getElementById(tab.getAttribute('aria-controls'));
+        terminal.open(pane.firstElementChild);
+        active = { terminal, fit };
+        sessions.set(tab, active);
+        fit.fit();
+        if (tab === tabs[0]) {
+          // Sample screen output only. The production terminal receives its echo from the shell.
+          output.forEach((chunk, index) => setTimeout(() => terminal.write(chunk), index * 400));
+        } else {
+          terminal.write(prompt);
+        }
+      }
+      active.fit.fit();
+      active.terminal.focus();
+    }
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', event => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const next = tabs.find(item => item !== tab);
+        selectTab(next);
+        next.focus();
+      });
+    }
+    selectTab(tabs[1]);
+    new ResizeObserver(() => active.fit.fit()).observe(document.querySelector('main'));
+  </script>
+</body>
+</html>

@@ -126,6 +126,7 @@ function jobFromSnapshot(value: unknown): TerminalJobView | null {
     state: string(raw.state) as TerminalJobState,
     owner: raw.owner === 'operator' ? 'operator' : 'agent',
     ownerRevision: integer(raw.owner_revision),
+    manualHandoff: boolean(raw.manual_handoff),
     seq: integer(raw.seq),
     cursor: integer(raw.cursor),
     terminalSnapshot: string(raw.terminal_snapshot).slice(-MAX_SNAPSHOT_CHARS),
@@ -241,7 +242,7 @@ export function useTerminalWorkspace(): TerminalWorkspaceController {
     const eventNames: Record<string, Partial<TerminalJobView>> = {
       terminal_started: { state: 'running' },
       terminal_finished: {
-        state: integer(event.data.exit_code) === 0 ? 'completed' : (string(event.data.reason) === 'timed_out' ? 'timed_out' : 'failed'),
+        state: string(event.data.state) as TerminalJobState,
         exitCode: event.data.exit_code === null ? null : integer(event.data.exit_code),
         durationMs: event.data.duration_ms === null ? null : integer(event.data.duration_ms),
         outputTruncated: boolean(event.data.output_truncated),
@@ -251,14 +252,23 @@ export function useTerminalWorkspace(): TerminalWorkspaceController {
         owner: event.data.owner === 'operator' ? 'operator' : 'agent',
         ownerRevision: integer(event.data.owner_revision),
       },
+      terminal_manual_handoff: { manualHandoff: true },
       terminal_error: { state: 'error' },
       terminal_finalized: { evidenceId: integer(event.data.evidence_id) },
     };
     const changes = eventNames[event.event];
-    if (changes) dispatch({
+    if (!changes) return;
+    const jobId = string(event.data.job_id);
+    const generation = string(event.data.generation);
+    if (!jobId || !generation) return;
+    if (!viewRef.current.jobs.some((job) => job.jobId === jobId && job.generation === generation)) {
+      send({ type: 'terminal_control', command_id: commandId(), operation: 'snapshot' });
+      return;
+    }
+    dispatch({
       type: 'job',
-      jobId: string(event.data.job_id),
-      generation: string(event.data.generation),
+      jobId,
+      generation,
       seq: integer(event.data.seq),
       changes,
     });

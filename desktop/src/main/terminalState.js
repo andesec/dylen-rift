@@ -14,9 +14,10 @@ function integer(value, fallback = 0) {
 function write(terminal, value) {
     return new Promise((resolve) => terminal.write(value, resolve));
 }
+/** Preserve completed lines and keep the last redraw of each line. */
 function plain(value) {
     return value.replace(TERMINAL_CONTROL, '').split('\n').map((line) => {
-        const redraw = line.split('\r');
+        const redraw = line.replace(/\r+$/, '').split('\r');
         return redraw[redraw.length - 1] ?? '';
     }).join('\n');
 }

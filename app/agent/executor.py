@@ -13,8 +13,10 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage
@@ -45,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 FAILURE_STATUSES = {"error", "timeout", "denied", "scope_denied", "permission_denied"}
 _OK_STATUSES = {"ok", "recorded", "answered", "finished"}
+FINISHED_TEST_OUTCOMES = frozenset({"pass", "fail", "na"})
 
 
 @dataclass
@@ -250,10 +253,20 @@ class MatrixSummary:
     """Accumulated result of a framework-matrix run."""
 
     total: int = 0
-    resolved: int = 0
-    failed: int = 0
-    finished_early: bool = False
+    outcomes: Counter[str] = field(default_factory=Counter)
+    interruption: Literal["paused", "stopped", "unfinished"] | None = None
     remaining_queue: list[FrameworkTest] = field(default_factory=list)
+
+
+def _matrix_interruption(ui: UI, status: str = "") -> Literal["paused", "stopped"] | None:
+    """Consume the operator's decision, giving Stop priority over Pause."""
+    stopped = ui.is_stop_requested() or status == "stopped"
+    paused = ui.is_pause_requested() or status == "paused"
+    if stopped:
+        ui.clear_stop_request()
+    if paused:
+        ui.clear_pause_request()
+    return "stopped" if stopped else "paused" if paused else None
 
 
 async def run_test_matrix(
@@ -344,7 +357,8 @@ async def run_test_matrix(
     for idx, test in enumerate(queue):
         existing_status = outcomes.get(test.test_ref)
         if existing_status and existing_status != "pending" and not test_refs:
-            steps_data[idx]["execution"] = "completed" if existing_status in ("pass", "na", "fail") else existing_status
+            summary.outcomes[existing_status] += 1
+            steps_data[idx]["execution"] = "completed" if existing_status in FINISHED_TEST_OUTCOMES else existing_status
             steps_data[idx]["outcome"] = existing_status
             steps_data[idx]["status"] = "done" if existing_status in ("pass", "na") else existing_status
     ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
@@ -354,19 +368,10 @@ async def run_test_matrix(
 
     try:
         for queue_idx, test in enumerate(queue):
-            if ui.is_pause_requested() or ui.is_stop_requested():
-                summary.finished_early = True
-                summary.remaining_queue = queue[queue_idx:]
-                if ui.is_pause_requested():
-                    ui.clear_pause_request()
-                    ui.set_execution_state("paused")
-                    ui.write_agent("Testing paused by user.")
-                    ui.write_markdown(f"**Testing Paused**: Paused before `{test.test_ref}`. {len(summary.remaining_queue)} tests remaining in queue.", target="discuss")
-                if ui.is_stop_requested():
-                    ui.clear_stop_request()
-                    ui.set_execution_state("idle")
-                    ui.write_agent("Testing stopped by user.")
-                    ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user before `{test.test_ref}`.", target="discuss")
+            if interruption := _matrix_interruption(ui):
+                summary.interruption = interruption
+                if interruption == "paused":
+                    summary.remaining_queue = queue[queue_idx:]
                 return summary
 
             if test.tier != current_tier:
@@ -376,9 +381,6 @@ async def run_test_matrix(
 
             existing_status = outcomes.get(test.test_ref)
             if not test_refs and existing_status and existing_status != "pending":
-                summary.resolved += 1
-                if existing_status == "fail":
-                    summary.failed += 1
                 continue
 
             steps_data[queue_idx]["execution"] = "running"
@@ -419,63 +421,42 @@ async def run_test_matrix(
             duration_ms = int((time.monotonic() - started_test) * 1000)
 
             if status in ("paused", "stopped"):
-                summary.finished_early = True
-                summary.remaining_queue = queue[queue_idx:]
+                summary.interruption = _matrix_interruption(ui, status)
+                if summary.interruption == "paused":
+                    summary.remaining_queue = queue[queue_idx:]
                 steps_data[queue_idx]["execution"] = "pending"
                 steps_data[queue_idx]["status"] = "pending"
                 ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
-                if ui.is_pause_requested() or status == "paused":
-                    ui.clear_pause_request()
-                    ui.set_execution_state("paused")
-                    ui.write_agent("Testing paused by user.")
-                    ui.write_markdown(f"**Testing Paused**: Paused during `{test.test_ref}`. {len(summary.remaining_queue)} test(s) remaining in queue.", target="discuss")
-                if ui.is_stop_requested() or status == "stopped":
-                    ui.clear_stop_request()
-                    ui.set_execution_state("idle")
-                    ui.write_agent("Testing stopped by user.")
-                    ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user during `{test.test_ref}`.", target="discuss")
                 return summary
 
-            if status not in {"pending"}:
-                summary.resolved += 1
-            if status == "fail":
-                summary.failed += 1
-            mapped_exec = "completed" if status in ("pass", "na", "fail", "finish") else status
-            mapped_status = "done" if status in ("pass", "na", "finish") else status
+            outcome = "pending" if status == "finish" else status
+            summary.outcomes[outcome] += 1
+            mapped_exec = "completed" if outcome in FINISHED_TEST_OUTCOMES else outcome
+            mapped_status = "done" if outcome in ("pass", "na") else outcome
             steps_data[queue_idx]["execution"] = mapped_exec
-            steps_data[queue_idx]["outcome"] = status
+            steps_data[queue_idx]["outcome"] = outcome
             steps_data[queue_idx]["status"] = mapped_status
             steps_data[queue_idx]["duration_ms"] = duration_ms
             ui.update_plan_progress(phase="testing", total_steps=len(queue), steps_data=steps_data)
             if on_progress is not None:
                 await on_progress()
 
-            if status == "finish":
-                summary.finished_early = True
+            if interruption := _matrix_interruption(ui):
+                summary.interruption = interruption
+                if interruption == "paused" and status != "finish":
+                    summary.remaining_queue = queue[queue_idx + 1:]
                 return summary
 
-            if ui.is_pause_requested() or ui.is_stop_requested():
-                summary.finished_early = True
-                summary.remaining_queue = queue[queue_idx + 1:]
-                if ui.is_pause_requested():
-                    ui.clear_pause_request()
-                    ui.set_execution_state("paused")
-                    ui.write_agent("Testing paused by user.")
-                    ui.write_markdown(f"**Testing Paused**: Paused after `{test.test_ref}`. {len(summary.remaining_queue)} test(s) remaining in queue.", target="discuss")
-                if ui.is_stop_requested():
-                    ui.clear_stop_request()
-                    ui.set_execution_state("idle")
-                    ui.write_agent("Testing stopped by user.")
-                    ui.write_markdown(f"**Testing Stopped**: Testing was canceled by user after `{test.test_ref}`.", target="discuss")
+            if status == "finish":
+                summary.interruption = "unfinished"
                 return summary
 
             if limit is not None and queue_idx + 1 >= limit:
                 ui.write_agent(f"Targeted slice of {limit} test(s) complete.")
-                ui.write_markdown(f"**Slice Complete**: Finished {limit} framework test(s).", target="discuss")
+                ui.write_markdown("**Slice ended.** See the outcome summary for coverage.", target="discuss")
                 return summary
     finally:
-        if not summary.finished_early:
-            ui.set_execution_state("idle")
+        ui.set_execution_state("paused" if summary.interruption == "paused" and summary.remaining_queue else "idle")
 
     return summary
 
@@ -502,6 +483,7 @@ async def drive_terminal_job(*, agent: Agent, deps: AgentDeps, settings: ModelSe
             continue
         if continuations >= 6:
             ui.write_agent("The terminal input decision budget is exhausted. Take control to answer the running program, or stop it.")
+            runtime.show_manual_handoff(job)
             break
         latest = await dispatcher.dispatch(TerminalAction(operation="read", job_id=job.job_id, generation=job.generation, cursor=cursor), phase=phase)
         cursor = latest.cursor or cursor
@@ -522,6 +504,7 @@ async def drive_terminal_job(*, agent: Agent, deps: AgentDeps, settings: ModelSe
         except Exception:
             logger.exception("Terminal continuation failed for job %s", job.job_id)
             ui.write_agent("Agent input could not continue. Take control of the terminal or stop the running program.")
+            runtime.show_manual_handoff(job)
             break
     return await dispatcher.wait_terminal(job.job_id)
 
@@ -599,6 +582,10 @@ async def _run_single_test(
                 ui.write_markdown(f"**{test.test_ref} Encountered an Error**: The executor could not complete the test.", target="discuss")
                 return "error"
 
+            await record_usage(repositories, dispatcher.session_id, result.usage)
+            if usage_tracker is not None and hasattr(usage_tracker, "record"):
+                usage_tracker.record(result.usage)
+
             if ui.is_pause_requested():
                 return "paused"
             if ui.is_stop_requested():
@@ -609,9 +596,6 @@ async def _run_single_test(
             if session_history is not None:
                 session_history.clear()
                 session_history.extend(history)
-            await record_usage(repositories, dispatcher.session_id, result.usage)
-            if usage_tracker is not None and hasattr(usage_tracker, "record"):
-                usage_tracker.record(result.usage)
             decision: AgentDecision = result.output
             state_changes: dict[str, object] = {
                 "current_objective": decision.current_objective or dispatcher.workspace_state.get("objective", test.title),
