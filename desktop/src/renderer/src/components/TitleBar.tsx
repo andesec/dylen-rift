@@ -12,6 +12,7 @@ interface TitleBarProps {
   nowTitle: string;
   nowOpen: boolean;
   canStop: boolean;
+  stopping?: boolean;
   canEditPolicy: boolean;
   terminalOpen: boolean;
   onToggleNow: () => void;
@@ -28,7 +29,7 @@ interface TitleBarProps {
 }
 
 /** Keep workspace context primary and appearance controls secondary. */
-export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, splitMode, sidebarOpen, activeTab, experience, nowTitle, nowOpen, canStop, canEditPolicy, terminalOpen, onToggleNow, onStop, onEditPolicy, onToggleTerminal, onOpenFiles, onSelectExperience, onSelectTheme, onToggleDark, onToggleSplit, onSwapPanels, onOpenSidebar }) => {
+export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, splitMode, sidebarOpen, activeTab, experience, nowTitle, nowOpen, canStop, stopping, canEditPolicy, terminalOpen, onToggleNow, onStop, onEditPolicy, onToggleTerminal, onOpenFiles, onSelectExperience, onSelectTheme, onToggleDark, onToggleSplit, onSwapPanels, onOpenSidebar }) => {
   return (
     <header className={`workspace-header app-region-drag ${sidebarOpen ? '' : 'sidebar-hidden'}`}>
       <div className="workspace-breadcrumb app-region-no-drag">
@@ -36,7 +37,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, spl
         {activeTab === 'chat' && <button type="button" className="header-now app-region-no-drag" aria-expanded={nowOpen} onClick={onToggleNow}><Compass size={14} /><span><b>Now</b> · {nowTitle}</span>{nowOpen ? <CaretDown size={13} /> : <CaretRight size={13} />}</button>}
       </div>
       <div className="header-actions app-region-no-drag">
-        {activeTab === 'chat' && canStop && <button type="button" className="now-stop" onClick={onStop}><Square size={12} weight="fill" />Stop</button>}
+        {activeTab === 'chat' && canStop && <button type="button" className="now-stop" onClick={onStop}><Square size={12} weight="fill" />{stopping ? 'Stopping…' : 'Stop'}</button>}
         {activeTab === 'chat' && <button type="button" className="header-policy" disabled={!canEditPolicy} title={canEditPolicy ? 'Engagement policy and rate limits' : 'Set up a target to edit its policy'} onClick={onEditPolicy}>Policy</button>}
         {activeTab === 'chat' && <button type="button" className="header-policy" aria-pressed={terminalOpen} aria-controls="terminal-dock" title={terminalOpen ? 'Hide terminal' : 'Show terminal'} onClick={onToggleTerminal}>Terminal</button>}
         {activeTab === 'chat' && <button type="button" className="header-policy" onClick={onOpenFiles}>Files</button>}

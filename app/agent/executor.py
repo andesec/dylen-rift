@@ -581,6 +581,10 @@ async def _run_single_test(
                 )
             except Exception:
                 logger.exception("Executor turn failed for %s", test.test_ref)
+                if ui.is_stop_requested():
+                    # A stop during the turn broke the stream early; that is
+                    # the operator's stop, not an execution error.
+                    return "stopped"
                 await _conclude(repositories, dispatcher.session_id, test.test_ref, "error", "the executor could not continue")
                 ui.write_agent(f"{test.test_ref}: error")
                 ui.write_markdown(f"**{test.test_ref} Encountered an Error**: The executor could not complete the test.", target="discuss")

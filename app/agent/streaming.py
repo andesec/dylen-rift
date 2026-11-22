@@ -63,6 +63,9 @@ class ThinkingSink(Protocol):
     def end_thinking(self) -> None:
         """Close the active reasoning block."""
 
+    def is_stop_requested(self) -> bool:
+        """Return whether the operator requested stopping the current run."""
+
 
 async def run_agent_streamed(
     agent: Agent,
@@ -86,6 +89,10 @@ async def run_agent_streamed(
                 result = event.result
             elif thinking is not None:
                 _dispatch_thinking(event, thinking)
+            if thinking is not None and thinking.is_stop_requested():
+                # Stop as soon as the operator asks: close the stream so the
+                # in-flight request is aborted instead of completing the turn.
+                break
     if result is None:
         raise RuntimeError("Agent run finished without a result.")
     return result

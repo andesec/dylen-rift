@@ -20,7 +20,7 @@ from app.providers.catalog import MODEL_CATALOG, resolve_model_id
 
 MAX_OUTPUT_TOKENS = 25_000
 
-DEEPSEEK_EFFORT = {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max"}
+DEEPSEEK_EFFORT = {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"}
 MUSE_SPARK_EFFORT = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high"}
 MIMO_EFFORT = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high"}
 MIMO_BUDGET = {"minimal": 8192, "low": 8192, "medium": 16384, "high": 32768, "xhigh": 32768}
@@ -51,12 +51,30 @@ def _muse_spark_settings(level: str, *, thinking: bool) -> ModelSettings:
 
 
 def _glm_settings(level: str, *, thinking: bool) -> ModelSettings:
-    """Build GLM params: binary thinking toggle."""
+    """Build GLM (5.2) params: binary thinking toggle."""
     is_on = thinking and level not in ("off", "disabled", "none")
     state = "enabled" if is_on else "disabled"
     settings: ModelSettings = {
         "max_tokens": MAX_OUTPUT_TOKENS,
         "extra_body": {"thinking": {"type": state}},
+    }
+    return settings
+
+
+GLM_5_3_EFFORT = {"low": "low", "high": "high", "max": "max"}
+
+
+def _glm_5_3_settings(level: str) -> ModelSettings:
+    """Build GLM-5.3 params: graded reasoning_effort ladder (low/high/max).
+
+    The OpenCode Go gateway accepts the wire-exact low/high/max ladder and
+    thinking is mandatory on this model (the gateway rejects
+    ``thinking.type=disabled``), so unknown levels fall back to the Z.ai
+    server default of "max".
+    """
+    settings: ModelSettings = {
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "extra_body": {"reasoning_effort": GLM_5_3_EFFORT.get(level, "max")},
     }
     return settings
 
@@ -109,6 +127,8 @@ def opencode_request_settings(model_id: str, level: str, *, thinking: bool = Tru
     if family == "muse-spark":
         return _muse_spark_settings(level, thinking=thinking)
     if family == "glm":
+        if canonical == "glm-5.3":
+            return _glm_5_3_settings(level)
         return _glm_settings(level, thinking=thinking)
     if family == "kimi":
         return _kimi_settings(level, thinking=thinking)

@@ -97,16 +97,16 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         cost_note="Metered against the Go subscription cap; check opencode.ai usage.",
         description="Pro-tier multi-modal reasoning engine.",
     ),
-    "qwen3.8-max": ModelInfo(
-        id="qwen3.8-max",
-        api_name="qwen3.8-max",
+    "qwen4-max": ModelInfo(
+        id="qwen4-max",
+        api_name="qwen4-max",
         wire="chat",
         family="qwen",
         structured_output="native",
         retention="0-day",
         trains_on_prompts=False,
         cost_note="Metered against the Go subscription cap; check opencode.ai usage.",
-        description="Anthropic-wire compatible Qwen 3.8 high-capacity model.",
+        description="Anthropic-wire compatible Qwen 4 Max high-capacity model.",
     ),
 }
 

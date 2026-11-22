@@ -2438,7 +2438,6 @@ class EngagementFlow:
             return
         self.mode = m
         self._refresh_status()
-        self.ui.write(Text(f"Mode set to {self.mode}.", style=palette.SUCCESS))
 
     def set_mode(self, mode: str) -> None:
         """Set the autonomy mode programmatically from the UI."""
@@ -2524,8 +2523,6 @@ class EngagementFlow:
         if self.engagement is not None and not await self._sync_execution_policy(proposed):
             return
         self._refresh_status()
-        location = "this engagement" if self.engagement is not None else "the global template"
-        self.ui.write(Text(f"Permission mode set to {preset} in {location}.", style=palette.SUCCESS))
 
     async def _handle_policy(self, arg: str) -> None:
         """Inspect or propose a policy diff, applying only after explicit review."""
@@ -2947,7 +2944,6 @@ class EngagementFlow:
         await self.repositories.sessions.set_model_preferences(self.session_id, model=canonical)
         self._refresh_status()
         self._save_config()
-        self.ui.write(Text(f"Model: {canonical}", style=palette.SUCCESS))
         return True
 
     async def _apply_thinking(self, level: str) -> None:
@@ -2959,7 +2955,6 @@ class EngagementFlow:
         self.config.thinking_level = normalized
         await self.repositories.sessions.set_model_preferences(self.session_id, thinking_level=normalized)
         self._refresh_status()
-        self.ui.write(Text(f"Thinking for this session: {normalized}", style=palette.SUCCESS))
 
     def _save_config(self) -> None:
         """Persist non-secret settings, reporting a failure without crashing."""

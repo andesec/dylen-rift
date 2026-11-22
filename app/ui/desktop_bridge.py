@@ -262,8 +262,8 @@ class DesktopUI(UI):
                 "id": "glm-5.3",
                 "name": "GLM 5.3",
                 "family": "glm",
-                "reasoning_levels": ["off", "on"],
-                "default_reasoning": "on",
+                "reasoning_levels": ["low", "high", "max"],
+                "default_reasoning": "max",
                 "description": "General Language Model v5.3 for reasoning & complex tool use.",
             },
             {
@@ -291,12 +291,12 @@ class DesktopUI(UI):
                 "description": "Pro-tier multi-modal reasoning engine.",
             },
             {
-                "id": "qwen3.8-max",
-                "name": "Qwen 3.8 Max",
+                "id": "qwen4-max",
+                "name": "Qwen 4 Max",
                 "family": "qwen",
                 "reasoning_levels": ["low", "medium", "high"],
                 "default_reasoning": "medium",
-                "description": "Anthropic-wire compatible Qwen 3.8 high-capacity model.",
+                "description": "Anthropic-wire compatible Qwen 4 Max high-capacity model.",
             },
             {
                 "id": "muse-spark-1.3-contributor",

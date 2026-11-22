@@ -21,12 +21,11 @@ GO_OPENAI_MODELS = {
     "glm-5.3", "glm-5.3-flash", "glm-5.2",
     "kimi-k2.7-code", "kimi-k2.6",
     "deepseek-v4.1-flash",
-    "mimo-v2.5", "mimo-v2.5-pro",
+    "mimo-v2.6-pro",
     "longcat-2.0", "hy3", "hy4-preview",
-    "omen-alpha",
 }
 # /messages (Anthropic-compatible)
-GO_ANTHROPIC_MODELS = {"qwen3.8-max", "qwen3.8-flash", "minimax-m3"}
+GO_ANTHROPIC_MODELS = {"qwen4-max", "qwen3.8-flash", "minimax-m3"}
 # /responses (OpenAI Responses)
 GO_RESPONSES_MODELS = {"muse-spark-1.3-contributor", "muse-spark-1.2-contributor"}
 # Zen (secondary)
@@ -41,8 +40,8 @@ Notes:
 
 ### Structured-output capability sets (PydanticAI profiles won't know these custom IDs)
 ```python
-STRUCTURED_OUTPUT_MODELS = {"kimi-k2.7-code","kimi-k2.6","mimo-v2.5","muse-spark-1.2-contributor",
-    "muse-spark-1.3-contributor","omen-alpha","qwen3.8-max"}
+STRUCTURED_OUTPUT_MODELS = {"kimi-k2.7-code","kimi-k2.6","mimo-v2.6-pro","muse-spark-1.2-contributor",
+    "muse-spark-1.3-contributor","qwen4-max"}
 JSON_MODE_MODELS = {"glm-5.2","glm-5.3","glm-5.3-flash","longcat-2.0","big-pickle"}
 ```
 Use these to override/augment `model.profile` for Zen/Go model IDs.
@@ -54,7 +53,8 @@ Repo levels are unified (`minimal|low|medium|high|xhigh`); each family maps diff
 |---|---|
 | DeepSeek | `extra_body["thinking"]={"type":enabled/disabled}` + top-level `reasoning_effort` (`low/high/max`; xhigh→max) |
 | Qwen | `extra_body["enable_thinking"]=bool` + `extra_body["thinking_budget"]` (1024/4096/8192). **Structured output disables thinking** |
-| GLM | `extra_body["thinking"]={"type":enabled/disabled}` |
+| GLM-5.3 | `extra_body["reasoning_effort"]="low"/"high"/"max"` — Go accepts the wire-exact ladder; thinking is mandatory (gateway rejects `disabled`), default `max` |
+| GLM (5.2) | `extra_body["thinking"]={"type":enabled/disabled}` |
 | Kimi | `extra_body["thinking"]={"type":enabled/disabled}`; **no temperature** |
 | MiMo V2.5 Pro | top-level `reasoning_effort` (low/medium/high) + `extra_body["budget_tokens"]` (8192/16384/32768) |
 | Legacy MiMo | `extra_body["thinking"]={"type":enabled/disabled}` |
@@ -118,7 +118,7 @@ The **Go docs explicitly ask clients to identify with their own User-Agent** ("s
 
 ## Catalog update (2026-09-12)
 
-- The shipped catalog (`app/providers/catalog.py`) now contains only `deepseek-v4.1-flash` and `muse-spark-1.3-contributor`. The app default is `deepseek-v4.1-flash`; `omen-alpha` was removed from the app catalog (it remains a valid model on the live Go provider and is still listed in the supported set above).
+- The shipped catalog (`app/providers/catalog.py`) now contains only `deepseek-v4.1-flash` and `muse-spark-1.3-contributor`. The app default is `deepseek-v4.1-flash`; `omen-alpha` was removed from the app catalog and the supported sets.
 - `app/providers/thinking.py` dropped the `omen` family and its `OMEN_EFFORT` map; the remaining mapped families are `deepseek` and `muse-spark`.
 - `deepseek-v4.1-flash` is not in `STRUCTURED_OUTPUT_MODELS`, so it is marked `structured_output="prompted"` in `app/providers/catalog.py`. Capability is catalog data, not the generic OpenAI `model.profile` (which claims JSON-schema support and produced a live 400: `[invalid_request_error] This response_format type is unavailable now`). `output_spec` now reads `ModelInfo.structured_output`.
 

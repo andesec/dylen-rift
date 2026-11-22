@@ -71,8 +71,12 @@ export function getModelReasoningLevels(model: ModelItem | undefined, modelId: s
     ];
   }
 
-  // 4. GLM / Kimi: 2-state toggle (off, on)
+  // 4. GLM / Kimi: GLM-5.3 uses the graded OpenCode Go ladder (low/high/max); other GLM and Kimi use a 2-state toggle (off, on)
   if (family === 'glm' || id.includes('glm') || family === 'kimi' || id.includes('kimi')) {
+    const graded = id.includes('glm-5.3') || id.includes('glm5.3') || id.includes('glm-5-3') || id.includes('glm-5p3');
+    if (graded) {
+      return [KNOWN_REASONING_LEVELS.low, KNOWN_REASONING_LEVELS.high, KNOWN_REASONING_LEVELS.max];
+    }
     return [
       KNOWN_REASONING_LEVELS.off,
       KNOWN_REASONING_LEVELS.on,

@@ -353,7 +353,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, inpu
                   </button>
                   <ModelPickerPopover isOpen={openMenu === 'models'} models={models} currentModelId={modelName} thinkingLevel={thinkingLevel} onClose={() => setOpenMenu(null)} onSelectModel={onSelectModel} onSelectThinkingLevel={onSelectThinkingLevel} />
                 </div>
-                {isRunning && onStopExecution && <button type="button" className="now-stop" aria-label="Stop current run" title="Stop planning or the current run" onClick={onStopExecution}><Square size={12} weight="fill" />Stop</button>}
+                {isRunning && onStopExecution && <button type="button" className="now-stop" aria-label="Stop current run" title="Stop planning or the current run" onClick={onStopExecution}><Square size={12} weight="fill" />{executionState === 'stopping' ? 'Stopping…' : 'Stop'}</button>}
                 <button type="button" className="send-button" aria-label="Send message" title="Send (Enter). Shift + Enter for a new line." disabled={!composerText.trim() || Boolean(pendingSelectList)} onClick={handleSubmit}><ArrowUp size={18} /></button>
               </div>
             </div>

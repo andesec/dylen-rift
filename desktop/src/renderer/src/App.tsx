@@ -99,8 +99,8 @@ export const App: React.FC = () => {
       id: 'glm-5.3',
       name: 'GLM 5.3',
       family: 'glm',
-      reasoningLevels: ['off', 'on'],
-      defaultReasoning: 'on',
+      reasoningLevels: ['low', 'high', 'max'],
+      defaultReasoning: 'max',
       description: 'General Language Model v5.3 for reasoning & complex tool use.',
     },
     {
@@ -128,12 +128,12 @@ export const App: React.FC = () => {
       description: 'Pro-tier multi-modal reasoning engine.',
     },
     {
-      id: 'qwen3.8-max',
-      name: 'Qwen 3.8 Max',
+      id: 'qwen4-max',
+      name: 'Qwen 4 Max',
       family: 'qwen',
       reasoningLevels: ['low', 'medium', 'high'],
       defaultReasoning: 'medium',
-      description: 'Anthropic-wire compatible Qwen 3.8 high-capacity model.',
+      description: 'Anthropic-wire compatible Qwen 4 Max high-capacity model.',
     },
     {
       id: 'muse-spark-1.3-contributor',
@@ -665,6 +665,10 @@ export const App: React.FC = () => {
           setExecutionState(data.state || 'idle');
           break;
         }
+        case 'stop_requested': {
+          setExecutionState('stopping');
+          break;
+        }
         case 'resume_waiting': {
           setResumeWaiting(Boolean(data.waiting));
           setIsInitializing(false);
@@ -953,6 +957,8 @@ export const App: React.FC = () => {
   };
 
   const handleStop = () => {
+    // Optimistic stopping state: the run stops as soon as the engine sees the request.
+    setExecutionState('stopping');
     window.dylen?.sendToEngine({ type: 'stop' });
   };
 
@@ -1029,6 +1035,7 @@ export const App: React.FC = () => {
           nowTitle={status.now?.objective || ((!status.phase || status.phase === 'onboarding' || status.phase === 'scoping') ? 'Define the authorized target' : 'Choose the next objective')}
           nowOpen={nowOpen}
           canStop={executionState !== 'idle' || Boolean(pendingChoice)}
+          stopping={executionState === 'stopping'}
           canEditPolicy={Boolean(status.policy_version)}
           terminalOpen={terminalOpen}
           onToggleNow={() => setNowOpen((open) => !open)}
