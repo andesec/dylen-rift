@@ -1,13 +1,19 @@
 PYTHON ?= python3
 COMPOSE ?= docker compose
-IMAGE ?= dylen-pt
-GATEWAY_IMAGE ?= dylen-pt-gateway
+IMAGE ?= dylen-rift
+GATEWAY_IMAGE ?= dylen-rift-gateway
 ENTRYPOINT ?= app
 
 .DEFAULT_GOAL := help
 
 .PHONY: help install dev tui cli run dev-stop lint format format-check fix typecheck test cl clean \
-        hooks-install up runtime-build docker-build docker-up docker-run docker-shell security-sca security-sast gp
+        hooks-install up runtime-build docker-build docker-up docker-run docker-shell security-sca security-sast gp \
+        app app-build app-install
+
+APP_NAME ?= Dylen Rift
+INSTALL_DIR ?= $(HOME)/Applications
+APP_DIST := desktop/dist/mac-arm64/$(APP_NAME).app
+APP_INSTALLED := $(INSTALL_DIR)/$(APP_NAME).app
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -132,3 +138,26 @@ gp: ## Git add + commit + push (m="message")
 	git commit -m "$$msg"; \
 	echo "Pushing..."; \
 	git push
+
+app: app-install ## Build and install the macOS app into ~/Applications
+
+app-build: ## Build the signed, self-contained macOS app (bundled Python backend)
+	npm --prefix desktop run pack:mac
+	codesign --verify --deep --strict "$(APP_DIST)"
+	@echo "Built and signature-verified: $(APP_DIST)"
+
+app-install: app-build ## Install the built app into $(INSTALL_DIR) (quits a running copy first)
+	@if pgrep -x "$(APP_NAME)" >/dev/null 2>&1; then \
+		echo "$(APP_NAME) is running; quitting it before replacing the app..."; \
+		osascript -e 'tell application "$(APP_NAME)" to quit' || true; \
+		for i in $$(seq 1 20); do pgrep -x "$(APP_NAME)" >/dev/null 2>&1 || break; sleep 0.5; done; \
+		if pgrep -x "$(APP_NAME)" >/dev/null 2>&1; then \
+			echo "$(APP_NAME) is still running. Quit it yourself and run 'make app-install' again."; \
+			exit 1; \
+		fi; \
+	fi
+	rm -rf "$(APP_INSTALLED)"
+	ditto "$(APP_DIST)" "$(APP_INSTALLED)"
+	codesign --verify --deep --strict "$(APP_INSTALLED)"
+	@echo "Installed and signature-verified: $(APP_INSTALLED)"
+	@echo "Bundled backend: $$("$(APP_INSTALLED)/Contents/Resources/backend/python/bin/python3.13" --version 2>&1)"

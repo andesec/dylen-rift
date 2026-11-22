@@ -99,20 +99,20 @@ interrupted and are never silently rerun.
 Picking one loads the engagement, scope, permissions, model, usage, and plan
 progress, then offers to continue unfinished work. Nothing runs without your yes.
 
-## Live terminal and request rate
+## Live shared terminal and request rate
 
-Approved commands run in an isolated terminal dock under Discuss and Activity,
-and the dock never steals the cursor from the conversation. The terminal opens
-when a command starts. The **Terminal** button beside **Policy** opens or hides
-the dock at any time. **Command history** shows the session’s retained terminal
-jobs in action order, with their commands and output. Scroll up to read earlier
-output. Scroll back to the bottom to follow live output again.
+The tabbed terminal dock sits under Discuss and Activity. It never steals the cursor from the conversation, opens when a command starts, and can be opened or hidden anytime via the **Terminal** button beside **Policy**.
 
-Select a job from the terminal menu or choose **Open terminal** on an Activity
-card to see that job’s terminal screen. **Take control** lets you stage text or
-a secret reference for confirmation. **Return to agent** gives input back.
-**Interrupt** and **Stop** control the selected job. Hiding the dock leaves
-jobs running.
+The first tab is the engagement's shared Linux shell, running inside its Docker environment at `/workspace`. You and the agent use the same shell: the agent's commands appear at the prompt, output streams while it runs, and directory changes, exported variables, and the current foreground program belong to both of you. Each isolated script job gets its own tab with its own output and controls; typing is enabled only on the shared shell tab. Finished script tabs close on their own; close a running script tab with **×** and its job keeps running. Finished script tabs close on their own; close a running script tab with **×** and its job keeps running.
+
+- **Direct typing**: click the shared shell tab and type at the prompt, including answers to a program that is waiting for input. Press Enter to run a line. The agent's commands and yours appear in the same session.
+- **Line check**: a line that exceeds the destructive-action ceiling is refused outright and cleared from the prompt. A line that can delete or modify local state — `rm`, `mv`, `kill`, `find -delete`, and similar — asks once for native confirmation before it runs; canceling clears it from the prompt. Everything else you type goes into the shell. The shared shell container has no direct network, and managed egress still passes the scope-checked gateway. Typed input is recorded as a hash and length, never as stored text.
+- **Ctrl+C**: with text selected, copies the selection. Without a selection, interrupts the foreground process.
+- **Stop agent**: **Stop** in Discuss ends model orchestration but leaves the foreground program running. You can keep answering it, interrupt it, or use the prompt after it exits. The shared shell has no separate Stop control; only a script job's own Stop control ends that job.
+- **Workspace**: each engagement has a Docker-managed workspace volume mounted at `/workspace`. Files and subfolders created there survive container replacement and app restarts without a Mac folder mount. Live shell processes and foreground programs do not survive an app restart; the shell starts again in `/workspace` with the saved files.
+- **Recovery**: if the shared shell is not running, the dock says so and shows **Start shell**. Script tabs keep **Take**, **Return**, **Interrupt**, **Stop**, and the resizer. Hiding the dock leaves the shell and jobs running. Finished terminal work stays in Activity and on its tab as read-only evidence.
+
+Runtime containers created for an engagement (gateway, shared shell, and script workers) carry the Compose project labels for `dylen-rift`, so they appear in the same Docker group as the Compose stack. Keep `DYLEN_RIFT_COMPOSE_PROJECT` equal to the `name` in `docker-compose.yml` if you rename the project.
 
 Stop beside Send cancels research/testing plan generation or stops the current
 run. It leaves the conversation draft intact; an unfinished plan is not saved

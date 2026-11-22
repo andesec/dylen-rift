@@ -31,7 +31,9 @@ _DENY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 # Patterns that are legitimate tools but need explicit human confirmation.
 _ASK_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"\b(rm|rmdir|unlink|shred)\b"),
+    re.compile(r"\b(rm|rmdir|unlink|shred|srm|wipe|truncate)\b"),
+    re.compile(r"\bfind\b.*\s-delete\b"),
+    re.compile(r"\brsync\b.*\s--delete\b"),
     re.compile(r"\b(mv|chmod|chown|chgrp)\b"),
     re.compile(r"\bdd\b"),
     re.compile(r"\b(kill|pkill|killall)\b"),

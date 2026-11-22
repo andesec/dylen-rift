@@ -16,7 +16,7 @@ import re
 import sys
 import uuid
 from collections import deque
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from io import StringIO
@@ -35,18 +35,26 @@ from app.agent.schemas import RunScriptAction, ShellAction
 from app.flow import EngagementFlow, ResumeRequest
 from app.providers.catalog import MODEL_CATALOG
 from app.security.redaction import redact
-from app.security.policy import RateLimitPolicy, save_engagement_policy
+from app.security.policy import DiscoveryPolicy, RateLimitPolicy, save_engagement_policy
 from app.security.rate_exceptions import RateExceptionGrant
 from app.startup import Runtime
 from app.storage.blobs import BlobStore
 from app.storage.session_dir import append_transcript, read_transcript
-from app.tools.workspace import is_workspace_image, list_workspace_files, read_workspace_file, read_workspace_image, write_workspace_file
+from app.tools.workspace import is_workspace_image, list_workspace_files, read_workspace_file, read_workspace_image, workspace_dir, write_workspace_file
 from app.ui.base import LiveStreamController, PlanAccordionController, UI
 
 logger = logging.getLogger(__name__)
 
 _TRANSCRIPT_UI_EVENTS = {"write", "observation", "step_result", "user_message", "plan_mount", "plan_collapse", "plan_expand", "script_answer"}
 _ACTIVE_SESSION_FILE = "desktop-active-session"
+_TESTS_OUTPUT_LIMIT = 100_000
+_TERMINAL_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-_])")
+_TERMINAL_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _terminal_safe(text: str) -> str:
+    """Strip escape sequences and control bytes from text that did not come from a PTY."""
+    return _TERMINAL_CONTROL.sub("", _TERMINAL_ESCAPE.sub("", text))
 
 
 async def _initial_desktop_session(runtime: Runtime) -> str:
@@ -159,6 +167,16 @@ class DesktopUI(UI):
         self._runtime_suspended = False
         self._command_ids: deque[str] = deque(maxlen=512)
         self._command_id_set: set[str] = set()
+        self._shell_input_buffers: dict[str, tuple[Any, str, bool]] = {}
+        self._shell_input_locks: dict[str, asyncio.Lock] = {}
+        self._shell_prewarm: dict[str, str] = {}
+        self._terminal_streams: dict[tuple[str, str], Callable[[dict[str, Any]], None]] = {}
+        self._tests_context: tuple[str, str] | None = None
+        self._tests_log = ""
+        self._tests_seq = 0
+        self._tests_cursor = 0
+        self._tests_truncated = False
+        self._tests_action_ids: set[int] = set()
 
     def emit(self, event_type: str, data: dict[str, Any], *, persist: bool = True) -> None:
         """Emit a structured event line to stdout."""
@@ -396,6 +414,77 @@ class DesktopUI(UI):
             "exit_code": observation.exit_code,
             "scope_rule": redact(observation.scope_rule) if observation.scope_rule else None,
         }, persist=not replayed)
+        self._append_test_entry(observation, replayed=replayed)
+
+    def _tests_job_id(self) -> str:
+        """Return the synthetic read-only job id for this session's Tests tab."""
+        return f"tests-{self.runtime.session_id}"
+
+    def _append_test_entry(self, observation: Any, *, replayed: bool) -> None:
+        """Append one managed action result to the session's Tests tab."""
+        text = getattr(observation, "test_entry", None)
+        flow = self.flow
+        if replayed or not text or flow is None or flow.engagement is None:
+            return
+        engagement_id = str(flow.engagement.id)
+        session_id = self.runtime.session_id
+        if self._tests_context != (engagement_id, session_id):
+            self._tests_context = (engagement_id, session_id)
+            self._tests_log = ""
+            self._tests_seq = 0
+            self._tests_cursor = 0
+            self._tests_truncated = False
+            self._tests_action_ids = set()
+        action_id = getattr(observation, "action_id", None)
+        if isinstance(action_id, int):
+            if action_id in self._tests_action_ids:
+                return
+            self._tests_action_ids.add(action_id)
+        safe = _terminal_safe(redact(str(text))).strip()
+        if not safe:
+            return
+        entry = f"[{datetime.now().strftime('%H:%M:%S')}] {safe}\n\n"
+        combined = self._tests_log + entry
+        if len(combined) > _TESTS_OUTPUT_LIMIT:
+            self._tests_truncated = True
+        self._tests_log = combined[-_TESTS_OUTPUT_LIMIT:]
+        self._tests_cursor += len(entry)
+        self._tests_seq += 1
+        self.emit("terminal_frame", {
+            "job_id": self._tests_job_id(),
+            "generation": self.runtime.execution.generation,
+            "seq": self._tests_seq,
+            "cursor": self._tests_cursor,
+            "text": entry,
+            "plain_text": entry,
+        }, persist=False)
+
+    def _tests_job_snapshot(self, engagement_id: str) -> dict[str, Any] | None:
+        """Return the read-only Tests job for the current engagement session."""
+        if not self._tests_log or self._tests_context != (engagement_id, self.runtime.session_id):
+            return None
+        return {
+            "job_id": self._tests_job_id(),
+            "engagement_id": engagement_id,
+            "session_id": self.runtime.session_id,
+            "action_id": 0,
+            "command": "Tests",
+            "generation": self.runtime.execution.generation,
+            "state": "running",
+            "owner": "agent",
+            "owner_revision": 0,
+            "manual_handoff": False,
+            "terminal_snapshot": self._tests_log,
+            "terminal_snapshot_truncated": self._tests_truncated,
+            "terminal_screen_state_available": True,
+            "terminal_plain_text": "",
+            "cursor": self._tests_cursor,
+            "seq": self._tests_seq,
+            "exit_code": None,
+            "duration_ms": None,
+            "output_truncated": False,
+            "evidence_id": None,
+        }
 
     def write_step_result(self, *, ordinal: int, title: str, status: str, summary: str, action_id: int | None) -> None:
         """Keep the conversation concise and link its result to Activity."""
@@ -818,8 +907,69 @@ class DesktopUI(UI):
             cursor = len(output)
             action_status = status_by_action.get(record.action_id or -1, "")
             state = state_by_status.get(action_status, "completed" if meta.get("completeness") == "complete" else "failed")
-            restored.append({"job_id": str(meta.get("job_id", f"evidence-{record.id}")), "engagement_id": engagement_id, "session_id": session_id, "action_id": record.action_id or 0, "generation": str(meta.get("generation", "")), "command": str(record.command or "")[:500], "state": state, "owner": "agent", "owner_revision": 0, "output": output, "output_start_cursor": 0, "cursor": cursor, "seq": 0, "exit_code": record.exit_code, "duration_ms": None, "output_truncated": bool(meta.get("output_truncated", False)), "evidence_id": record.id})
+            restored.append({"job_id": str(meta.get("job_id", f"evidence-{record.id}")), "engagement_id": engagement_id, "session_id": session_id, "action_id": record.action_id or 0, "generation": str(meta.get("generation", "")), "command": str(record.command or "")[:500], "state": state, "owner": "agent", "owner_revision": 0, "terminal_snapshot": output, "terminal_snapshot_truncated": bool(meta.get("output_truncated", False)), "terminal_screen_state_available": True, "terminal_plain_text": "", "cursor": cursor, "seq": 0, "exit_code": record.exit_code, "duration_ms": None, "output_truncated": bool(meta.get("output_truncated", False)), "evidence_id": record.id})
         return restored
+
+    async def _prewarm_shared_shell(self, engagement_id: str, policy: DiscoveryPolicy) -> None:
+        """Start the shared shell once per engagement without churning on every snapshot."""
+        shell = self.runtime.execution.shared_shells.get(engagement_id)
+        if shell is not None and shell.state in {"preparing", "running"} and shell.process is not None and shell.process.returncode is None:
+            self._shell_prewarm[engagement_id] = "live"
+            return
+        if self._shell_prewarm.get(engagement_id) in {"attempted", "live", "failed"}:
+            return
+        self._shell_prewarm[engagement_id] = "attempted"
+        try:
+            await self.runtime.execution.ensure_shared_shell(
+                engagement_id=engagement_id,
+                session_id=self.runtime.session_id,
+                policy=policy,
+                workspace=workspace_dir(engagement_id),
+            )
+            self._shell_prewarm[engagement_id] = "live"
+        except Exception:
+            self._shell_prewarm[engagement_id] = "failed"
+            logger.warning("Could not pre-warm the shared shell for engagement %s", engagement_id, exc_info=True)
+
+    def _ensure_terminal_stream(self, job: Any) -> None:
+        """Forward one visible job's live output and lifecycle events to the renderer."""
+
+        key = (job.job_id, job.generation)
+        if key in self._terminal_streams:
+            return
+
+        def listener(event: dict[str, Any]) -> None:
+            self._forward_terminal_event(job, event)
+
+        job.listeners.append(listener)
+        self._terminal_streams[key] = listener
+
+    def _forward_terminal_event(self, job: Any, event: dict[str, Any]) -> None:
+        """Emit the renderer frame or lifecycle event for one runtime job event."""
+        kind = str(event.get("event") or "")
+        base = {"job_id": job.job_id, "generation": job.generation, "seq": int(event.get("seq") or 0)}
+        if kind == "output":
+            text = str(event.get("text") or "")
+            if text:
+                self.emit("terminal_frame", {**base, "cursor": int(event.get("cursor") or 0), "text": text, "plain_text": text}, persist=False)
+            return
+        if kind == "started":
+            self.emit("terminal_started", base, persist=False)
+        elif kind == "finished":
+            self.emit("terminal_finished", {**base, "state": job.state, "exit_code": job.exit_code, "duration_ms": job.duration_ms, "output_truncated": job.output_truncated}, persist=False)
+            self._terminal_streams.pop((job.job_id, job.generation), None)
+        elif kind == "error":
+            self.emit("terminal_error", {**base, "message": str(event.get("message") or "")}, persist=False)
+        elif kind == "state":
+            self.emit("terminal_state", {**base, "state": job.state}, persist=False)
+        elif kind == "ownership":
+            self.emit("terminal_ownership", {**base, "owner": job.owner, "owner_revision": job.owner_revision}, persist=False)
+        elif kind == "manual_handoff":
+            self.emit("terminal_manual_handoff", base, persist=False)
+        else:
+            # File/export events still advance the job sequence; keep the
+            # renderer's frame counter aligned without adding text.
+            self.emit("terminal_frame", {**base, "cursor": job.output_cursor, "text": "", "plain_text": ""}, persist=False)
 
     async def _emit_terminal_workspace(self) -> None:
         """Emit one bounded, display-ready terminal/rate workspace snapshot."""
@@ -842,8 +992,19 @@ class DesktopUI(UI):
             "label": "Request budget is unavailable until an engagement is open.",
         }
         if engagement is not None:
+            if flow and flow.discovery_policy:
+                await self._prewarm_shared_shell(str(engagement.id), flow.discovery_policy)
             jobs = self.runtime.execution.snapshots(engagement_id=str(engagement.id), session_id=self.runtime.session_id)
             jobs.extend(await self._restored_terminal_snapshots(str(engagement.id), self.runtime.session_id, {str(job.get("job_id", "")) for job in jobs}, limit=max(0, 32 - len(jobs))))
+            tests_job = self._tests_job_snapshot(str(engagement.id))
+            if tests_job is not None:
+                # Keep the shared shell and live jobs inside the renderer's
+                # 32-job window; the restored tail is the least valuable.
+                jobs = jobs[:31]
+                jobs.append(tests_job)
+            for job in self.runtime.execution.jobs.values():
+                if job.engagement_id == str(engagement.id) and job.session_id == self.runtime.session_id and job.visible:
+                    self._ensure_terminal_stream(job)
             if flow and flow.dispatcher:
                 secrets = flow.dispatcher.terminal_secret_refs()
             try:
@@ -991,15 +1152,37 @@ class DesktopUI(UI):
                     persist=False,
                 )
             elif kind == "terminal_resize":
-                job = self.runtime.execution.job_for_context(
-                    str(message.get("job_id") or ""),
-                    generation=str(message.get("generation") or ""),
-                    engagement_id=str(engagement.id),
-                    session_id=self.runtime.session_id,
-                )
-                await self.runtime.execution.resize(job.job_id, rows=int(message.get("rows")), cols=int(message.get("cols")))
+                try:
+                    job = self.runtime.execution.job_for_context(
+                        str(message.get("job_id") or ""),
+                        generation=str(message.get("generation") or ""),
+                        engagement_id=str(engagement.id),
+                        session_id=self.runtime.session_id,
+                    )
+                    await self.runtime.execution.resize(job.job_id, rows=int(message.get("rows")), cols=int(message.get("cols")))
+                except (TypeError, ValueError, RuntimeError):
+                    logger.debug("Ignored terminal resize for a job that is no longer live", exc_info=True)
+                return
             elif kind == "terminal_control":
                 operation = str(message.get("operation") or "")
+                if operation == "start_shell":
+                    try:
+                        if flow.discovery_policy is None:
+                            raise ValueError("the engagement policy is unavailable")
+                        await self.runtime.execution.ensure_shared_shell(
+                            engagement_id=str(engagement.id),
+                            session_id=self.runtime.session_id,
+                            policy=flow.discovery_policy,
+                            workspace=workspace_dir(engagement.id),
+                        )
+                    except Exception:
+                        logger.exception("Could not start the shared shell")
+                        self.emit("terminal_request_error", {"message": "The shared shell could not start. Check Docker and try again."}, persist=False)
+                        return
+                    self._shell_prewarm[str(engagement.id)] = "live"
+                    self.emit("terminal_control_result", {"operation": operation, "status": "accepted"}, persist=False)
+                    await self._emit_terminal_workspace()
+                    return
                 job = self.runtime.execution.job_for_context(
                     str(message.get("job_id") or ""),
                     generation=str(message.get("generation") or ""),
@@ -1017,12 +1200,109 @@ class DesktopUI(UI):
                 else:
                     raise ValueError("terminal control operation is invalid")
                 self.emit("terminal_control_result", {"job_id": job.job_id, "operation": operation, "status": "accepted"}, persist=False)
+            elif kind == "terminal_shell_input":
+                raw_data = str(message.get("data") or "")
+                if not raw_data or len(raw_data.encode()) > 16_384:
+                    return
+                job = self.runtime.execution.job_for_context(
+                    str(message.get("job_id") or ""),
+                    generation=str(message.get("generation") or ""),
+                    engagement_id=str(engagement.id),
+                    session_id=self.runtime.session_id,
+                )
+                if not job.job_id.startswith("shell-"):
+                    raise ValueError("direct terminal input is only available for the shared shell")
+                lock = self._shell_input_locks.setdefault(job.job_id, asyncio.Lock())
+                async with lock:
+                    await self._forward_operator_shell_input(dispatcher, job, raw_data)
+                return
             else:
                 raise ValueError("terminal message type is invalid")
             await self._emit_terminal_workspace()
         except (TypeError, ValueError, RuntimeError):
             logger.exception("Terminal request was rejected")
             self.emit("terminal_request_error", {"message": "The terminal request was rejected because its state changed or it was invalid."}, persist=False)
+
+    async def _clear_shell_line(self, job_id: str) -> None:
+        """Best-effort Ctrl+U so a refused line does not stay at the prompt."""
+        try:
+            await self.runtime.execution.shell_input(job_id, b"\x15")
+        except (RuntimeError, ValueError):
+            logger.debug("Could not clear the refused terminal line", exc_info=True)
+
+    async def _forward_operator_shell_input(self, dispatcher: Any, job: Any, raw_data: str) -> None:
+        """Buffer keystrokes, gate each completed line, and forward accepted input."""
+        entry = self._shell_input_buffers.get(job.job_id)
+        if entry is None or entry[0] is not job:
+            entry = (job, "", False)
+        _, buffer, overflow = entry
+        remaining = raw_data
+        while remaining:
+            newline = next((index for index, character in enumerate(remaining) if character in "\r\n"), -1)
+            if newline < 0:
+                overflow = overflow or len(buffer) + len(remaining) > 16_384
+                buffer = (buffer + remaining)[-16_384:]
+                self._shell_input_buffers[job.job_id] = (job, buffer, overflow)
+                observation = await dispatcher.operator_shell_input(
+                    job_id=job.job_id,
+                    generation=job.generation,
+                    raw_data=remaining,
+                )
+                if observation.status == "denied":
+                    self._shell_input_buffers[job.job_id] = (job, "", False)
+                    self.emit("terminal_request_error", {"message": observation.summary}, persist=False)
+                return
+
+            segment = remaining[: newline + 1]
+            remaining = remaining[newline + 1:]
+            if segment.endswith("\r") and remaining.startswith("\n"):
+                segment += "\n"
+                remaining = remaining[1:]
+            line = buffer + segment
+            buffer = ""
+            self._shell_input_buffers[job.job_id] = (job, "", False)
+            if overflow:
+                overflow = False
+                await self._clear_shell_line(job.job_id)
+                self.emit("terminal_request_error", {"message": "The input was refused because the line is longer than the terminal limit."}, persist=False)
+                continue
+            observation = await dispatcher.operator_shell_input(
+                job_id=job.job_id,
+                generation=job.generation,
+                raw_data=segment,
+                completed_line=line,
+            )
+            if observation.status == "review":
+                decision = await self._trusted_decision(
+                    payload={
+                        "kind": "shell_destructive",
+                        "job_id": job.job_id,
+                        "engagement_id": str(job.engagement_id),
+                        "input_sha256": hashlib.sha256(line.encode()).hexdigest(),
+                        "destructive_level": "ask",
+                    },
+                    title="Run this command?",
+                    message="It can delete or modify local state in the engagement workspace.",
+                    detail=redact(line),
+                    choices=[("run", "Run it"), ("cancel", "Cancel")],
+                    cancel_key="cancel",
+                )
+                if decision == "run":
+                    observation = await dispatcher.operator_shell_input(
+                        job_id=job.job_id,
+                        generation=job.generation,
+                        raw_data=segment,
+                        completed_line=line,
+                        destructive_approved=True,
+                    )
+                if observation.status != "ok":
+                    await self._clear_shell_line(job.job_id)
+                    message = observation.summary if observation.status == "denied" else "The command was not confirmed, so it was not run."
+                    self.emit("terminal_request_error", {"message": message}, persist=False)
+                    continue
+            if observation.status == "denied":
+                await self._clear_shell_line(job.job_id)
+                self.emit("terminal_request_error", {"message": observation.summary}, persist=False)
 
     async def _rate_policy_message(self, message: dict[str, Any]) -> None:
         """Validate and natively confirm one exact engagement rate-policy change."""
@@ -1193,7 +1473,7 @@ class DesktopUI(UI):
         request_id = msg.get("request_id")
         val = msg.get("value")
 
-        command_types = {"terminal_submit", "terminal_input_request", "terminal_resize", "terminal_control", "rate_policy_review", "rate_exception_review"}
+        command_types = {"terminal_submit", "terminal_input_request", "terminal_resize", "terminal_control", "rate_policy_review", "rate_exception_review", "terminal_shell_input"}
         if msg_type in command_types:
             command_id = str(msg.get("command_id") or "")
             if not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", command_id):
@@ -1283,7 +1563,7 @@ class DesktopUI(UI):
             self._start_session_task(self._workspace_message(msg))
         elif msg_type == "policy_propose":
             self._start_session_task(self._policy_proposal_message(msg))
-        elif msg_type in {"terminal_submit", "terminal_input_request", "terminal_resize", "terminal_control"}:
+        elif msg_type in {"terminal_submit", "terminal_input_request", "terminal_resize", "terminal_control", "terminal_shell_input"}:
             self._start_session_task(self._terminal_message(msg))
         elif msg_type == "rate_policy_review":
             self._start_session_task(self._rate_policy_message(msg))

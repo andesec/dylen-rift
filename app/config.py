@@ -27,6 +27,7 @@ DEFAULT_THINKING_LEVEL = "medium"
 DEFAULT_CACHE_RETENTION = "24h"
 DEFAULT_LOG_LEVEL = "INFO"
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://dylen:dylen_password@localhost:5432/dylen-pt"
+DEFAULT_COMPOSE_PROJECT = "dylen-rift"
 
 THINKING_LEVELS = ("off", "on", "minimal", "low", "medium", "high", "xhigh")
 
@@ -37,6 +38,7 @@ ENV_THINKING_LEVEL = "DYLEN_PT_THINKING_LEVEL"
 ENV_CACHE_RETENTION = "DYLEN_PT_CACHE_RETENTION"
 ENV_LOG_LEVEL = "DYLEN_PT_LOG_LEVEL"
 ENV_DNS_RESOLVERS = "DYLEN_PT_DNS_RESOLVERS"
+ENV_COMPOSE_PROJECT = "DYLEN_RIFT_COMPOSE_PROJECT"
 
 
 def dylen_home() -> Path:
@@ -64,8 +66,9 @@ class AppConfig(BaseModel):
     opencode_api_key: str = ""
     database_url: str = DEFAULT_DATABASE_URL
     dns_resolvers: list[str] = Field(default_factory=list, description="Optional DNS override; empty uses the system's default DNS settings.")
+    compose_project: str = DEFAULT_COMPOSE_PROJECT
 
-    @field_validator("default_model", "thinking_level", "cache_retention", "log_level")
+    @field_validator("default_model", "thinking_level", "cache_retention", "log_level", "compose_project")
     @classmethod
     def _non_empty(cls, value: str) -> str:
         if not value or not value.strip():
@@ -144,6 +147,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             opencode_api_key=os.environ.get(ENV_API_KEY, ""),
             database_url=os.environ.get(ENV_DATABASE_URL, DEFAULT_DATABASE_URL),
             dns_resolvers=dns_resolvers,
+            compose_project=os.environ.get(ENV_COMPOSE_PROJECT, runtime.get("compose_project", DEFAULT_COMPOSE_PROJECT)),
         )
     except ValidationError as exc:
         raise ConfigError("Configuration file is invalid.") from exc
@@ -158,7 +162,7 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
         "model": {"default": config.default_model, "thinking_level": config.thinking_level},
         "cache": {"retention": config.cache_retention},
         "logging": {"level": config.log_level},
-        "runtime": {"dns_resolvers": config.dns_resolvers},
+        "runtime": {"dns_resolvers": config.dns_resolvers, "compose_project": config.compose_project},
     }
     resolved.parent.mkdir(parents=True, exist_ok=True)
     with open(resolved, "wb") as handle:

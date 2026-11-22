@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 PROTOCOL_VERSION = 1
 MAX_CONTROL_BYTES = 65_536
+DYLEN_TLS_HEADER = "X-Dylen-Target-TLS"
 RuntimeReadiness = Literal["ready", "docker_stopped", "docker_missing", "image_stale", "error"]
 
 

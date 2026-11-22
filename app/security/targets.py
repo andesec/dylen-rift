@@ -66,8 +66,14 @@ NETWORK_TOOLS = {
 # Other known network tools remain classified as network-capable and fail closed.
 AUDITABLE_NETWORK_TOOLS = {"curl", "nmap", "dig", "host", "nslookup", "ping", "ping6", "traceroute", "tracepath", "nc", "ncat", "netcat", "openssl"}
 
-# Local analysis commands with no facility for running an arbitrary program.
-LOCAL_TOOLS = {"cat", "head", "tail", "grep", "rg", "cut", "uniq", "wc", "tr", "file", "strings", "xxd", "base64", "sha256sum", "shasum", "jq", "ls", "pwd"}
+# Local analysis commands and ordinary shell builtins with no facility for
+# running an arbitrary program. Network tools stay in NETWORK_TOOLS and unknown
+# tools remain opaque for action gating.
+LOCAL_TOOLS = {
+    "cat", "head", "tail", "grep", "rg", "cut", "uniq", "wc", "tr", "file", "strings", "xxd", "base64", "sha256sum", "shasum", "jq", "ls", "pwd",
+    "cd", "pushd", "popd", "dirs", "export", "unset", "set", "shopt", "umask", "echo", "printf", "test", "[", "true", "false", "read",
+    "mkdir", "touch", "cp", "ln", "stat", "readlink", "realpath", "basename", "dirname", "sleep", "date", "which", "type", "id", "whoami", "uname", "printenv", "hostname",
+}
 
 # Interpreters can reach the network but the destination is not statically visible.
 INTERPRETERS = {"python", "python3", "python2", "perl", "node", "php", "ruby", "lua", "irb", "pwsh", "powershell"}
@@ -89,6 +95,7 @@ class TargetAnalysis:
     is_network: bool = False
     tool: str | None = None
     opaque_reason: str | None = None
+    unknown_tool: bool = False
 
     @property
     def is_opaque(self) -> bool:
@@ -104,12 +111,35 @@ def primary_tool(command: str) -> str | None:
     return _basename(commands[0][0])
 
 
-def bounded_dns_lookup_host(command: str) -> str | None:
-    """Recognize only the fixed, single-host DNS lookup eligible for policy approval."""
-    match = re.fullmatch(r"dig \+short \+time=5 \+tries=1 (?:A|AAAA) ([A-Za-z0-9.-]+)", command.strip())
-    if match is None or classify_target(match.group(1)) != "domain":
+def _dns_lookup_host_segment(tokens: list[str]) -> str | None:
+    """Return one bounded dig lookup's host, or None for any other command shape."""
+    if not tokens or _basename(tokens[0]) != "dig":
         return None
-    return match.group(1).lower()
+    host: str | None = None
+    for token in tokens[1:]:
+        if token == "+short" or re.fullmatch(r"\+(?:time|tries)=\d{1,3}", token):
+            continue
+        if token.upper() in {"A", "AAAA", "CNAME"}:
+            continue
+        if token.startswith(("+", "@", "-")):
+            return None
+        if host is not None or classify_target(token) != "domain":
+            return None
+        host = token.lower()
+    return host
+
+
+def bounded_dns_lookup_host(command: str) -> str | None:
+    """Recognize a bounded set of DNS lookups that all resolve one host."""
+    hosts: list[str] = []
+    for tokens in _split_commands(command.strip()):
+        host = _dns_lookup_host_segment(tokens)
+        if host is None:
+            return None
+        hosts.append(host)
+    if not hosts or len(set(hosts)) != 1:
+        return None
+    return hosts[0]
 
 
 def analyze_command(command: str) -> TargetAnalysis:
@@ -141,8 +171,9 @@ def analyze_command(command: str) -> TargetAnalysis:
             return analysis
 
         if tool not in NETWORK_TOOLS and tool not in LOCAL_TOOLS:
-            analysis.opaque_reason = f"tool '{tool}' is not in the destination-auditable command set"
-            return analysis
+            analysis.unknown_tool = True
+            analysis.opaque_reason = analysis.opaque_reason or f"tool '{tool}' is not in the destination-auditable command set"
+            continue
         if tool in NETWORK_TOOLS and tool not in AUDITABLE_NETWORK_TOOLS:
             analysis.opaque_reason = f"tool '{tool}' has destination options that cannot be proven from this command"
             return analysis

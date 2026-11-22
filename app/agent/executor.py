@@ -468,14 +468,18 @@ async def drive_terminal_job(*, agent: Agent, deps: AgentDeps, settings: ModelSe
     if runtime is None or observation.job_id not in runtime.jobs:
         return observation
     job = runtime.jobs[observation.job_id]
+    is_shared = job.command == "shared shell" or job.job_id.startswith("shell-")
     history: list[ModelMessage] = []
     cursor = 0
     continuations = 0
     while not job.done.is_set():
         if ui.is_stop_requested():
-            await runtime.stop(job.job_id)
+            if not is_shared:
+                await runtime.stop(job.job_id)
             break
         if job.owner == "operator":
+            if is_shared:
+                break
             await runtime.wait_terminal_event(job.job_id, cursor, until="exit")
             continue
         await runtime.wait_terminal_event(job.job_id, cursor)

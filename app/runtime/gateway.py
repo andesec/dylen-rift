@@ -22,9 +22,9 @@ from urllib.parse import urlsplit
 from mitmproxy import ctx, flow, http, tcp, tls, udp
 from mitmproxy.connection import Client
 
-from app.runtime.dns import ExplicitDnsResolver, build_response, parse_question
+from app.runtime.dns import ExplicitDnsResolver, build_empty_response, build_response, parse_question
 from app.runtime.control_stdio import decode_message, encode_message
-from app.runtime.protocol import PROTOCOL_VERSION, source_manifest_hash
+from app.runtime.protocol import DYLEN_TLS_HEADER, PROTOCOL_VERSION, source_manifest_hash
 from app.runtime.tls import TLSPinMismatch, pinned_http_exchange
 from app.security.infrastructure import check_infrastructure
 from app.security.rate_limit import DispatchLease, FairSendScheduler, RateLimit
@@ -33,6 +33,45 @@ from app.security.scope_rules import RuleEntry, first_match, path_requires_revie
 DYLEN_ERROR_HEADER = "X-Dylen-Gateway-Error"
 DYLEN_REQUEST_HEADER = "X-Dylen-Request-Id"
 PROXY_AUTHORIZATION = "Proxy-Authorization"
+
+
+def _bounded_name_pairs(pairs: object) -> list[dict[str, str]]:
+    """Return at most eight bounded certificate name pairs."""
+    names: list[dict[str, str]] = []
+    if not isinstance(pairs, (list, tuple)):
+        return names
+    for pair in list(pairs)[:8]:
+        try:
+            key, value = pair
+        except (TypeError, ValueError):
+            continue
+        names.append({"key": str(key)[:32], "value": str(value)[:128]})
+    return names
+
+
+def _bounded_alt_names(cert: Any) -> list[str]:
+    """Return at most twenty bounded subject alternative names."""
+    names: list[str] = []
+    for entry in list(getattr(cert, "altnames", ()) or ())[:20]:
+        value = getattr(entry, "value", entry)
+        names.append(str(value)[:128])
+    return names
+
+
+def _certificate_metadata(cert: Any, *, tls_version: object, cipher: object, chain_length: int) -> dict[str, Any]:
+    """Describe one verified upstream leaf certificate without retaining DER."""
+    return {
+        "fingerprint_sha256": cert.fingerprint().hex(),
+        "subject": _bounded_name_pairs(cert.subject),
+        "issuer": _bounded_name_pairs(cert.issuer),
+        "alt_names": _bounded_alt_names(cert),
+        "not_before": cert.notbefore.isoformat(),
+        "not_after": cert.notafter.isoformat(),
+        "version": str(tls_version or ""),
+        "cipher": str(cipher or ""),
+        "chain_length": chain_length,
+        "validation": "verified",
+    }
 
 
 @dataclass
@@ -106,12 +145,17 @@ class EngagementGateway:
         current = self.config.get("rate", {})
         if not self.config_error and current != previous:
             await self.scheduler.update_rate(RateLimit(str(current.get("count", "")), str(current.get("per", ""))))  # type: ignore[arg-type]
-        resolvers = [str(value) for value in self.config.get("resolvers", [])]
+        resolvers = sorted((str(ipaddress.ip_address(value)) for value in self.config.get("resolvers", [])), key=lambda value: ipaddress.ip_address(value).version)
         if resolvers != self.resolver.resolvers:
             self.resolver = ExplicitDnsResolver(resolvers, self.scheduler, self._reserve_dns_credit)
 
     async def _reserve_dns_credit(self, *, job_id: str, request_id: str, kind: str = "dns") -> None:
-        """Reserve a DNS/probe send against the same durable allowance as HTTP."""
+        """Pace resolver activity without consuming the managed request budget."""
+        if kind == "dns":
+            # DNS is a prerequisite lookup, not a target request. The fair
+            # scheduler still paces every upstream question, and the
+            # dns_question / dns_response events keep the audit trail.
+            return
         async with self._budget_lock:
             if self.config_error or not any((capability := self._capability(token)) is not None and capability.get("job_id") == job_id for token in self.config.get("capabilities", {})):
                 raise RuntimeError("DNS job authority is unavailable")
@@ -162,8 +206,8 @@ class EngagementGateway:
             if len(query) < 12 or len(query) > 512:
                 raise ValueError("DNS relay question has an invalid size")
             name, question_type, _ = parse_question(query)
-            if not name or question_type not in (1, 28):
-                raise ValueError("DNS relay answers only A/AAAA questions")
+            if not name or question_type not in (1, 5, 28):
+                raise ValueError("DNS relay answers only A/AAAA/CNAME questions")
             try:
                 ipaddress.ip_address(name)
             except ValueError:
@@ -172,12 +216,22 @@ class EngagementGateway:
                 raise ValueError("DNS relay does not answer address literals")
             scope = self.config["scope"]
             allowed, excluded = self._scope_rules(scope)
-            if first_match(allowed, name, "domain") is None or first_match(excluded, name, "domain") is not None or not check_infrastructure(name, dynamic_denied_ips=scope.get("dynamic_denied_ips", [])).allowed:
+            if first_match(allowed, name, "domain", dns_lookup=True) is None or first_match(excluded, name, "domain", dns_lookup=True) is not None or not check_infrastructure(name, dynamic_denied_ips=scope.get("dynamic_denied_ips", [])).allowed:
                 raise ValueError("DNS relay name is outside scope")
+            if question_type == 5:
+                # The relay does not forward aliases. Return an explicit empty
+                # answer so a CNAME lookup does not masquerade as a timeout.
+                await self._journal("dns_empty", host=name, query_type=question_type, reason="cname_not_relayed")
+                return {"event": "dns_response", "response": base64.b64encode(build_empty_response(query)).decode("ascii")}
             job_id = str(capability["job_id"])
             canceled = lambda: reader.at_eof() or self._capability(token) != capability
             values, ttl = await self.resolver.resolve_type(name, question_type, policy_fingerprint=str(self.config["policy_fingerprint"]), job_id=job_id, canceled=canceled, journal=self._journal)
-            if not values or not check_infrastructure(name, values, dynamic_denied_ips=scope.get("dynamic_denied_ips", [])).allowed:
+            if not values:
+                # A negative answer is valid DNS. Return NOERROR with no
+                # records instead of turning it into a relay timeout.
+                await self._journal("dns_empty", host=name, query_type=question_type, reason="no_answers")
+                return {"event": "dns_response", "response": base64.b64encode(build_empty_response(query)).decode("ascii")}
+            if not check_infrastructure(name, values, dynamic_denied_ips=scope.get("dynamic_denied_ips", [])).allowed:
                 raise ValueError("DNS relay answer is outside permitted infrastructure")
             return {"event": "dns_response", "response": base64.b64encode(build_response(query, values, ttl)).decode("ascii")}
         except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
@@ -523,6 +577,16 @@ class EngagementGateway:
                     return
                 response_headers = [(name.encode("ascii"), value.encode("latin-1")) for name, value in result["headers"] if name.lower() not in {"transfer-encoding", "content-length", "connection"}]
                 request_flow.response = http.Response.make(result["status"], result["body"], response_headers)
+                pinned = result["tls"]
+                cipher = pinned.get("cipher")
+                cipher_name = cipher[0] if isinstance(cipher, (list, tuple)) and cipher else cipher
+                self._stamp_target_tls(request_flow, {
+                    "fingerprint_sha256": str(pinned.get("fingerprint_sha256") or ""),
+                    "version": str(pinned.get("version") or ""),
+                    "cipher": str(cipher_name or ""),
+                    "chain_length": len(pinned.get("chain_der_base64") or []),
+                    "validation": "operator_pinned",
+                })
                 await self._journal("target_tls", request_id=request_id, **result["tls"])
                 break
 
@@ -538,7 +602,10 @@ class EngagementGateway:
             # Headers must be stamped here: bodies stream, so by the time the
             # response hook runs the headers are already on the wire.
             request_flow.response.headers.pop(DYLEN_ERROR_HEADER, None)
+            request_flow.response.headers.pop(DYLEN_TLS_HEADER, None)
             request_flow.response.headers[DYLEN_REQUEST_HEADER] = self.flows[request_flow.id].request_id
+            if request_flow.request.scheme == "https":
+                self._stamp_target_tls(request_flow)
         received = 0
         maximum = int(self.config.get("scope", {}).get("max_response_bytes", 10_485_760))
 
@@ -738,6 +805,35 @@ class EngagementGateway:
             flow_ids.discard(request_flow.id)
             if not flow_ids:
                 self.client_flows.pop(state.client_id, None)
+
+    def _stamp_target_tls(self, request_flow: http.HTTPFlow, metadata: dict[str, Any] | None = None) -> None:
+        """Attach bounded upstream certificate metadata to one controlled response."""
+        response = request_flow.response
+        if response is None:
+            return
+
+        # Never trust a target-supplied value: remove it, then stamp the
+        # certificate the gateway itself verified.
+        response.headers.pop(DYLEN_TLS_HEADER, None)
+        metadata = metadata or request_flow.metadata.get("dylen_target_tls")
+        if metadata is None:
+            chain = list(request_flow.server_conn.certificate_list or ())
+            if not chain:
+                return
+            metadata = _certificate_metadata(
+                chain[0],
+                tls_version=request_flow.server_conn.tls_version,
+                cipher=request_flow.server_conn.cipher,
+                chain_length=len(chain),
+            )
+        request_flow.metadata["dylen_target_tls"] = metadata
+        encoded = base64.b64encode(json.dumps(metadata, separators=(",", ":"), sort_keys=True).encode("utf-8")).decode("ascii")
+        if len(encoded) > 12_000:
+            # The bounded fields normally stay well below this. If a target
+            # still produces an outsized value, keep the identity fields.
+            metadata = {key: metadata[key] for key in ("fingerprint_sha256", "version", "cipher", "chain_length", "validation") if key in metadata}
+            encoded = base64.b64encode(json.dumps(metadata, separators=(",", ":"), sort_keys=True).encode("utf-8")).decode("ascii")
+        response.headers[DYLEN_TLS_HEADER] = encoded
 
     def _deny(self, request_flow: http.HTTPFlow, request_id: str, reason: str) -> None:
         request_flow.metadata["dylen_denied"] = reason

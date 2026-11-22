@@ -96,6 +96,7 @@ async def bootstrap() -> Runtime:
             dns_resolvers=dns_resolvers,
             budget_repository=repositories.runtime_budget_leases,
             database_engine=database.engine,
+            compose_project=config.compose_project,
         ),
         environment=env_status,
     )

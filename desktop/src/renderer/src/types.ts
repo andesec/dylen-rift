@@ -8,7 +8,7 @@ export type RendererEngineMessageType =
   | 'workspace_files' | 'workspace_read' | 'workspace_save' | 'script_question' | 'workspace_run' | 'policy_propose'
   | 'resume_session' | 'new_session' | 'set_thinking_level' | 'set_model' | 'set_permission' | 'set_mode' | 'set_experience'
   | 'pause' | 'stop' | 'resume_state' | 'response' | 'restart_engine' | 'terminal_submit' | 'terminal_input_request'
-  | 'terminal_resize' | 'terminal_control' | 'rate_policy_review' | 'rate_exception_review';
+  | 'terminal_resize' | 'terminal_control' | 'rate_policy_review' | 'rate_exception_review' | 'terminal_shell_input';
 
 export interface RendererEngineMessage extends Record<string, unknown> {
   type: RendererEngineMessageType;
@@ -122,9 +122,11 @@ export interface TerminalWorkspaceActions {
   returnToAgent(jobId: string): void;
   interrupt(jobId: string): void;
   stop(jobId: string): void;
+  startShell(): void;
   refresh(): void;
   reviewRate(count: string, per: RatePeriod): void;
   reviewException(request: RateExceptionRequest): void;
+  sendShellInput(jobId: string, data: string): void;
   subscribeOutput(jobId: string, subscriber: TerminalOutputSubscriber): () => void;
   subscribeSnapshot(jobId: string, subscriber: TerminalSnapshotSubscriber): () => void;
 }

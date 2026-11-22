@@ -95,10 +95,160 @@ class Observation:
     job_id: str | None = None
     runtime_generation: str | None = None
     cursor: int | None = None
+    test_entry: str | None = None
 
     def to_prompt(self) -> str:
         """Render the observation as the model's next input."""
         return self.summary
+
+
+_TEST_HEADER_NAMES = (
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "server",
+    "location",
+    "cache-control",
+    "strict-transport-security",
+)
+_TEST_TEXT_MARKERS = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded", "graphql")
+_BODY_PREVIEW_CHARS = 280
+
+
+def _display_size(size: int) -> str:
+    """Format a byte count compactly for the Tests tab."""
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _header_value(headers: dict[str, str], name: str) -> str:
+    """Read one response header without depending on its wire casing."""
+    lowered = name.lower()
+    for key, value in headers.items():
+        if str(key).lower() == lowered:
+            return str(value)
+    return ""
+
+
+def _one_line(value: object, limit: int) -> str:
+    """Collapse untrusted text into one printable, bounded line."""
+    text = "".join(character for character in " ".join(str(value).split()) if character.isprintable())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _name_text(pairs: object) -> str:
+    """Render bounded certificate name pairs, preferring CN, O and C."""
+    if not isinstance(pairs, list):
+        return ""
+    values: dict[str, str] = {}
+    for item in pairs:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()
+        value = _one_line(item.get("value"), 80)
+        if key and value and key not in values:
+            values[key] = value
+    ordered = [f"{key}={values[key]}" for key in ("CN", "O", "C") if key in values]
+    ordered.extend(f"{key}={value}" for key, value in values.items() if key not in {"CN", "O", "C"})
+    return _one_line(", ".join(ordered), 160)
+
+
+def _certificate_summary(target_tls: dict[str, Any]) -> str:
+    """Return the compact certificate line used by the Tests tab."""
+    if not target_tls:
+        return ""
+    parts: list[str] = []
+    subject = _name_text(target_tls.get("subject"))
+    if subject:
+        parts.append(subject)
+    issuer = _name_text(target_tls.get("issuer"))
+    if issuer:
+        parts.append(f"issuer {issuer}")
+    version = _one_line(target_tls.get("version"), 32)
+    if version:
+        parts.append(version)
+    expires = str(target_tls.get("not_after") or "")[:10]
+    if expires:
+        parts.append(f"expires {expires}")
+    return _one_line(" · ".join(parts), 240)
+
+
+def _target_tls_block(target_tls: dict[str, Any]) -> str:
+    """Render the certificate details stored with an HTTPS result."""
+    if not target_tls:
+        return ""
+    lines: list[str] = []
+    fingerprint = str(target_tls.get("fingerprint_sha256") or "").strip()
+    if fingerprint:
+        lines.append(f"  fingerprint sha256:{fingerprint}")
+    subject = _name_text(target_tls.get("subject"))
+    if subject:
+        lines.append(f"  subject {subject}")
+    issuer = _name_text(target_tls.get("issuer"))
+    if issuer:
+        lines.append(f"  issuer {issuer}")
+    not_before = str(target_tls.get("not_before") or "")
+    not_after = str(target_tls.get("not_after") or "")
+    if not_before and not_after:
+        lines.append(f"  valid {not_before} to {not_after}")
+    alt_names = target_tls.get("alt_names")
+    if isinstance(alt_names, list) and alt_names:
+        names = ", ".join(_one_line(name, 128) for name in alt_names[:12])
+        if names:
+            lines.append(f"  sans {names}")
+    detail: list[str] = []
+    version = str(target_tls.get("version") or "")
+    if version:
+        detail.append(version)
+    cipher = str(target_tls.get("cipher") or "")
+    if cipher:
+        detail.append(f"cipher {cipher}")
+    chain = target_tls.get("chain_length")
+    if isinstance(chain, int):
+        detail.append(f"chain {chain}")
+    if detail:
+        lines.append(f"  {' · '.join(detail)}")
+    return "\n".join(["tls:", *lines]) if lines else ""
+
+
+def _http_test_entry(*, method: str, url: str, status_code: int, duration_ms: int, headers: dict[str, str], content_type: str, body_text: str | None, body_bytes: int, truncated: bool, target_tls: dict[str, Any]) -> str:
+    """Build the compact Tests-tab entry for one managed HTTP exchange."""
+    summary = f"{_one_line(method, 12)} {_one_line(url, 300)}  ·  {status_code}  ·  {duration_ms} ms  ·  {_display_size(body_bytes)}"
+    if truncated:
+        summary += "  ·  truncated"
+    lines = [summary]
+    certificate = _certificate_summary(target_tls)
+    if certificate:
+        lines.append(f"  tls   {certificate}")
+    for name, value in headers.items():
+        if len(lines) >= 8:
+            break
+        if str(name).lower() in _TEST_HEADER_NAMES:
+            lines.append(f"  hdr   {_one_line(name, 40)}: {_one_line(value, 160)}")
+    lowered = content_type.lower()
+    if body_text and any(marker in lowered for marker in _TEST_TEXT_MARKERS):
+        lines.append(f"  body  {_one_line(body_text, _BODY_PREVIEW_CHARS)}")
+    elif body_bytes == 0:
+        lines.append("  body  (empty)")
+    else:
+        lines.append(f"  body  binary · {_display_size(body_bytes)}")
+    return "\n".join(lines)
+
+
+def _browser_test_entry(*, operation: str, url: str, status: str, duration_ms: int, requests: int, title: str, error: str) -> str:
+    """Build the compact Tests-tab entry for one managed browser action."""
+    line = f"BROWSER {_one_line(operation, 20)} {_one_line(url, 300)}  ·  {_one_line(status, 20)}  ·  {duration_ms} ms"
+    if requests:
+        line += f"  ·  {requests} request{'s' if requests != 1 else ''}"
+    lines = [line]
+    if title:
+        lines.append(f"  title {_one_line(title, 160)}")
+    if error:
+        lines.append(f"  {_one_line(error, 200)}")
+    return "\n".join(lines)
 
 
 class Approver(Protocol):
@@ -417,10 +567,11 @@ class ActionDispatcher:
                 logger.exception("Approved script runner failed for %s", action.name)
                 await self._finish_action(action_row.id, "blocked", None)
                 return Observation(action.kind, "blocked", "The approved script could not start in the controlled runtime.", action_id=action_row.id)
-            if self.on_terminal_event is not None:
+            run_key = job.job_id
+            if self.on_terminal_event is not None and self.on_terminal_event not in job.listeners:
                 job.listeners.append(self.on_terminal_event)
-            self._terminal_context[job.job_id] = (action_row.id, run_action, phase)
-            self._schedule_terminal_finalization(job.job_id)
+            self._terminal_context.setdefault(run_key, (action_row.id, run_action, phase))
+            self._schedule_terminal_finalization(run_key, job.job_id)
             await self.repos.actions.mark_running(action_row.id, started_at=_now())
             return Observation(
                 action.kind,
@@ -699,6 +850,7 @@ class ActionDispatcher:
             await self.audit.append(engagement_id=self.engagement.id, event_type="browser_request_authorized", session_id=self.session_id, payload={"action_id": action_id, "url": redact(url), "method": method, "body_sha256": message.get("body_sha256")})
             return {"url": url, "method": method, "body_sha256": message["body_sha256"]}
 
+        started = time.monotonic()
         try:
             value = self._secret_values.get(action.credential_ref) if action.credential_ref else action.value
             if action.credential_ref and value is None:
@@ -711,18 +863,25 @@ class ActionDispatcher:
             empty = self.blobs.put_text("")
             evidence = await self.repos.evidence.add(session_id=self.session_id, action_id=action_id, kind="browser_screenshot" if picture else "browser", command=redact(self._action_command(action)), exit_code=0 if complete else None, stdout_hash=artifact.sha256, stdout_path=str(artifact.path), stdout_bytes=artifact.size, stderr_hash=empty.sha256, stderr_path=str(empty.path), stderr_bytes=0, redacted_summary=truncate(safe, 1000), meta={"source": "target", "phase": phase, "identity_ref": action.identity_ref, "completeness": "complete" if complete else "partial", "tls_inspected": True, "request_ids": [item["request_id"] for item in result.get("network", []) if item.get("request_id")]})
             await self._finish_action(action_id, "ok" if complete else "blocked", 0 if complete else None)
-            return Observation("browser", "ok" if complete else "blocked", truncate(safe, OBSERVATION_PROMPT_LIMIT), action_id=action_id, evidence_id=evidence.id, output=safe, image_data=picture or None, image_media_type="image/png" if picture else None)
+            network = result.get("network") if isinstance(result.get("network"), list) else []
+            test_entry = _browser_test_entry(
+                operation=action.operation, url=str(result.get("url") or action.url),
+                status="ok" if complete else "blocked", duration_ms=int((time.monotonic() - started) * 1000),
+                requests=len(network), title=str(result.get("title") or ""), error=str(result.get("error") or ""),
+            )
+            return Observation("browser", "ok" if complete else "blocked", truncate(safe, OBSERVATION_PROMPT_LIMIT), action_id=action_id, evidence_id=evidence.id, output=safe, image_data=picture or None, image_media_type="image/png" if picture else None, test_entry=test_entry)
         except asyncio.CancelledError:
             await self._finish_action(action_id, "canceled", None)
             raise
         except RuntimeSetupError as exc:
             logger.warning("Controlled browser setup is unavailable: %s", exc)
             await self._finish_action(action_id, "blocked", None)
-            return Observation("browser", "blocked", str(exc), action_id=action_id)
+            return Observation("browser", "blocked", str(exc), action_id=action_id, test_entry=_browser_test_entry(operation=action.operation, url=action.url, status="blocked", duration_ms=int((time.monotonic() - started) * 1000), requests=0, title="", error=str(exc)))
         except (OSError, RuntimeError, ValueError, TimeoutError):
             logger.exception("Controlled browser action failed for %s", action_id)
             await self._finish_action(action_id, "blocked", None)
-            return Observation("browser", "blocked", "The controlled browser action could not complete. Check runtime readiness and the action deadline.", action_id=action_id)
+            reason = "The controlled browser action could not complete. Check runtime readiness and the action deadline."
+            return Observation("browser", "blocked", reason, action_id=action_id, test_entry=_browser_test_entry(operation=action.operation, url=action.url, status="blocked", duration_ms=int((time.monotonic() - started) * 1000), requests=0, title="", error=reason))
 
     async def _tcp_connect(self, action: TcpConnectAction, *, phase: str, plan_step_id: int | None) -> Observation:
         """Review scoped port probes and record actual gateway-correlated results."""
@@ -901,6 +1060,8 @@ class ActionDispatcher:
             started = _now()
             start_mono = time.monotonic()
             body = b""
+            current_url = action.url
+            current_method = method
             try:
                 identity = action.identity_ref or "anonymous"
                 cookies = self._identity_cookies.setdefault(identity, httpx.Cookies())
@@ -956,8 +1117,8 @@ class ActionDispatcher:
                     await self._count_managed_request()
                     status_code = result.status_code
                     headers = {key: self._redact_known(value) for key, value in redact_headers(result.headers).items()}
-                    content_type = result.headers.get("content-type", "")
-                    redirect_location = result.headers.get("location")
+                    content_type = _header_value(result.headers, "content-type")
+                    redirect_location = _header_value(result.headers, "location") or None
                     body = result.body
                     response_truncated = result.truncated
                     cookies = httpx.Cookies(result.cookies)
@@ -1018,7 +1179,7 @@ class ActionDispatcher:
             except (OSError, RuntimeError, ValueError):
                 logger.exception("Controlled HTTP request failed for %s", redact(action.url))
                 await self._finish_action(action_row.id, "error", None)
-                return Observation("http", "error", "The controlled HTTP request was blocked, interrupted, or failed before a complete target response.", action_id=action_row.id, command=redact(command), scope_rule=scope.rule_matched)
+                return Observation("http", "error", "The controlled HTTP request was blocked, interrupted, or failed before a complete target response.", action_id=action_row.id, command=redact(command), scope_rule=scope.rule_matched, test_entry=f"{_one_line(current_method, 12)} {_one_line(current_url, 300)}  ·  failed")
 
         text_body = body.decode("utf-8", errors="replace")
         links = _ObservedLinks()
@@ -1040,19 +1201,32 @@ class ActionDispatcher:
             + (" (response truncated at the operator-selected limit)" if response_truncated else "")
             + (f" ({redirect_note})" if redirect_note else "")
         )
+        target_tls = result.target_tls if isinstance(result.target_tls, dict) else {}
+        tls_block = _target_tls_block(target_tls)
+        evidence_meta = {"status_code": status_code, "headers": headers, "phase": phase, "observed_paths": sorted(observed), "response_truncated": response_truncated, "policy_version": policy.fingerprint(), "source": "target", "completeness": "partial" if response_truncated else "complete"}
+        if target_tls:
+            evidence_meta["target_tls"] = target_tls
         evidence = await self.repos.evidence.add(
             session_id=self.session_id, action_id=action_row.id, kind="http", command=redact(command),
             exit_code=0, stdout_hash=blob.sha256, stdout_path=str(blob.path), stdout_bytes=blob.size,
             stderr_hash=empty.sha256, stderr_path=str(empty.path), stderr_bytes=0, redacted_summary=summary,
-            meta={"status_code": status_code, "headers": headers, "phase": phase, "observed_paths": sorted(observed), "response_truncated": response_truncated, "policy_version": policy.fingerprint(), "source": "target", "completeness": "partial" if response_truncated else "complete"},
+            meta=evidence_meta,
         )
         await self.audit.append(
             engagement_id=self.engagement.id, event_type="action_executed", session_id=self.session_id,
             payload={"action_id": action_row.id, "kind": "http", "target": redact(action.url), "status_code": status_code, "response_truncated": response_truncated, "policy_version": policy.fingerprint()},
         )
         header_text = "\n".join(f"{key}: {value}" for key, value in headers.items())
-        result_text = redact(f"evidence #{evidence.id}: {summary}\nheaders:\n{header_text}\nbody:\n{safe_body}")
-        return Observation("http", "skipped" if response_truncated else "ok", truncate(result_text, OBSERVATION_PROMPT_LIMIT), persisted=truncate(result_text, OBSERVATION_SAVE_LIMIT), action_id=action_row.id, evidence_id=evidence.id, exit_code=0, command=redact(command), output=truncate(redact(f"headers:\n{header_text}\nbody:\n{safe_body}"), OBSERVATION_SAVE_LIMIT), scope_rule=scope.rule_matched)
+        details_text = f"headers:\n{header_text}\nbody:\n{safe_body}"
+        if tls_block:
+            details_text = f"{tls_block}\n{details_text}"
+        result_text = redact(f"evidence #{evidence.id}: {summary}\n{details_text}")
+        test_entry = _http_test_entry(
+            method=current_method, url=current_url, status_code=status_code, duration_ms=duration_ms,
+            headers=headers, content_type=content_type, body_text=safe_body, body_bytes=len(body),
+            truncated=response_truncated, target_tls=target_tls,
+        )
+        return Observation("http", "skipped" if response_truncated else "ok", truncate(result_text, OBSERVATION_PROMPT_LIMIT), persisted=truncate(result_text, OBSERVATION_SAVE_LIMIT), action_id=action_row.id, evidence_id=evidence.id, exit_code=0, command=redact(command), output=truncate(redact(details_text), OBSERVATION_SAVE_LIMIT), scope_rule=scope.rule_matched, test_entry=test_entry)
 
     def _auto_discovery_count(self, actions: list[Any], current_action_id: int) -> int:
         """Count prior bounded network actions against the shared engagement budget."""
@@ -1090,17 +1264,12 @@ class ActionDispatcher:
             await self._finish_action(action_id, "blocked", None)
             return Observation("shell", "blocked", "The controlled command runtime is unavailable.", action_id=action_id)
         try:
-            job = await self.execution_runtime.start_job(
+            job = await self.execution_runtime.ensure_shared_shell(
                 engagement_id=str(self.engagement.id),
                 session_id=self.session_id,
-                action_id=action_id,
-                command=action.command,
+                policy=self.discovery_policy or DiscoveryPolicy(),
                 workspace=workspace_dir(self.engagement.id),
-                wall_timeout_seconds=min(action.timeout_seconds, 600),
                 registered_secrets=list(self._secret_values.values()),
-                policy=self.discovery_policy,
-                owner="operator" if phase == "operator" else "agent",
-                output_files=action.output_files,
             )
         except RuntimeSetupError as exc:
             logger.warning("Controlled command setup is unavailable: %s", exc)
@@ -1109,48 +1278,116 @@ class ActionDispatcher:
         except (OSError, RuntimeError, ValueError):
             logger.exception("Controlled command runtime failed to start")
             await self._finish_action(action_id, "blocked", None)
-            return Observation("shell", "blocked", "The controlled command could not start. Check Docker or OrbStack and the runtime image.", action_id=action_id)
-        if self.on_terminal_event is not None:
+            return Observation("shell", "blocked", "The shared shell could not start. Check Docker or OrbStack and the runtime image.", action_id=action_id)
+        if self.on_terminal_event is not None and self.on_terminal_event not in job.listeners:
             job.listeners.append(self.on_terminal_event)
-        self._terminal_context[job.job_id] = (action_id, action, phase)
-        self._schedule_terminal_finalization(job.job_id)
+        run_key = f"{job.job_id}:{action_id}" if job.job_id.startswith("shell-") else job.job_id
+        self._terminal_context.setdefault(run_key, (action_id, action, phase))
+        self._schedule_terminal_finalization(run_key, job.job_id)
         await self.repos.actions.mark_running(action_id, started_at=_now())
         self._transcript("terminal_started", {"job_id": job.job_id, "action_id": action_id, "command": redact(action.command)})
-        return Observation(
-            "shell",
-            "running",
-            f"Controlled terminal job {job.job_id} started for action #{action_id}.",
-            action_id=action_id,
-            command=redact(action.command),
-            output="",
-            job_id=job.job_id,
-            runtime_generation=job.generation,
-            cursor=0,
-        )
+        return await self.wait_terminal(run_key)
 
-    async def wait_terminal(self, job_id: str) -> Observation:
-        """Wait for a controlled job and persist its final evidence once."""
-        if job_id in self._terminal_results:
-            return self._terminal_results[job_id]
-        task = self._terminal_finalize_tasks.get(job_id)
+    async def wait_terminal(self, run_key: str) -> Observation:
+        """Wait for one controlled run and persist its final evidence once."""
+        if run_key in self._terminal_results:
+            return self._terminal_results[run_key]
+        task = self._terminal_finalize_tasks.get(run_key)
         if self.execution_runtime is None or task is None:
-            return Observation("terminal", "error", "The terminal job is unavailable.", job_id=job_id)
+            return Observation("terminal", "error", "The terminal job is unavailable.", job_id=run_key.split(":", 1)[0])
         return await task
 
-    def _schedule_terminal_finalization(self, job_id: str) -> None:
-        """Create the single owner that finalizes a job whether or not a model waits."""
-        if job_id in self._terminal_finalize_tasks:
+    def _schedule_terminal_finalization(self, run_key: str, job_id: str) -> None:
+        """Create the single owner that finalizes a run whether or not a model waits."""
+        if run_key in self._terminal_finalize_tasks:
             return
 
         async def finalize() -> Observation:
             assert self.execution_runtime is not None
-            job = await self.execution_runtime.await_job(job_id)
-            context = self._terminal_context.pop(job_id, None)
+            context = self._terminal_context.pop(run_key, None)
             if context is None:
-                return self._terminal_results.get(job_id, Observation("terminal", "error", "The terminal job lost its evidence context.", job_id=job_id))
+                return self._terminal_results.get(run_key, Observation("terminal", "error", "The terminal job lost its evidence context.", job_id=job_id))
             action_id, action, phase = context
-            observation = await self._finalize_terminal(job, action_id, action, phase)
-            self._terminal_results[job_id] = observation
+            job = self.execution_runtime.jobs.get(job_id)
+            if job is None:
+                return Observation("terminal", "error", "The terminal job is unavailable.", job_id=job_id)
+
+            if job.command == "shared shell":
+                cmd_text = action.command if isinstance(action, ShellAction) else ""
+                timeout_secs = min(action.timeout_seconds if isinstance(action, ShellAction) else 120, 600)
+                try:
+                    exit_code, output = await self.execution_runtime.run_in_shared_shell(
+                        job,
+                        cmd_text,
+                        timeout_seconds=timeout_secs,
+                    )
+                    status = "ok" if exit_code == 0 else "error"
+                except TimeoutError:
+                    exit_code, output = -1, "Command timed out."
+                    status = "timeout"
+                except asyncio.CancelledError:
+                    exit_code, output = -1, "Command was canceled."
+                    status = "canceled"
+                except Exception:
+                    logger.exception("Shared shell command failed for action %s", action_id)
+                    exit_code, output = -1, "Command execution failed."
+                    status = "error"
+
+                await self.repos.actions.finish(action_id, status=status, exit_code=exit_code, duration_ms=0, started_at=job.started_at)
+                output_redacted = redact(output)
+                stdout_blob = self.blobs.put_text(output_redacted)
+                empty = self.blobs.put_text("")
+                evidence = await self.repos.evidence.add(
+                    session_id=self.session_id,
+                    action_id=action_id,
+                    kind="terminal",
+                    command=redact(cmd_text),
+                    exit_code=exit_code,
+                    stdout_hash=stdout_blob.sha256,
+                    stdout_path=str(stdout_blob.path),
+                    stdout_bytes=stdout_blob.size,
+                    stderr_hash=empty.sha256,
+                    stderr_path=str(empty.path),
+                    stderr_bytes=0,
+                    redacted_summary=f"shared terminal {job.job_id} -> {status}",
+                    meta={
+                        "phase": phase,
+                        "job_id": job.job_id,
+                        "generation": job.generation,
+                        "stream_mode": "pty_combined",
+                        "source": "shared_shell",
+                        "completeness": "complete" if status == "ok" else "error",
+                        "output_truncated": False,
+                    },
+                )
+                job.evidence_id = evidence.id
+                await self.audit.append(
+                    engagement_id=self.engagement.id,
+                    event_type="terminal_finished",
+                    session_id=self.session_id,
+                    payload={"action_id": action_id, "job_id": job.job_id, "status": status, "exit_code": exit_code},
+                )
+                plain = self._plain_terminal(output_redacted)
+                header = f"evidence #{evidence.id}\ncommand: {redact(cmd_text)}\nstatus: {status} (exit {exit_code})\noutput:\n"
+                observation = Observation(
+                    "terminal",
+                    status,
+                    header + (truncate(plain, OBSERVATION_PROMPT_LIMIT) or "(no output)"),
+                    persisted=header + (truncate(plain, OBSERVATION_SAVE_LIMIT) or "(no output)"),
+                    action_id=action_id,
+                    evidence_id=evidence.id,
+                    exit_code=exit_code,
+                    command=redact(cmd_text),
+                    output=truncate(output_redacted, OBSERVATION_SAVE_LIMIT),
+                    job_id=job.job_id,
+                    runtime_generation=job.generation,
+                    cursor=job.output_cursor,
+                )
+            else:
+                job = await self.execution_runtime.await_job(job_id)
+                observation = await self._finalize_terminal(job, action_id, action, phase)
+
+            self._terminal_results[run_key] = observation
             while len(self._terminal_results) > 32:
                 self._terminal_results.pop(next(iter(self._terminal_results)))
             if self.on_terminal_event is not None:
@@ -1166,9 +1403,9 @@ class ActionDispatcher:
                 })
             return observation
 
-        task = asyncio.create_task(finalize(), name=f"dylen-terminal-finalize-{job_id}")
-        self._terminal_finalize_tasks[job_id] = task
-        task.add_done_callback(lambda completed: self._terminal_finalize_tasks.pop(job_id, None) if self._terminal_finalize_tasks.get(job_id) is completed else None)
+        task = asyncio.create_task(finalize(), name=f"dylen-terminal-finalize-{run_key}")
+        self._terminal_finalize_tasks[run_key] = task
+        task.add_done_callback(lambda completed: self._terminal_finalize_tasks.pop(run_key, None) if self._terminal_finalize_tasks.get(run_key) is completed else None)
 
     async def _finalize_terminal(self, job: TerminalJob, action_id: int, action: ShellAction | RunScriptAction, phase: str) -> Observation:
         """Create one final action/evidence record from sanitized PTY output."""
@@ -1384,6 +1621,102 @@ class ActionDispatcher:
     def terminal_secret_refs(self) -> list[str]:
         """Expose reference names only; secret values never cross the UI boundary."""
         return sorted(self._secret_values)
+
+    async def operator_shell_input(
+        self,
+        *,
+        job_id: str,
+        generation: str,
+        raw_data: str,
+        completed_line: str | None = None,
+        destructive_approved: bool = False,
+    ) -> Observation:
+        """Forward operator keystrokes, gating and auditing each completed line once."""
+        runtime = self.execution_runtime
+        if runtime is None:
+            return Observation("terminal", "error", "The controlled terminal is unavailable.")
+        try:
+            job = runtime.job_for_context(
+                job_id,
+                generation=generation,
+                engagement_id=str(self.engagement.id),
+                session_id=self.session_id,
+            )
+        except ValueError:
+            return Observation("terminal", "denied", "The terminal job is unavailable for this engagement.")
+
+        if job.state not in {"preparing", "running"}:
+            return Observation("terminal", "denied", "The terminal job is not running.")
+
+        await runtime.update_shell_secrets(job, list(self._secret_values.values()))
+
+        if len(raw_data.encode("utf-8")) > 16_384:
+            return Observation("terminal", "denied", "The input was refused because it is too large.")
+
+        line = completed_line
+        if line is None and ("\r" in raw_data or "\n" in raw_data):
+            line = raw_data
+        if line is not None and len(line.encode("utf-8")) > 16_384:
+            return Observation("terminal", "denied", "The input was refused because the line is too long.")
+
+        destructive_level = "none"
+        action_id: int | None = None
+        if line is not None:
+            # The operator is the engagement authority: typed lines are not scope-gated or
+            # tool-classified. The shell has no direct network, and all managed egress is
+            # scope-enforced at the gateway, so out-of-scope targets are unreachable anyway.
+            # Delete/remove-style commands still get one native confirmation, and the hard
+            # destructive-action ceiling always refuses, regardless of who typed the line.
+            destructive = classify(line)
+            destructive_level = destructive.level
+            if destructive.level == "deny":
+                return Observation("terminal", "denied", "The input was refused because it exceeds the destructive-action ceiling.")
+            if destructive.level == "ask" and not destructive_approved:
+                return Observation("terminal", "review", "This command can delete or modify local state. Confirm it before it runs.")
+
+            action_row = await self.repos.actions.create(
+                session_id=self.session_id,
+                plan_step_id=None,
+                seq=await self.repos.actions.next_seq(self.session_id),
+                kind="terminal_input",
+                request={
+                    "job_id": job.job_id,
+                    "purpose": "operator terminal interaction",
+                    "input_sha256": hashlib.sha256(line.encode()).hexdigest(),
+                    "input_len": len(line),
+                    "source": "operator",
+                },
+            )
+            action_id = action_row.id
+            await self.audit.append(
+                engagement_id=self.engagement.id,
+                event_type="terminal_input",
+                session_id=self.session_id,
+                payload={
+                    "action_id": action_row.id,
+                    "job_id": job.job_id,
+                    "attribution": "operator",
+                    "input_len": len(line),
+                    "destructive_level": destructive_level,
+                    "destructive_approved": destructive_level == "ask",
+                },
+            )
+
+        try:
+            await runtime.shell_input(job.job_id, raw_data.encode("utf-8"))
+        except (RuntimeError, ValueError):
+            if action_id is not None:
+                await self._finish_action(action_id, "error", None)
+            raise
+        if action_id is not None:
+            await self._finish_action(action_id, "ok", 0)
+        return Observation(
+            "terminal",
+            "ok",
+            "Operator input sent to terminal.",
+            action_id=action_id,
+            job_id=job.job_id,
+        )
 
     @staticmethod
     def _plain_terminal(value: str) -> str:

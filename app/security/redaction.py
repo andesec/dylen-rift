@@ -102,12 +102,20 @@ class StreamingSanitizer:
         return redact(visible)
 
     def deadline_flush(self) -> str:
-        """Mask a held possible secret prefix once its short deadline expires."""
-        if self._tail and time.monotonic() - self._tail_started >= self._hold_seconds:
-            if not self._tail_masked:
-                self._tail_masked = True
-                return REDACTED
-        return ""
+        """Mask a held secret prefix; drop a control sequence that never completed."""
+        if not self._tail or time.monotonic() - self._tail_started < self._hold_seconds:
+            return ""
+        if self._tail_masked:
+            return ""
+        if self._secrets and any(secret.startswith(self._tail) for secret in self._secrets):
+            self._tail_masked = True
+            return REDACTED
+        if self._incomplete_control_suffix(self._tail):
+            # Keep waiting: a terminal sequence may complete on the next read.
+            # Masking it would inject a marker into otherwise valid output.
+            return ""
+        self._tail_masked = True
+        return REDACTED
 
     def flush(self) -> str:
         """Finish the stream without emitting a possible secret prefix."""
@@ -164,13 +172,12 @@ class StreamingSanitizer:
         if start < 0:
             return ""
         suffix = text[start:]
-        if _TERMINAL_CONTROL.fullmatch(suffix):
-            return ""
         if suffix == "\x1b":
             return suffix
-        if suffix.startswith("\x1b[") and not re.search(r"[ -/]*[@-~]\Z", suffix[2:]):
-            return suffix
-        if suffix.startswith("\x1b]") and "\x07" not in suffix and "\x1b\\" not in suffix:
-            return suffix
+        if suffix.startswith("\x1b["):
+            # Match only the sequence at the start; output may follow it.
+            return "" if re.match(r"\x1b\[[0-?]*[ -/]*[@-~]", suffix) else suffix
+        if suffix.startswith("\x1b]"):
+            return "" if re.match(r"\x1b\][^\x07]*(?:\x07|\x1b\\)", suffix) else suffix
         return ""
 

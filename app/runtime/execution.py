@@ -7,11 +7,13 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import secrets
 import shutil
 import tempfile
 import time
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import InitVar, dataclass, field
 from datetime import datetime, timezone
@@ -29,8 +31,8 @@ from app.tools.workspace import MAX_FILE_BYTES, MAX_IMAGE_BYTES, is_workspace_im
 
 logger = logging.getLogger(__name__)
 JobState = Literal["preparing", "running", "stopping", "completed", "failed", "timed_out", "interrupted", "blocked", "error", "canceled"]
-WORKER_IMAGE = "dylen-pt:latest"
-GATEWAY_IMAGE = "dylen-pt-gateway:latest"
+WORKER_IMAGE = "dylen-rift:latest"
+GATEWAY_IMAGE = "dylen-rift-gateway:latest"
 SYSTEM_DNS_UNAVAILABLE = "The system's DNS settings could not be read for target actions. Check the network connection and restart Dylen."
 
 
@@ -62,6 +64,7 @@ class ManagedHttpResult:
     cookies: dict[str, str]
     gateway_error: str | None
     gateway_request_id: str | None
+    target_tls: dict[str, Any] | None = None
 
 
 @dataclass
@@ -95,6 +98,7 @@ class TerminalJob:
     gateway_engagement_id: str = ""
     gateway_capability: str = field(default="", repr=False)
     listeners: list[Callable[[dict[str, Any]], None]] = field(default_factory=list, repr=False)
+    secret_values: list[str] = field(default_factory=list, repr=False)
     done: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     cleanup_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -122,8 +126,10 @@ class TerminalJob:
             "owner": self.owner,
             "owner_revision": self.owner_revision,
             "manual_handoff": self.manual_handoff,
-            "output": retained,
-            "output_start_cursor": retained_start,
+            "terminal_snapshot": retained,
+            "terminal_snapshot_truncated": retained_start > 0 or self.output_truncated,
+            "terminal_screen_state_available": True,
+            "terminal_plain_text": "",
             "cursor": self.output_cursor,
             "seq": self.seq,
             "exit_code": self.exit_code,
@@ -152,6 +158,7 @@ class ExecutionRuntime:
         dns_resolvers: list[str] | None = None,
         budget_repository: Any | None = None,
         database_engine: Any | None = None,
+        compose_project: str = "dylen-rift",
     ) -> None:
         self.repository_root = repository_root
         self.browser_seccomp_profile = str(repository_root / "runtime" / "seccomp-browser.json")
@@ -160,6 +167,7 @@ class ExecutionRuntime:
         self.dns_resolvers = list(dns_resolvers or [])
         self.budget_repository = budget_repository
         self.database_engine = database_engine
+        self.compose_project = compose_project
         self.generation = uuid.uuid4().hex
         self.jobs: dict[str, TerminalJob] = {}
         self.gateways: dict[str, EngagementGatewayRuntime] = {}
@@ -167,6 +175,9 @@ class ExecutionRuntime:
         self.watchdogs: dict[str, RuntimeWatchdog] = {}
         self.browsers: dict[tuple[str, str, str], TerminalJob] = {}
         self._browser_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        self.shared_shells: dict[str, TerminalJob] = {}
+        self._shared_shell_locks: dict[str, asyncio.Lock] = {}
+        self._shared_shell_launch_locks: dict[str, asyncio.Lock] = {}
         self._export_lock = asyncio.Lock()
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._docker = shutil.which("docker")
@@ -299,6 +310,213 @@ class ExecutionRuntime:
             raise
         return job
 
+    async def ensure_shared_shell(
+        self,
+        *,
+        engagement_id: str,
+        session_id: str,
+        policy: DiscoveryPolicy,
+        workspace: Path,
+        registered_secrets: list[str] | None = None,
+        rows: int = 24,
+        cols: int = 80,
+    ) -> TerminalJob:
+        """Create or reuse the persistent shared shell PTY container for an engagement."""
+        await self._admit()
+        launch_lock = self._shared_shell_launch_locks.setdefault(engagement_id, asyncio.Lock())
+        async with launch_lock:
+            job = self.shared_shells.get(engagement_id)
+            if job is not None and job.state in {"preparing", "running"} and job.process is not None and job.process.returncode is None:
+                await self.update_shell_secrets(job, list(registered_secrets or []))
+                return job
+            if job is not None:
+                try:
+                    await self.cleanup(job)
+                except (OSError, RuntimeError, ValueError):
+                    logger.warning("Previous shared shell cleanup failed before restart", exc_info=True)
+
+            job_id = f"shell-{engagement_id[:12]}"
+            job = TerminalJob(
+                job_id=job_id,
+                engagement_id=engagement_id,
+                session_id=session_id,
+                action_id=0,
+                generation=self.generation,
+                command="shared shell",
+                owner="operator",
+                visible=True,
+                registered_secrets=registered_secrets,
+            )
+            job.secret_values = [value for value in (registered_secrets or []) if value]
+            job.container_name = f"dylen-shell-{engagement_id[:12]}"
+            job.gateway_engagement_id = engagement_id
+            self.jobs[job_id] = job
+            self.shared_shells[engagement_id] = job
+
+            try:
+                gateway = await self._ensure_gateway(engagement_id, policy)
+                capability = secrets.token_urlsafe(32)
+                job.gateway_capability = capability
+                gateway.config["capabilities"][capability] = {
+                    "job_id": job_id,
+                    "expires_unix": time.time() + 86400,
+                    "requests": [],
+                }
+                await self._update_gateway(gateway, policy, force=True)
+                job.auth_directory = self._job_auth_directory(gateway, capability)
+
+                await self._launch_worker(
+                    job,
+                    gateway=gateway,
+                    workspace=workspace,
+                    immutable_files={},
+                    command="",
+                    wall_timeout_seconds=86400,
+                    rows=rows,
+                    cols=cols,
+                    registered_secrets=registered_secrets or [],
+                    browser_mode=False,
+                    interactive=True,
+                )
+            except (OSError, RuntimeError, ValueError, asyncio.CancelledError):
+                job.state = "blocked"
+                try:
+                    await self.cleanup(job)
+                finally:
+                    job.done.set()
+                    self.jobs.pop(job_id, None)
+                    if self.shared_shells.get(engagement_id) is job:
+                        self.shared_shells.pop(engagement_id, None)
+                raise
+            return job
+
+    async def update_shell_secrets(self, job: TerminalJob, values: list[str]) -> None:
+        """Refresh the live shared shell's registered-value redaction set."""
+        bounded = [value for value in values if value]
+        if bounded == job.secret_values:
+            return
+        job.secret_values = bounded
+        await self._send(job, {"type": "secrets", "values": bounded})
+
+    async def run_in_shared_shell(
+        self,
+        job: TerminalJob,
+        command: str,
+        *,
+        timeout_seconds: int = 120,
+    ) -> tuple[int, str]:
+        """Execute one command in the shared shell and wait for its completion sentinel."""
+        if job.state not in {"preparing", "running"} or job.process is None:
+            raise RuntimeError("shared shell is not live")
+
+        lock = self._shared_shell_locks.setdefault(job.job_id, asyncio.Lock())
+        async with lock:
+            if job.state not in {"preparing", "running"} or job.process is None:
+                raise RuntimeError("shared shell is not live")
+
+            token = uuid.uuid4().hex[:8]
+            start_cursor = job.output_cursor
+            marker_prefix = f"__DYLEN_EXIT_{token}:"
+            marker_pattern = re.compile(rf"{re.escape(marker_prefix)}(\d+)__")
+
+            done_event = asyncio.Event()
+            exit_code = 0
+            captured_output = ""
+            captured_parts: deque[str] = deque()
+            captured_length = 0
+            scan_cursor = start_cursor
+            pending = ""
+            holdback = len(marker_prefix) + 64
+
+            def append_captured(text: str) -> None:
+                nonlocal captured_length
+                if not text:
+                    return
+                captured_parts.append(text)
+                captured_length += len(text)
+                while captured_length > 1_000_000 and len(captured_parts) > 1:
+                    captured_length -= len(captured_parts.popleft())
+
+            def check_output(msg: dict[str, Any]) -> None:
+                nonlocal exit_code, captured_output, scan_cursor, pending
+                if msg.get("event") != "output":
+                    return
+                chunk, scan_cursor = job.read_since(scan_cursor, limit=1_000_000)
+                if not chunk:
+                    return
+                combined = pending + chunk
+                match = marker_pattern.search(combined)
+                if match is None:
+                    if len(combined) > holdback:
+                        append_captured(combined[:-holdback])
+                        pending = combined[-holdback:]
+                    else:
+                        pending = combined
+                    return
+                append_captured(combined[:match.start()])
+                pending = ""
+                exit_code = int(match.group(1))
+                before = "".join(captured_parts)
+                lines = before.splitlines()
+                if lines and command.strip() in lines[0]:
+                    lines = lines[1:]
+                captured_output = "\n".join(lines).strip()
+                done_event.set()
+
+            job.listeners.append(check_output)
+            try:
+                # Keep the sentinel in the same parsed command so a foreground
+                # program's stdin never receives it. A brace group preserves cd/exports.
+                payload = f"{{ {command}\n}} ; echo {marker_prefix}$?__\n".encode("utf-8")
+                await self._send(job, {"type": "input", "data": base64.b64encode(payload).decode("ascii")})
+                await asyncio.wait_for(done_event.wait(), timeout=timeout_seconds)
+                return exit_code, captured_output
+            except TimeoutError:
+                await self.interrupt(job.job_id)
+                raise
+            finally:
+                if check_output in job.listeners:
+                    job.listeners.remove(check_output)
+
+    def _compose_container_labels(self, service: str) -> list[str]:
+        """Return labels that place a runtime container in the Compose project group."""
+        return [
+            "--label",
+            f"com.docker.compose.project={self.compose_project}",
+            "--label",
+            f"com.docker.compose.service={service}",
+            "--label",
+            "com.docker.compose.oneoff=False",
+            "--label",
+            "com.docker.compose.container-number=1",
+        ]
+
+    def _compose_resource_labels(self, kind: str, name: str) -> list[str]:
+        """Return labels that group one gateway network or socket volume with the project."""
+        return [
+            "--label",
+            f"com.docker.compose.project={self.compose_project}",
+            "--label",
+            f"com.docker.compose.{kind}={name}",
+        ]
+
+    async def _ensure_workspace_volume(self, engagement_id: str) -> str:
+        """Create or reuse the Docker volume owned by this engagement."""
+        name = f"dylen-workspace-{engagement_id[:12]}"
+        await self._docker_command(
+            "volume",
+            "create",
+            "--label",
+            "app.dylen.runtime=true",
+            "--label",
+            "app.dylen.role=workspace",
+            "--label",
+            f"app.dylen.engagement={engagement_id}",
+            name,
+            check=False,
+        )
+        return name
+
     async def _launch_worker(
         self,
         job: TerminalJob,
@@ -312,12 +530,16 @@ class ExecutionRuntime:
         cols: int,
         registered_secrets: list[str],
         browser_mode: bool = False,
+        interactive: bool = False,
     ) -> None:
         """Create, stage, and attach one bounded worker after authority exists."""
+        workspace_volume = await self._ensure_workspace_volume(job.engagement_id)
+        service = "shell" if interactive else "browser-worker" if browser_mode else "worker"
         await self._docker_command(
             "create",
             "--name",
             job.container_name,
+            *self._compose_container_labels(service),
             "--label",
             "app.dylen.runtime=true",
             "--label",
@@ -363,8 +585,8 @@ class ExecutionRuntime:
             "2" if browser_mode else "1",
             "--tmpfs",
             "/tmp:size=256m,mode=1777" if browser_mode else "/tmp:size=32m,mode=1777",
-            "--tmpfs",
-            "/workspace:size=128m,mode=0700",
+            "--mount",
+            f"type=volume,source={workspace_volume},target=/workspace",
             "--mount",
             f"type=volume,source={gateway.socket_volume},target=/run/dylen",
             "--mount",
@@ -401,6 +623,7 @@ class ExecutionRuntime:
             encode_message(
                 {
                     "type": "start",
+                    "mode": "interactive" if interactive else "command",
                     "command": command,
                     "wall_timeout_seconds": wall_timeout_seconds,
                     "rows": rows,
@@ -418,6 +641,13 @@ class ExecutionRuntime:
         job = self._live_job(job_id)
         if owner_revision != job.owner_revision or len(data) > 16_384:
             raise ValueError("terminal input is stale or too large")
+        await self._send(job, {"type": "input", "data": base64.b64encode(data).decode("ascii")})
+
+    async def shell_input(self, job_id: str, data: bytes) -> None:
+        """Forward direct interactive operator input to the live PTY without ceremony."""
+        job = self._live_job(job_id)
+        if len(data) > 16_384:
+            raise ValueError("terminal input is too large")
         await self._send(job, {"type": "input", "data": base64.b64encode(data).decode("ascii")})
 
     async def resize(self, job_id: str, *, rows: int, cols: int) -> None:
@@ -619,11 +849,18 @@ class ExecutionRuntime:
         marker = "DYLEN_HTTP_RESULT="
         payload = next((line.split(marker, 1)[1].strip().replace("\r", "") for line in reversed(job.output.splitlines()) if marker in line), "")
         if not payload or job.state != "completed":
+            logger.error(
+                "Controlled HTTP helper failed: state=%s exit=%s output=%s",
+                job.state,
+                job.exit_code,
+                redact(job.output[-4000:], registered_secrets=registered_secrets),
+            )
             raise RuntimeError("the controlled HTTP helper did not return a result")
         try:
             result = json.loads(base64.b64decode(payload, validate=True))
             if not isinstance(result, dict) or result.get("error"):
                 raise ValueError("controlled HTTP result is invalid")
+            target_tls = result.get("target_tls")
             return ManagedHttpResult(
                 status_code=int(result["status_code"]),
                 headers={str(key): str(value) for key, value in result.get("headers", {}).items()},
@@ -632,6 +869,7 @@ class ExecutionRuntime:
                 cookies={str(key): str(value) for key, value in result.get("cookies", {}).items()},
                 gateway_error=str(result["gateway_error"]) if result.get("gateway_error") else None,
                 gateway_request_id=str(result["gateway_request_id"]) if result.get("gateway_request_id") else None,
+                target_tls=target_tls if isinstance(target_tls, dict) else None,
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise RuntimeError("the controlled HTTP helper returned an invalid result") from exc
@@ -841,6 +1079,9 @@ class ExecutionRuntime:
             "-q",
             "--filter",
             "label=app.dylen.runtime=true",
+            # Only generation-scoped volumes are disposable; the workspace volume is persistent.
+            "--filter",
+            "label=app.dylen.generation",
             "--filter",
             f"label!=app.dylen.generation={self.generation}",
             check=False,
@@ -892,6 +1133,7 @@ class ExecutionRuntime:
         network_name = f"dylen-egress-{suffix}"
         socket_volume = f"dylen-socket-{suffix}"
         labels = [
+            *self._compose_container_labels("gateway"),
             "--label",
             "app.dylen.runtime=true",
             "--label",
@@ -901,13 +1143,20 @@ class ExecutionRuntime:
             "--label",
             f"app.dylen.engagement={engagement_id}",
         ]
-        await self._docker_command("network", "create", *labels, network_name)
-        await self._docker_command("volume", "create", *labels, socket_volume)
+        network_labels = self._compose_resource_labels("network", "egress")
+        volume_labels = self._compose_resource_labels("volume", "socket")
+        # Recover same-generation leftovers from an earlier failed gateway start.
+        await self._docker_command("rm", "-f", container_name, check=False)
+        await self._docker_command("network", "rm", network_name, check=False)
+        await self._docker_command("volume", "rm", socket_volume, check=False)
         dns_arguments: list[str] = []
         for resolver in self.dns_resolvers:
             dns_arguments.extend(["--dns", resolver])
         dns_arguments.extend(["--dns-option", "ndots:0", "--dns-search", "."])
         try:
+            # Reuse a same-generation network instead of failing on "already exists".
+            await self._docker_command("network", "create", *network_labels, network_name, check=False)
+            await self._docker_command("volume", "create", *volume_labels, socket_volume)
             await self._docker_command(
                 "create",
                 "--name",
@@ -1062,6 +1311,9 @@ class ExecutionRuntime:
             "-q",
             "--filter",
             f"label=app.dylen.engagement={engagement_id}",
+            # Keep the persistent workspace volume; only generation-scoped volumes are stale.
+            "--filter",
+            "label=app.dylen.generation",
             check=False,
         )
         for volume in volumes.decode().split():
@@ -1315,12 +1567,16 @@ class ExecutionRuntime:
                         job.state = "interrupted"
                     else:
                         job.state = "completed" if job.exit_code == 0 else "failed"
+                    if job.job_id.startswith("shell-"):
+                        logger.info("Shared shell %s ended: reason=%s exit=%s", job.job_id, reason, job.exit_code)
                 elif event == "error":
                     job.state = "error"
                 self._emit(job, message)
             await job.process.wait()
             if job.state in {"preparing", "running", "stopping"}:
                 job.state = "interrupted"
+                if job.job_id.startswith("shell-"):
+                    logger.warning("Shared shell %s ended without a finish event", job.job_id)
                 self._emit(job, {"event": "state", "state": job.state})
         except (OSError, ValueError, json.JSONDecodeError):
             logger.exception("Controlled worker protocol failed for %s", job.job_id)
@@ -1338,7 +1594,7 @@ class ExecutionRuntime:
             logger.error("Controlled worker error for %s: %s", job.job_id, line.decode(errors="replace").strip()[:1000])
 
     async def _stage_workspace(self, job: TerminalJob, workspace: Path, immutable_files: dict[str, bytes]) -> None:
-        """Stage bounded files into the live tmpfs, never the hidden image layer."""
+        """Stage bounded files into the live workspace volume, never the hidden image layer."""
         staged_names = set(immutable_files)
         total = sum(len(content) for content in immutable_files.values())
         if total > 128 * 1024 * 1024:
@@ -1354,18 +1610,30 @@ class ExecutionRuntime:
                 continue
             try:
                 content = read_workspace_path_for_staging(path, 128 * 1024 * 1024 - total)
+                host_mtime = int(path.stat().st_mtime)
             except (OSError, ValueError):
                 continue
             total += len(content)
             if total > 128 * 1024 * 1024:
                 raise ValueError("engagement workspace exceeds the controlled-runtime quota")
+            if await self._volume_copy_is_newer(job, path.name, host_mtime):
+                continue
             await self._stage_worker_file(job, path.name, content)
+
+    async def _volume_copy_is_newer(self, job: TerminalJob, name: str, host_mtime: int) -> bool:
+        """Keep a workspace volume file when it is at least as new as the host copy."""
+        stdout, _ = await self._docker_command("exec", job.container_name, "stat", "-c", "%Y", f"/workspace/{name}", check=False)
+        try:
+            volume_mtime = int(stdout.decode().strip())
+        except ValueError:
+            return False
+        return volume_mtime >= host_mtime
 
     async def _stage_worker_file(self, job: TerminalJob, name: str, content: bytes) -> None:
         """Write one reviewed file through stdin before starting any tool writers."""
         if Path(name).name != name or name in {"", ".", ".."} or len(content) > 128 * 1024 * 1024:
             raise ValueError("worker staging file is invalid")
-        program = "import os,sys; data=sys.stdin.buffer.read(134217729);\nif len(data)>134217728: raise ValueError('staging quota exceeded')\nfd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)\nwith os.fdopen(fd,'wb') as stream: stream.write(data)\n"
+        program = "import os,sys; data=sys.stdin.buffer.read(134217729);\nif len(data)>134217728: raise ValueError('staging quota exceeded')\nfd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o644)\nwith os.fdopen(fd,'wb') as stream: stream.write(data)\n"
         await self._docker_command("exec", "-i", job.container_name, "python", "-c", program, f"/workspace/{name}", input_data=content)
 
     async def _send(self, job: TerminalJob, message: dict[str, Any]) -> None:

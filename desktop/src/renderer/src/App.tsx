@@ -257,6 +257,8 @@ export const App: React.FC = () => {
     let handoffJobId: string | null = null;
     let openForLiveJob = false;
     for (const job of terminalJobs) {
+      /* The Tests tab is a live view, not a shell job that should open the dock. */
+      if (job.jobId.startsWith('tests-')) continue;
       if (job.state === 'running' && job.manualHandoff && !announcedTerminalHandoffs.current.has(job.jobId)) {
         announcedTerminalHandoffs.current.add(job.jobId);
         handoffJobId = job.jobId;
@@ -272,7 +274,11 @@ export const App: React.FC = () => {
       return;
     }
     if (openForLiveJob) setTerminalOpen(true);
-    setSelectedTerminalJobId((current) => terminalJobs.some((job) => job.jobId === current) ? current : null);
+    setSelectedTerminalJobId((current) => {
+      if (current && terminalJobs.some((job) => job.jobId === current)) return current;
+      const live = terminalJobs.find((job) => job.jobId.startsWith('shell-') || job.state === 'running');
+      return live ? live.jobId : (terminalJobs[0]?.jobId ?? null);
+    });
   }, [terminalJobs]);
 
   useEffect(() => {

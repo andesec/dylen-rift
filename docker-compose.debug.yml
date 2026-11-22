@@ -1,9 +1,9 @@
-name: dylen-pt
+name: dylen-rift
 
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: dylen-pt-postgres
+    container_name: dylen-rift-postgres
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     environment:
@@ -26,8 +26,8 @@ services:
     build:
       context: .
       target: browser
-    image: dylen-pt-browser:latest
-    container_name: dylen-pt-browser
+    image: dylen-rift-browser:latest
+    container_name: dylen-rift-browser
     ports:
       - "${VNC_PORT:-6080}:6080"
       - "${CDP_PORT:-9222}:9222"
@@ -41,7 +41,7 @@ services:
 
   juice-shop:
     image: bkimminich/juice-shop:latest
-    container_name: dylen-pt-juice-shop
+    container_name: dylen-rift-juice-shop
     profiles: ["juice-shop"]
     ports:
       - "${JUICE_SHOP_PORT:-3000}:3000"
@@ -51,8 +51,8 @@ services:
     build:
       context: .
       target: debug
-    image: dylen-pt:debug
-    container_name: dylen-pt-app
+    image: dylen-rift:debug
+    container_name: dylen-rift-app
     depends_on:
       postgres:
         condition: service_healthy
@@ -79,6 +79,10 @@ services:
     mem_limit: 2g
 
 volumes:
+  # Keep the existing data volumes attached after the project rename.
   pt-pg-data:
+    name: dylen-pt_pt-pg-data
   pt-chrome:
+    name: dylen-pt_pt-chrome
   pt-sessions:
+    name: dylen-pt_pt-sessions

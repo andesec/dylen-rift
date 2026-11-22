@@ -28,7 +28,10 @@ class ExplicitDnsResolver:
     """Resolve through named recursive resolver IPs with TTL cache/coalescing."""
 
     def __init__(self, resolvers: list[str], scheduler: FairSendScheduler, reserve_credit: Callable[..., Awaitable[None]]) -> None:
-        self.resolvers = [str(ipaddress.ip_address(value)) for value in resolvers]
+        parsed = [str(ipaddress.ip_address(value)) for value in resolvers]
+        # The controlled egress network is IPv4-only; try reachable IPv4
+        # resolvers before IPv6 entries that would only time out.
+        self.resolvers = sorted(parsed, key=lambda value: ipaddress.ip_address(value).version)
         self.scheduler = scheduler
         self.reserve_credit = reserve_credit
         self._cache: dict[tuple[str, str, int], _CacheEntry] = {}
@@ -49,8 +52,8 @@ class ExplicitDnsResolver:
         cached = self._cache.get(key)
         if cached is not None and cached.expires_at > time.monotonic():
             return list(cached.values), max(1, int(cached.expires_at - time.monotonic()))
-        values, ttl = await self._coalesced(host, query_type, policy_fingerprint=policy_fingerprint, job_id=job_id, canceled=canceled, journal=journal)
-        return list(values), ttl
+        values = await self._coalesced(host, query_type, policy_fingerprint=policy_fingerprint, job_id=job_id, canceled=canceled, journal=journal)
+        return list(values), 300
 
     async def resolve(
         self,
@@ -61,21 +64,29 @@ class ExplicitDnsResolver:
         canceled: Callable[[], bool],
         journal: Callable[..., Awaitable[None]],
     ) -> list[str]:
-        """Return distinct A/AAAA answers, counting only actual upstream questions."""
+        """Return usable answers, preferring A and not discarding a successful type."""
         try:
             return [str(ipaddress.ip_address(host))]
         except ValueError:
             pass
         answers: list[str] = []
         for query_type in (QTYPE_A, QTYPE_AAAA, QTYPE_HTTPS):
-            values = await self._coalesced(
-                host,
-                query_type,
-                policy_fingerprint=policy_fingerprint,
-                job_id=job_id,
-                canceled=canceled,
-                journal=journal,
-            )
+            if answers:
+                # A usable IPv4 answer is sufficient for the IPv4-only egress;
+                # waiting for AAAA/SVCB timeouts only delays the request.
+                break
+            try:
+                values = await self._coalesced(
+                    host,
+                    query_type,
+                    policy_fingerprint=policy_fingerprint,
+                    job_id=job_id,
+                    canceled=canceled,
+                    journal=journal,
+                )
+            except (OSError, TimeoutError, ValueError) as exc:
+                await journal("dns_error", host=host, query_type=query_type, reason=type(exc).__name__)
+                continue
             answers.extend(values)
         return list(dict.fromkeys(answers))
 
@@ -272,6 +283,14 @@ def parse_question(packet: bytes) -> tuple[str, int, bytes]:
         raise ValueError("DNS question tail is truncated")
     question_type = int.from_bytes(packet[offset : offset + 2], "big")
     return ".".join(labels).lower().rstrip("."), question_type, packet[12 : offset + 4]
+
+
+def build_empty_response(query: bytes) -> bytes:
+    """Answer an unsupported read-only question type with NOERROR and no records."""
+    name, _question_type, question = parse_question(query)
+    if not name:
+        raise ValueError("DNS question name is empty")
+    return query[0:2] + (0x8180).to_bytes(2, "big") + b"\x00\x01\x00\x00\x00\x00\x00\x00" + question
 
 
 def build_response(query: bytes, addresses: list[str], ttl: int) -> bytes:

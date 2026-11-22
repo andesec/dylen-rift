@@ -58,19 +58,24 @@ class WorkerSupervisor:
         if first.get("type") != "start":
             await self._emit({"event": "error", "message": "The controlled job could not start."})
             return 2
+        mode = str(first.get("mode") or "command")
         command = str(first.get("command") or "")
-        timeout = int(first.get("wall_timeout_seconds") or 0)
-        if not command or timeout < 1 or timeout > 600:
-            await self._emit({"event": "error", "message": "The controlled job configuration is invalid."})
-            return 2
+        timeout = int(first.get("wall_timeout_seconds") or (86400 if mode == "interactive" else 0))
+        if mode == "interactive":
+            if timeout < 1 or timeout > 86400:
+                timeout = 86400
+        else:
+            if not command or timeout < 1 or timeout > 600:
+                await self._emit({"event": "error", "message": "The controlled job configuration is invalid."})
+                return 2
         secrets = [str(value) for value in first.get("registered_secrets", []) if value]
         self.sanitizer = StreamingSanitizer(secrets)
         rows = max(5, min(200, int(first.get("rows") or 24)))
         cols = max(20, min(400, int(first.get("cols") or 80)))
-        await self._spawn(command, rows, cols)
+        await self._spawn(command, rows, cols, interactive=(mode == "interactive"))
         await self._emit({"event": "started", "pid": self.process.pid if self.process else None, "rows": rows, "cols": cols})
         control = asyncio.create_task(self._control_loop())
-        output = asyncio.create_task(self._output_loop())
+        output = asyncio.create_task(self._output_loop(interactive=mode == "interactive"))
         try:
             assert self.process is not None
             await asyncio.wait_for(self.process.wait(), timeout=timeout)
@@ -119,7 +124,7 @@ class WorkerSupervisor:
                 await self._emit({"event": "file_chunk", "name": name, "data": base64.b64encode(content[start:start + 16384]).decode()})
             await self._emit({"event": "file_end", "name": name})
 
-    async def _spawn(self, command: str, rows: int, cols: int) -> None:
+    async def _spawn(self, command: str, rows: int, cols: int, interactive: bool = False) -> None:
         master, slave = pty.openpty()
         self.master_fd = master
         self._resize(rows, cols)
@@ -132,6 +137,18 @@ class WorkerSupervisor:
             "PAGER": "cat",
             "GIT_PAGER": "cat",
         }
+        if interactive:
+            environment["PS1"] = r"rift@docker \W \$ "
+            environment["HISTFILE"] = "/workspace/.bash_history"
+            # Skip /etc/profile and bashrc: the image's login profile resets
+            # PATH and drops the application virtualenv.
+            exec_args = ["/bin/bash", "--noprofile", "--norc", "-i"]
+        else:
+            exec_args = ["/bin/bash", "-c", command]
+        # The image installs the application package on PYTHONPATH; commands run
+        # from /workspace, so it must survive the environment rebuild.
+        if "PYTHONPATH" in os.environ:
+            environment["PYTHONPATH"] = os.environ["PYTHONPATH"]
         for name in (
             "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
             "http_proxy", "https_proxy", "all_proxy", "no_proxy",
@@ -139,17 +156,24 @@ class WorkerSupervisor:
         ):
             if name in os.environ:
                 environment[name] = os.environ[name]
+        def prepare_child() -> None:
+            # Make the PTY the shell's controlling terminal before dropping
+            # privileges; otherwise bash warns about missing job control.
+            try:
+                fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            except OSError:
+                pass
+            _drop_tool_privileges()
+
         self.process = await asyncio.create_subprocess_exec(
-            "/bin/bash",
-            "-lc",
-            command,
+            *exec_args,
             cwd="/workspace",
             env=environment,
             stdin=slave,
             stdout=slave,
             stderr=slave,
             start_new_session=True,
-            preexec_fn=_drop_tool_privileges,
+            preexec_fn=prepare_child,
         )
         os.close(slave)
         flags = fcntl.fcntl(master, fcntl.F_GETFL)
@@ -166,6 +190,17 @@ class WorkerSupervisor:
                 os.write(self.master_fd, raw)
             elif kind == "resize":
                 self._resize(max(5, min(200, int(message.get("rows") or 24))), max(20, min(400, int(message.get("cols") or 80))))
+            elif kind == "secrets":
+                raw_values = message.get("values")
+                if not isinstance(raw_values, list):
+                    continue
+                values = [value for value in raw_values if isinstance(value, str) and value]
+                if len(values) > 64 or any(len(value) > 4096 for value in values):
+                    continue
+                held = self.sanitizer.flush()
+                if held:
+                    await self._emit({"event": "output", "text": held})
+                self.sanitizer = StreamingSanitizer(values)
             elif kind == "interrupt" and self.process is not None:
                 self.requested_reason = "interrupted"
                 os.killpg(self.process.pid, signal.SIGINT)
@@ -174,7 +209,7 @@ class WorkerSupervisor:
                 await self._terminate()
                 return
 
-    async def _output_loop(self) -> None:
+    async def _output_loop(self, *, interactive: bool = False) -> None:
         assert self.master_fd is not None
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
@@ -193,7 +228,8 @@ class WorkerSupervisor:
             if not data:
                 break
             self.output_bytes += len(data)
-            if self.output_bytes > MAX_OUTPUT_BYTES:
+            # A long-lived interactive shell keeps streaming; one-shot jobs stay bounded.
+            if not interactive and self.output_bytes > MAX_OUTPUT_BYTES:
                 if not self.truncated:
                     self.truncated = True
                     await self._emit({"event": "output", "text": "\r\n[output truncated at 1000000 bytes]\r\n"})

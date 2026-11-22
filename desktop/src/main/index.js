@@ -10,7 +10,6 @@ const __dirname = dirname(__filename);
 const userDataPath = resolve(app.getPath('appData'), 'Dylen Pen Tester');
 fs.mkdirSync(userDataPath, { recursive: true });
 app.setPath('userData', userDataPath);
-
 // Ensure app identity is established before ready
 app.name = 'Dylen Rift';
 app.setName('Dylen Rift');
@@ -22,7 +21,7 @@ const RENDERER_ENGINE_MESSAGES = new Set([
     'workspace_files', 'workspace_read', 'workspace_save', 'script_question', 'workspace_run', 'policy_propose',
     'resume_session', 'new_session', 'set_thinking_level', 'set_model', 'set_permission', 'set_mode', 'set_experience',
     'pause', 'stop', 'resume_state', 'response', 'restart_engine', 'terminal_submit', 'terminal_input_request',
-    'terminal_resize', 'terminal_control', 'rate_policy_review', 'rate_exception_review',
+    'terminal_resize', 'terminal_control', 'rate_policy_review', 'rate_exception_review', 'terminal_shell_input',
 ]);
 function trustedRenderer(event) {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame)
@@ -192,14 +191,19 @@ function createWindow() {
     });
     const devServer = process.env.VITE_DEV_SERVER_URL;
     let connectSource = "'self'";
+    const scriptSources = ["'self'"];
     if (devServer) {
         const devUrl = new URL(devServer);
         const websocketUrl = `${devUrl.protocol === 'https:' ? 'wss:' : 'ws:'}//${devUrl.host}`;
         connectSource = `'self' ${websocketUrl}`;
+        // Development only: Vite serves the refresh preamble and client bootstrap
+        // as inline scripts plus modules from its exact origin. Production keeps
+        // script-src 'self' with no inline script allowance.
+        scriptSources.push("'unsafe-inline'", `${devUrl.protocol}//${devUrl.host}`);
     }
     const contentSecurityPolicy = [
         "default-src 'self'",
-        "script-src 'self'",
+        `script-src ${scriptSources.join(' ')}`,
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self' data:",

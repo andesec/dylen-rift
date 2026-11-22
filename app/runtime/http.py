@@ -10,6 +10,8 @@ from typing import Any
 
 import httpx
 
+from app.runtime.protocol import DYLEN_TLS_HEADER
+
 RESULT_PREFIX = "DYLEN_HTTP_RESULT="
 
 
@@ -52,14 +54,25 @@ def run(path: Path) -> dict[str, Any]:
                 if len(chunk) > available:
                     truncated = True
                     break
+            target_tls = None
+            tls_header = response.headers.get(DYLEN_TLS_HEADER)
+            if tls_header:
+                try:
+                    decoded = json.loads(base64.b64decode(tls_header, validate=True))
+                    if isinstance(decoded, dict):
+                        target_tls = {str(key): value for key, value in decoded.items()}
+                except (TypeError, ValueError):
+                    target_tls = None
             return {
                 "status_code": response.status_code,
-                "headers": dict(response.headers),
+                # Gateway metadata is internal control data, not target output.
+                "headers": {str(key): str(value) for key, value in response.headers.items() if not str(key).lower().startswith("x-dylen-")},
                 "body_base64": base64.b64encode(bytes(body)).decode("ascii"),
                 "truncated": truncated,
                 "cookies": {key: value for key, value in client.cookies.items()},
                 "gateway_error": response.headers.get("x-dylen-gateway-error"),
                 "gateway_request_id": response.headers.get("x-dylen-request-id"),
+                "target_tls": target_tls,
             }
 
 

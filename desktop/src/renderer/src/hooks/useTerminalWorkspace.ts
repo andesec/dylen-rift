@@ -310,6 +310,10 @@ export function useTerminalWorkspace(): TerminalWorkspaceController {
     returnToAgent(jobId: string) { control(jobId, 'return_to_agent'); },
     interrupt(jobId: string) { control(jobId, 'interrupt'); },
     stop(jobId: string) { control(jobId, 'stop'); },
+    startShell() {
+      dispatch({ type: 'waiting', value: 'request' });
+      send({ type: 'terminal_control', command_id: commandId(), operation: 'start_shell' });
+    },
     refresh() { send({ type: 'terminal_control', command_id: commandId(), operation: 'snapshot' }); },
     reviewRate(count: string, per: RatePeriod) {
       dispatch({ type: 'waiting', value: 'policy_apply' });
@@ -318,6 +322,17 @@ export function useTerminalWorkspace(): TerminalWorkspaceController {
     reviewException(request: RateExceptionRequest) {
       dispatch({ type: 'waiting', value: 'native_decision' });
       send({ type: 'rate_exception_review', command_id: commandId(), ...request, ports: [...request.ports], destinations: [...request.destinations], protocols: [...request.protocols] });
+    },
+    sendShellInput(jobId: string, data: string) {
+      const job = findJob(jobId);
+      if (!job) return;
+      send({
+        type: 'terminal_shell_input',
+        command_id: commandId(),
+        job_id: job.jobId,
+        generation: job.generation,
+        data,
+      });
     },
     subscribeOutput(jobId: string, subscriber: TerminalOutputSubscriber) {
       const set = outputSubscribers.current.get(jobId) ?? new Set<TerminalOutputSubscriber>();

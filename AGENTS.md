@@ -174,6 +174,8 @@ Key invariants:
 
 - Prefer simpler, straightforward solutions.
 - Match existing theme tokens, spacing, typography, and interaction patterns. Keep controls compact, accessible, and clear without stacking redundant status panels around the user's work.
+- **Audit every piece of visible copy before adding or revising a screen.** Ask what the user needs to understand the current state, complete the task, make a decision, or recover from a problem. Keep essential copy short and close to the relevant control or result. Remove headings, captions, badges, and helper text that repeat what the layout, labels, or surrounding content already make clear.
+- **Make the screen easy to scan.** Use grouping, spacing, and visual hierarchy to show relationships and make the primary action easy to find. Put optional details in an expandable section and longer explanations, tutorials, and general instructions in `HOWTO.md` or the relevant guide. Keep essential instructions, actionable errors, warnings, and consequences visible when they matter.
 - Keep the meaning and state of a control consistent across views. Preserve the user's draft, focus, selection, and active work when panels open, close, or reconnect.
 - Show controls that have a working path in the current mode. For a temporarily blocked action, explain the actual product condition and next step under the customer-facing UI boundary above.
 - Keep file reads, parsing, and other expensive work off the UI thread; bound and throttle streamed updates so the app remains responsive.
@@ -181,7 +183,7 @@ Key invariants:
 - Show commands and results as readable text by default; open an editor only when the operator asks for it.
 - Keep step updates concise and link them to their Activity item instead of repeating the full result in Discuss.
 - Use "evidence" only for actual proof records. Label routine execution items as steps, actions, or results.
-- Use icons for secondary controls that save space, with accessible names and tooltips. Keep consequential approval choices explicit in text.
+- Prefer familiar, consistently used icons for compact secondary actions such as Copy or Close. Give every icon-only control an accessible name and a tooltip that appears on hover and keyboard focus. Use visible text for primary, unfamiliar, ambiguous, or consequential actions, including approval choices.
 - Make pending decisions visually prominent with the theme accent and clear focus states.
 
 ## Coding Standards
