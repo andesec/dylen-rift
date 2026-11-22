@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
-from app.security.targets import analyze_command, bounded_dns_lookup_host, classify_target, strip_host_port
+from app.security.targets import analyze_command, bounded_dns_lookup_hosts, classify_target, strip_host_port
 from app.security.scope_rules import RuleEntry, matches
 
 ScopeKind = Literal["domain", "wildcard", "cidr", "ip", "url"]
@@ -169,10 +169,16 @@ class ScopeGate:
 
     async def check_command(self, command: str, *, approved_once: bool = False) -> ScopeDecision:
         """Check every statically extracted target in a shell command."""
-        dns_host = bounded_dns_lookup_host(command)
-        if dns_host is not None:
-            decision = await self._check_target(dns_host, dns_lookup=True, approved_once=approved_once)
-            return ScopeDecision(command, "command", decision.resolved_ips, decision.decision, decision.reason, decision.rule_matched)
+        dns_hosts = bounded_dns_lookup_hosts(command)
+        if dns_hosts:
+            last: ScopeDecision | None = None
+            for dns_host in dns_hosts:
+                decision = await self._check_target(dns_host, dns_lookup=True, approved_once=approved_once)
+                if not decision.allowed:
+                    return ScopeDecision(command, "command", decision.resolved_ips, decision.decision, decision.reason, decision.rule_matched)
+                last = decision
+            assert last is not None
+            return ScopeDecision(command, "command", last.resolved_ips, last.decision, last.reason, last.rule_matched)
 
         analysis = analyze_command(command)
         if analysis.is_opaque:
@@ -267,8 +273,8 @@ def _rule(entry: ScopeEntry) -> str:
 
 def _entry_matches(entry: ScopeEntry, target: str, host: str, kind: str, *, dns_lookup: bool = False) -> bool:
     """Return True when a scope entry authorizes the target."""
-    # Host rules match the parsed host; URL rules retain their scheme and port.
-    scoped_target = target if kind == "url" else host
+    # Host rules match the parsed host; URL rules retain scheme/port or host:port tokens.
+    scoped_target = target if kind == "url" or entry.kind == "url" else host
     return matches(RuleEntry(entry.kind, entry.value), scoped_target, kind, dns_lookup=dns_lookup)
 
 

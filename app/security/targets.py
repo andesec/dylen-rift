@@ -129,17 +129,32 @@ def _dns_lookup_host_segment(tokens: list[str]) -> str | None:
     return host
 
 
-def bounded_dns_lookup_host(command: str) -> str | None:
-    """Recognize a bounded set of DNS lookups that all resolve one host."""
+def _is_label_segment(tokens: list[str]) -> bool:
+    """Return True when a sub-command only prints a static separator label."""
+    if not tokens or _basename(tokens[0]) not in {"echo", "printf"}:
+        return False
+    return not any(">" in token or "<" in token or "$" in token for token in tokens[1:])
+
+
+def bounded_dns_lookup_hosts(command: str) -> list[str]:
+    """Recognize a bounded sequence of DNS lookups and return their target hosts."""
+    if not command or not command.strip() or _has_opaque_construct(command):
+        return []
     hosts: list[str] = []
     for tokens in _split_commands(command.strip()):
+        if not tokens or _is_label_segment(tokens):
+            continue
         host = _dns_lookup_host_segment(tokens)
         if host is None:
-            return None
+            return []
         hosts.append(host)
-    if not hosts or len(set(hosts)) != 1:
-        return None
-    return hosts[0]
+    return list(dict.fromkeys(hosts))
+
+
+def bounded_dns_lookup_host(command: str) -> str | None:
+    """Recognize a bounded set of DNS lookups and return the primary host."""
+    hosts = bounded_dns_lookup_hosts(command)
+    return hosts[0] if hosts else None
 
 
 def analyze_command(command: str) -> TargetAnalysis:

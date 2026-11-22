@@ -467,10 +467,19 @@ class EngagementFlow:
             discovery_policy=self.discovery_policy,
             workspace_state=self.investigation_state,
             on_workspace_change=self._workspace_changed,
+            on_policy_change=self._policy_changed,
             experience=self.experience,
             execution_runtime=self.execution,
             on_terminal_event=self._terminal_event,
         )
+
+    def _policy_changed(self, policy: DiscoveryPolicy) -> None:
+        """Keep the flow's cached scope, gate, and permissions aligned with dispatcher updates."""
+        self.discovery_policy = policy
+        self.scope_document = scope_document_from_policy(policy)
+        self.scope_gate = build_gate(self.scope_document, policy.scope_overrides, policy.approved_commands)
+        self.permission_engine = PermissionEngine(policy.permission_mode, policy.permission_rules)
+        self._refresh_status()
 
     def _workspace_changed(self, state: dict) -> None:
         """Keep the live UI and flow's cached state aligned with durable state."""

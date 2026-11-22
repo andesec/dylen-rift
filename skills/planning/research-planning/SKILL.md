@@ -3,15 +3,15 @@ name: research-planning
 description: >-
   Build the application model for an authorized web engagement through phased,
   non-destructive reconnaissance, and turn it into a concrete research plan of
-  shell steps. Use at the start of every engagement, before any testing, and
-  whenever the target surface, technology, entry points, or trust boundaries are
-  not yet understood well enough to write a relevant test plan. Covers
-  reachability, addressing and infrastructure, technology fingerprinting,
-  application surface and entry-point discovery, authentication/session mapping,
-  and architecture/trust-boundary analysis, aligned to OWASP WSTG Information
-  Gathering (WSTG-INFO).
+  managed HTTP, browser, TCP, and bounded DNS steps. Use at the start of every
+  engagement, before any testing, and whenever the target surface, technology,
+  entry points, or trust boundaries are not yet understood well enough to write
+  a relevant test plan. Covers reachability, addressing and infrastructure,
+  technology fingerprinting, application surface and entry-point discovery,
+  authentication/session mapping, and architecture/trust-boundary analysis,
+  aligned to OWASP WSTG Information Gathering (WSTG-INFO).
 license: MIT
-allowed-tools: shell
+allowed-tools: http browser tcp_connect shell
 metadata:
   framework: OWASP-WSTG
   phase: research
@@ -55,26 +55,27 @@ This skill is focused and evidence-driven. It discovers; it never exploits. The 
 ### P0 — Reachability & Edge Baseline (WSTG-INFO-02, WSTG-INFO-04)
 
 Confirm the primary target responds, on which scheme/port, and where redirects land.
-- Observe: HTTP status code, effective URL, server headers, TLS presence.
-- Probes: `curl -sS -o /dev/null -w 'code=%{http_code} url=%{url_effective}\n' --max-time 10 <url>`
+- Observe: HTTP status code, effective URL, server headers, and upstream TLS certificate metadata (automatically captured on every managed HTTPS `HttpAction`).
+- Action: `HttpAction(method="GET", url="<url>", follow_redirects=True, expected_effect="inspection")`
 
 ### P1 — Addressing, Network Profiling & Infrastructure (WSTG-INFO-02, WSTG-INFO-10)
 
 Resolve hostnames, map edge CDN/WAF layers, and profile network infrastructure.
-- Observe: A/AAAA/CNAME records; CDN/proxy headers (`CF-Ray`, `Via`, `X-Served-By`, `Age`).
-- Network & Port Profiling: When host IP addresses or direct network endpoints are available, run targeted `nmap` service scans (`nmap -sV -Pn --top-ports 50 --host-timeout 30s <host/ip>`) to discover open services, reverse proxies, and backend gateway ports.
+- Observe: A/AAAA/CNAME records; CDN/proxy headers (`CF-Ray`, `Via`, `X-Served-By`, `Age`); TLS certificate subject, issuer, and SANs from the managed HTTPS response.
+- DNS Action: `ShellAction(command="dig +short A <host>; dig +short AAAA <host>; dig +short CNAME <host>")` (keep DNS steps limited to `dig` so they run automatically under the engagement's DNS policy; never append `openssl s_client` or `nmap`).
+- Network & Port Profiling: When explicit port reachability checks are justified for an in-scope host, use `TcpConnectAction(host="<host>", ports=[80, 443, 8080, 8443])`.
 
 ### P2 — Application-Supplied Metadata & Route Discovery (WSTG-INFO-03, WSTG-INFO-05)
 
 Extract high-priority routes and framework clues from application metadata.
-- Observe: `robots.txt`, `sitemap.xml`, `security.txt`, and landing page HTML.
+- Observe: `robots.txt`, `sitemap.xml`, `/.well-known/security.txt`, and landing page HTML via managed `HttpAction(method="GET", ...)`.
 - Closed-Loop Action: Immediately register all disallowed and allowlisted paths and sitemap URLs into the candidate route map.
 
 ### P3 — Application Surface, Bundle Extraction & Soft-404 Diffing (WSTG-INFO-05, WSTG-INFO-06)
 
 Map real endpoints, client-side bundles, and API entry points.
-- Single-Page Applications: Inspect JavaScript script tags and bundle chunks (`_app/immutable/...`, `static/js/...`) to extract client routes, API endpoints, and auth handlers.
-- Soft-404 / Fallback Route Diffing: Compare response headers, ETags, and Content-Lengths of candidate paths against a canary probe (`<url>/dylen-canary-404`) to distinguish real endpoints from catch-all fallback templates (`200.html` / `index.html`).
+- Single-Page Applications: Use `BrowserAction(operation="navigate", url="<url>")` and `HttpAction(method="GET", ...)` to inspect rendered DOM controls, captured network requests, and JavaScript bundles (`_app/immutable/...`, `static/js/...`).
+- Soft-404 / Fallback Route Diffing: Compare response headers, ETags, and Content-Lengths of candidate paths against a canary probe (`HttpAction(method="GET", url="<url>/dylen-canary-404")`) to distinguish real endpoints from catch-all fallback templates (`200.html` / `index.html`).
 
 ### P4 — Lightweight Harmless Active Probing (WSTG-INFO-06, WSTG-INFO-08)
 

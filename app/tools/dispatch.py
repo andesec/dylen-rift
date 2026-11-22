@@ -339,6 +339,7 @@ class ActionDispatcher:
         discovery_policy: DiscoveryPolicy | None = None,
         workspace_state: dict | None = None,
         on_workspace_change: Callable[[dict], None] | None = None,
+        on_policy_change: Callable[[DiscoveryPolicy], None] | None = None,
         experience: str = "professional",
         execution_runtime: ExecutionRuntime | None = None,
         on_terminal_event: Callable[[dict[str, Any]], None] | None = None,
@@ -354,6 +355,7 @@ class ActionDispatcher:
         self.discovery_policy = discovery_policy
         self.workspace_state = workspace_state or {}
         self.on_workspace_change = on_workspace_change
+        self.on_policy_change = on_policy_change
         self.experience = experience
         self.execution_runtime = execution_runtime
         self.on_terminal_event = on_terminal_event
@@ -377,6 +379,8 @@ class ActionDispatcher:
         excluded = [target.to_entry().model_copy(update={"excluded": True}) for target in policy.excluded]
         overrides = [target.to_entry() for target in policy.scope_overrides]
         self.scope_gate = ScopeGate(entries, excluded, policy.hard_deny, overrides=overrides, approved_commands=policy.approved_commands)
+        if self.on_policy_change is not None:
+            self.on_policy_change(policy)
 
     async def publish_state(self, **changes: object) -> None:
         """Persist the current investigation snapshot and notify the workspace."""
@@ -972,6 +976,7 @@ class ActionDispatcher:
                 scope_approval_once = True
                 scope = await self.scope_gate.check_preliminary(action.url, approved_once=True)
             elif choice == "engagement":
+                policy = self.discovery_policy or policy
                 scope = await self.scope_gate.check_preliminary(action.url)
             else:
                 await self._finish_action(action_row.id, "skipped_by_user", None)
@@ -1044,6 +1049,7 @@ class ActionDispatcher:
             if choice != "extend":
                 await self._finish_action(action_row.id, "skipped_by_user", None)
                 return Observation("http", "skipped", "Request skipped because the managed request limit was reached", action_id=action_row.id, command=redact(command))
+            policy = self.discovery_policy or policy
 
         await self._record_permission(action_row.id, rule_verdict, destructive_level="ask" if action.expected_effect != "inspection" or method not in {"GET", "HEAD"} else "safe")
         if self.approver is not None and self.approver.is_stop_requested():
@@ -1149,6 +1155,7 @@ class ActionDispatcher:
                             redirect_scope = await self.scope_gate.check_preliminary(next_url, approved_once=True)
                             current_scope_once = True
                         elif redirect_choice == "engagement":
+                            policy = self.discovery_policy or policy
                             redirect_scope = await self.scope_gate.check_preliminary(next_url)
                             current_scope_once = False
                         if not redirect_scope.allowed:
@@ -1186,10 +1193,10 @@ class ActionDispatcher:
         observed: set[str] = set()
         if not response_truncated and status_code == 200 and "text/html" in content_type.lower():
             links.feed(text_body[:100_000])
-            source = urlsplit(action.url)
+            source_hosts = {host for host in (urlsplit(action.url).hostname, urlsplit(current_url).hostname) if host}
             for link in list(links.links)[:1000]:
-                resolved = urlsplit(urljoin(action.url, link))
-                if resolved.hostname == source.hostname and not resolved.query and not resolved.fragment:
+                resolved = urlsplit(urljoin(current_url, link))
+                if resolved.hostname in source_hosts and not resolved.query and not resolved.fragment:
                     observed.add(resolved.path or "/")
         duration_ms = int((time.monotonic() - start_mono) * 1000)
         await self.repos.actions.finish(action_row.id, status="skipped_by_user" if response_truncated else "ok", exit_code=0, duration_ms=duration_ms, started_at=started)
@@ -1938,6 +1945,7 @@ class ActionDispatcher:
             updated = self._config_after_approval(action, block_type, scope_target, scope_decision, required_body_limit=required_body_limit)
             save_engagement_policy(self.engagement.id, updated)
             self.set_discovery_policy(updated)
+            await self.publish_state(policy_version=updated.fingerprint())
             if self.execution_runtime is not None:
                 try:
                     await self.execution_runtime.update_policy(str(self.engagement.id), updated)
@@ -1954,6 +1962,7 @@ class ActionDispatcher:
                 updated.max_auto_requests += updated.request_extension_size
             save_engagement_policy(self.engagement.id, updated)
             self.set_discovery_policy(updated)
+            await self.publish_state(policy_version=updated.fingerprint())
             if self.execution_runtime is not None:
                 try:
                     await self.execution_runtime.update_policy(str(self.engagement.id), updated)
