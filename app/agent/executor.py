@@ -593,6 +593,8 @@ async def _run_single_test(
             await record_usage(repositories, dispatcher.session_id, result.usage)
             if usage_tracker is not None and hasattr(usage_tracker, "record"):
                 usage_tracker.record(result.usage)
+                if hasattr(usage_tracker, "summary"):
+                    ui.set_status(usage=usage_tracker.summary())
 
             if ui.is_pause_requested():
                 return "paused"

@@ -113,7 +113,7 @@ async def run_preflight(*, auto_provision: bool = False) -> EnvironmentStatus:
     status = EnvironmentStatus()
 
     # 1. Essential Python packages
-    required_packages = ["httpx", "sqlalchemy", "asyncpg", "rich", "textual", "yaml"]
+    required_packages = ["httpx", "sqlalchemy", "asyncpg", "yaml"]
     for pkg in required_packages:
         installed = check_python_package(pkg)
         status.packages[pkg] = {"installed": installed}

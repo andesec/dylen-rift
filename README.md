@@ -2,7 +2,7 @@
 
 A locally running Desktop pentesting app that performs a full penetration test in front of the learner — and teaches the techniques as it works.
 
-Dylen Rift is a **Desktop application**: an Electron + React frontend over a Python backend. `make dev` launches that Desktop app. `make cli` launches the legacy Textual terminal UI.
+Dylen Rift is a **Desktop application**: an Electron + React frontend over a Python backend. `make dev` launches that Desktop app.
 
 ---
 
@@ -70,17 +70,11 @@ docker compose up -d postgres   # database only
 make dev
 ```
 
-### Legacy terminal UI
-
-```bash
-make cli
-```
-
 ### Debug (VS Code)
 
 Use the provided `.vscode` launch configs:
 
-- **Python: Local CLI** — debug the legacy Textual UI against the local `uv` environment.
+- **Python: Local CLI** — debug the Python backend against the local `uv` environment.
 - **Docker: attach (debugpy)** — builds `docker-compose.debug.yml`, waits for the debugger, then attaches on `5678`.
 - **Docker: production (no debug)** — starts the Compose stack and opens noVNC.
 
@@ -102,7 +96,7 @@ rate cap where scope still allows it.
 
 Limits worth knowing: the controlled browser does not relay WebSocket traffic
 (connections close with recorded blocked coverage; ping/pong/close frames are
-never counted), and target execution needs the native desktop app or CLI —
+never counted), and target execution needs the native Desktop app —
 the Dockerized app container cannot own the host Docker socket.
 
 ---
@@ -136,7 +130,6 @@ Skill content is guidance only — ScopeGate, permissions, and the destructive-a
 |---|---|
 | `make install` | Sync dependencies (`uv sync --all-extras`) |
 | `make dev` | Run the Desktop app locally |
-| `make cli` | Run the legacy Textual terminal UI |
 | `make run` | Install dependencies, then run the Desktop app |
 | `make dev-stop` | Stop Compose services |
 | `make fix` | Ruff fix + format + lint |

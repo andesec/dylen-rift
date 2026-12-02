@@ -73,6 +73,7 @@ export const App: React.FC = () => {
   const [resumeWaiting, setResumeWaiting] = useState(false);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [databaseUnavailable, setDatabaseUnavailable] = useState(false);
+  const [engineDisconnected, setEngineDisconnected] = useState<{ reason?: string; message?: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [composerDraft, setComposerDraft] = useState<{ text: string; revision: number } | null>(null);
   const [sessionDrafts, setSessionDrafts] = useState<Record<string, string>>({});
@@ -253,6 +254,7 @@ export const App: React.FC = () => {
         }
 
         case 'session_ready': {
+          setEngineDisconnected(null);
           setIsInitializing(false);
           break;
         }
@@ -268,6 +270,10 @@ export const App: React.FC = () => {
         }
 
         case 'session_resumed': {
+          setEngineDisconnected(null);
+          announcedTerminalHandoffs.current.clear();
+          setTerminalOpen(false);
+          setSelectedTerminalJobId(null);
           pendingWorkspaceSave.current = null;
           setFilesOpen(false);
           setWorkspaceFiles([]);
@@ -703,19 +709,18 @@ export const App: React.FC = () => {
           if (data.generation <= lastEngineExit.current) break;
           lastEngineExit.current = data.generation;
           setIsInitializing(false);
+          setPendingPrompt(null);
+          setPendingChoice(null);
+          setApprovalContext(null);
+          setPendingSelectList(null);
+          setPendingEdit(null);
           if (data.reason === 'DB_UNAVAILABLE') {
             setDatabaseUnavailable(true);
           } else {
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: String(Date.now() + Math.random()),
-                sender: 'system',
-                text: '**Dylen Rift disconnected**\n\nThe engine stopped. Quit and reopen Dylen Rift to continue.',
-                isMarkdown: true,
-                timestamp: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }),
-              },
-            ]);
+            setEngineDisconnected({
+              reason: typeof data.reason === 'string' ? data.reason : undefined,
+              message: typeof data.message === 'string' ? data.message : undefined,
+            });
           }
           setExecutionState('idle');
           setIsThinking(false);
@@ -918,6 +923,12 @@ export const App: React.FC = () => {
     window.dylen?.sendToEngine({ type: 'restart_engine', instance_id: rendererInstanceId });
   };
 
+  const handleRestartEngine = () => {
+    window.dylen?.sendToEngine({ type: 'restart_engine', instance_id: rendererInstanceId });
+    setEngineDisconnected(null);
+    setIsInitializing(true);
+  };
+
   /** Prepare a command for review in the composer without submitting it. */
   const prepareCommand = (text: string) => {
     setActiveTab('chat');
@@ -989,6 +1000,13 @@ export const App: React.FC = () => {
           onToggleSplit={() => setSplitMode(!splitMode)}
           onSwapPanels={() => setPanelsSwapped((previous) => !previous)}
         />
+
+        {engineDisconnected && (
+          <div className="engine-disconnect app-region-no-drag" role="alert">
+            <p>{engineDisconnected.reason === 'CONFIG_ERROR' ? (engineDisconnected.message || 'Configuration is incomplete.') : 'The engine stopped. Restart it to continue.'}</p>
+            <button type="button" onClick={handleRestartEngine}>Restart engine</button>
+          </div>
+        )}
 
         {activeTab === 'chat' && nowOpen && <section className="now-panel is-open" aria-label="Current investigation">
           {status.now?.hypothesis && <p className="now-hypothesis">{status.now.hypothesis}</p>}

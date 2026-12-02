@@ -1,8 +1,7 @@
-"""UI boundary between the engagement flow and the terminal presentation.
+"""UI boundary between the engagement flow and the Desktop presentation.
 
-The flow (``app/flow.py``) knows nothing about Textual; it only calls this
-protocol. ``write`` is synchronous so agent and executor code can emit output
-immediately; interactive methods are async.
+The flow (``app/flow.py``) talks only to this protocol. ``write`` is synchronous
+so agent and executor code can emit output immediately; interactive methods are async.
 """
 
 from __future__ import annotations
@@ -35,10 +34,13 @@ class PlanAccordionController(Protocol):
 
 @runtime_checkable
 class UI(Protocol):
-    """Presentation surface used by the engagement flow."""
+    """Desktop presentation surface used by the engagement flow."""
 
-    def write(self, content: Any, *, target: str = "discuss") -> Any:
-        """Append a Rich renderable or plain text to a panel (default: discuss)."""
+    def write(self, content: str, *, target: str = "discuss") -> None:
+        """Append plain text or Markdown to a panel (default: discuss)."""
+
+    def emit(self, event_type: str, data: dict[str, Any], *, persist: bool = True) -> None:
+        """Emit one structured Desktop event."""
 
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:
         """Append assistant text rendered as Markdown to a panel (default: discuss)."""
@@ -46,8 +48,8 @@ class UI(Protocol):
     def write_user_message(self, text: str) -> None:
         """Append an operator message with user directionality."""
 
-    def write_agent(self, content: Any) -> None:
-        """Append a Rich renderable or plain text directly to the agent panel."""
+    def write_agent(self, content: str) -> None:
+        """Append plain text directly to the agent panel."""
 
     def write_observation(self, observation: Any, *, replayed: bool = False) -> None:
         """Present one action result with its status and saved output."""
@@ -65,8 +67,8 @@ class UI(Protocol):
     def clear_approval_context(self, card: Any) -> None:
         """Remove a completed approval decision from this UI surface."""
 
-    def write_discuss(self, content: Any) -> None:
-        """Append a Rich renderable or plain text directly to the discuss panel."""
+    def write_discuss(self, content: str) -> None:
+        """Append plain text directly to the discuss panel."""
 
     def clear(self, target: str = "all") -> None:
         """Clear messages from agent, discuss, or all panels."""
@@ -122,6 +124,12 @@ class UI(Protocol):
         command_handler: Any = None,
     ) -> str:
         """Present an interactive inline choice and return the selected key."""
+
+    async def request_trusted_action_decision(self, *, command: str, purpose: str, target: str | None, reason: str, subject_digest: str, decision_type: str, required_change: str | None = None) -> str:
+        """Request one native decision for an exact action or configuration change."""
+
+    async def request_trusted_policy_decision(self, *, title: str, message: str, current_fingerprint: str, proposed: dict[str, Any]) -> str:
+        """Request one native decision for an exact engagement policy write."""
 
     async def select_list(self, title: str, options: Sequence[tuple[str, str]]) -> str | None:
         """Show a scrollable modal list and return the chosen key, or None."""

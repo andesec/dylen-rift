@@ -63,11 +63,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({ currentTheme, themeMode, spl
         {activeTab === 'chat' && canStop && <button type="button" className="now-stop" onClick={onStop}><Square size={12} weight="fill" />{stopping ? 'Stopping…' : 'Stop'}</button>}
         {activeTab === 'chat' && (
           <div className="tools-menu-anchor" ref={toolsRef}>
-            <button type="button" className="header-policy" aria-expanded={toolsOpen} aria-haspopup="menu" aria-controls="tools-menu" aria-pressed={terminalOpen} title={terminalOpen ? 'Tools. Terminal is open' : 'Tools'} onClick={() => setToolsOpen((open) => !open)}>Tools</button>
+            <button type="button" className="header-policy" aria-expanded={toolsOpen} aria-haspopup="menu" aria-controls="tools-menu" data-terminal-open={terminalOpen || undefined} title={terminalOpen ? 'Tools. Terminal is open' : 'Tools'} onClick={() => setToolsOpen((open) => !open)}>Tools</button>
             {toolsOpen && (
               <div id="tools-menu" className="tools-menu" role="menu" aria-label="Tools">
                 <button type="button" role="menuitem" disabled={!canEditPolicy} title={canEditPolicy ? 'Engagement policy and rate limits' : 'Set up a target to edit its policy'} onClick={() => { onEditPolicy(); setToolsOpen(false); }}>Engagement policy & rate limits</button>
-                <button type="button" role="menuitem" aria-pressed={terminalOpen} aria-controls="terminal-dock" title={terminalOpen ? 'Hide terminal' : 'Show terminal'} onClick={() => { onToggleTerminal(); setToolsOpen(false); }}><span>Terminal</span>{terminalOpen && <span>Open</span>}</button>
+                <button type="button" role="menuitemcheckbox" aria-checked={terminalOpen} aria-controls="terminal-dock" title={terminalOpen ? 'Hide terminal' : 'Show terminal'} onClick={() => { onToggleTerminal(); setToolsOpen(false); }}><span>Terminal</span>{terminalOpen && <span>Open</span>}</button>
                 <button type="button" role="menuitem" title="Engagement files" onClick={() => { onOpenFiles(); setToolsOpen(false); }}>Engagement files</button>
               </div>
             )}

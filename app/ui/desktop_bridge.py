@@ -20,16 +20,11 @@ from collections import deque
 from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
-from io import StringIO
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import ValidationError
-
-from rich.console import Console
-from rich.panel import Panel
-from rich.text import Text
 
 from app.config import dylen_home
 from app.agent.schemas import RunScriptAction, ShellAction
@@ -82,23 +77,6 @@ def _remember_desktop_session(session_id: str) -> None:
         (dylen_home() / _ACTIVE_SESSION_FILE).write_text(session_id, encoding="utf-8")
     except OSError:
         logger.exception("Could not save the active desktop session")
-
-
-def _serialize_renderable(content: Any) -> str:
-    """Convert a Rich renderable or string to plain text / markdown string."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, Text):
-        return content.plain
-    if isinstance(content, Panel):
-        title = _serialize_renderable(content.title).strip() if content.title is not None else ""
-        body = _serialize_renderable(content.renderable).strip()
-        if title:
-            return f"**{title}**\n\n{body}"
-        return body
-    with StringIO() as output:
-        Console(file=output, width=120, color_system=None).print(content)
-        return output.getvalue().rstrip()
 
 
 class DesktopLiveStreamController(LiveStreamController):
@@ -163,8 +141,6 @@ class DesktopUI(UI):
         self._session_tasks: set[asyncio.Task[Any]] = set()
         self._requested_session_id: str | None = None
         self._replaying_transcript = False
-        # Structured commands render as GFM in this UI. The Textual UI leaves this unset.
-        self.markdown_tables = True
         self._active_thinking: list[str] | None = None
         self._completed_thinking: str | None = None
         self._thinking_dirty = False
@@ -342,11 +318,10 @@ class DesktopUI(UI):
         if not database_count or len(sessions_data) != database_count:
             self.emit("sessions_catalog", {"sessions": sessions_data, "current_id": self.runtime.session_id})
 
-    def write(self, content: Any, *, target: str = "discuss") -> Any:
-        """Append text or renderable to a target panel."""
-        text = redact(_serialize_renderable(content))
-        is_md = target == "discuss" or isinstance(content, (str, Panel))
-        self.emit("write", {"target": target, "content": text, "is_markdown": is_md})
+    def write(self, content: str, *, target: str = "discuss") -> None:
+        """Append text to a target panel."""
+        text = redact(str(content))
+        self.emit("write", {"target": target, "content": text, "is_markdown": True})
 
     def write_markdown(self, text: str, *, target: str = "discuss") -> None:
         """Append markdown text to a target panel."""
@@ -356,7 +331,7 @@ class DesktopUI(UI):
         """Append an operator message with user directionality."""
         self.emit("user_message", {"content": redact(text)})
 
-    def write_agent(self, content: Any) -> None:
+    def write_agent(self, content: str) -> None:
         """Append content directly to the agent panel."""
         self.write(content, target="agent")
 
@@ -465,7 +440,7 @@ class DesktopUI(UI):
         """Clear the desktop decision area after a choice or Stop."""
         self.emit("approval_context", {})
 
-    def write_discuss(self, content: Any) -> None:
+    def write_discuss(self, content: str) -> None:
         """Append content directly to the discuss panel."""
         self.write(content, target="discuss")
 

@@ -102,7 +102,6 @@ This project performs offensive security testing. These rules are non-negotiable
 |---|---|
 | `make install` | Sync dependencies (`uv sync --all-extras`) |
 | `make dev` | Run the Desktop app locally |
-| `make cli` | Run the legacy Textual terminal UI |
 | `make run` | Install dependencies, then run the Desktop app |
 | `make up` | Build and run everything in Docker (Postgres + browser + app console) |
 | `make dev-stop` | Stop Docker Compose services |
@@ -121,11 +120,11 @@ This project performs offensive security testing. These rules are non-negotiable
 
 ## Architecture
 
-A locally running Desktop pentesting app (Electron + React frontend over a Python backend) that performs a pentest in front of the learner and teaches as it works. `make dev` launches the Desktop app. `make cli` launches the legacy Textual terminal UI.
+A locally running Desktop pentesting app (Electron + React frontend over a Python backend) that performs a pentest in front of the learner and teaches as it works. `make dev` launches the Desktop app.
 
 Key invariants:
 
-- Stack: Python 3.12+, `uv`, PydanticAI, Electron + React, Rich + Textual (legacy TUI), SQLAlchemy async + Postgres, Playwright.
+- Stack: Python 3.12+, `uv`, PydanticAI, Electron + React, SQLAlchemy async + Postgres, Playwright.
 - Docker-first runtime (dev + use). No per-OS installers early. On macOS, OrbStack is the supported runtime; keep the OrbStack guidance in `HOWTO.md` current.
 - Plan-first always: research plan → testing plan → present → execute, in every mode. Interactive plans are approvable/editable; auto plans are narrated.
 - Modes: `interactive` (default) and `auto`. Permissions (`ask` / `auto` / `configured`) are a separate concern from autonomy.

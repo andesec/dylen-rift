@@ -6,7 +6,7 @@ ENTRYPOINT ?= app
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install dev tui cli run dev-stop lint format format-check fix typecheck test cl clean \
+.PHONY: help install dev run dev-stop lint format format-check fix typecheck test cl clean \
         hooks-install up runtime-build docker-build docker-up docker-run docker-shell security-sca security-sast gp \
         app app-build app-install
 
@@ -33,12 +33,6 @@ dev: ## Run the desktop app
 	fi; \
 	echo "Starting Dylen Rift desktop app..."; \
 	npm --prefix desktop run dev
-
-tui: cli ## Run the terminal console UI
-cli: ## Run the terminal console UI
-	@set -a; [ -f .env ] && . ./.env; set +a; \
-	echo "Starting Dylen Rift terminal TUI..."; \
-	uv run python -m $(ENTRYPOINT)
 
 run: install ## Install dependencies, then run desktop app
 	@$(MAKE) dev

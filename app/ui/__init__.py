@@ -1,4 +1,4 @@
-"""UI subsystem: the presentation boundary and its Textual implementation."""
+"""UI subsystem: the Desktop presentation boundary and bridge."""
 
 from __future__ import annotations
 

@@ -18,10 +18,10 @@ Complete the transition of **Dylen Rift** into a clean, maintainable **Desktop-o
 | # | Decision | Status | Implemented | Verified |
 |---|---|---|---|---|
 | D1 | Preserve ScopeGate, permission engine, audit logging, redaction, and native OS approval dialogs (`trusted_decision_request`) untouched | Agreed | — | — |
-| D2 | Delete legacy Textual TUI files (`app/ui/{app,screens,composer,choice,palette,theme}.py`), remove `textual` and `rich` dependencies, boot Desktop bridge directly in `app/__main__.py`, and strip Rich renderables & `hasattr(self.ui, ...)` branches from `app/flow.py` and `app/ui/desktop_bridge.py` | Proposed | No | Not yet |
-| D3 | Extract reporting (`app/reporting.py`), Markdown/plan presentation (`app/presentation.py`), and audit/legacy replay (`app/session_replay.py`) out of `app/flow.py` | Proposed | No | Not yet |
-| D4 | Add recoverable `engine_exit` / `CONFIG_ERROR` handling with stale pending-state cleanup and a 1-click "Restart engine" action in `desktop/src/main/pythonBridge.ts` and `desktop/src/renderer/src/App.tsx` | Proposed | No | Not yet |
-| D5 | Fix `_refresh_status()` wiping `status.coverage` back to `"cov —"`, update live `usage` after each framework test in `app/agent/executor.py`, reset `terminalOpen` and `announcedTerminalHandoffs` on `session_resumed`, and fix ARIA on `TitleBar.tsx` `Tools` menu | Proposed | No | Not yet |
+| D2 | Delete legacy Textual TUI files (`app/ui/{app,screens,composer,choice,palette,theme}.py`), remove `textual` and `rich` dependencies, boot Desktop bridge directly in `app/__main__.py`, and strip Rich renderables & `hasattr(self.ui, ...)` branches from `app/flow.py` and `app/ui/desktop_bridge.py` | Implemented in code | Yes | Not yet |
+| D3 | Extract reporting (`app/reporting.py`), Markdown/plan presentation (`app/presentation.py`), and audit/legacy replay (`app/session_replay.py`) out of `app/flow.py` | Implemented in code | Yes | Not yet |
+| D4 | Add recoverable `engine_exit` / `CONFIG_ERROR` handling with stale pending-state cleanup and a 1-click "Restart engine" action in `desktop/src/main/pythonBridge.ts` and `desktop/src/renderer/src/App.tsx` | Implemented in code | Yes | Not yet |
+| D5 | Fix `_refresh_status()` wiping `status.coverage` back to `"cov —"`, update live `usage` after each framework test in `app/agent/executor.py`, reset `terminalOpen` and `announcedTerminalHandoffs` on `session_resumed`, and fix ARIA on `TitleBar.tsx` `Tools` menu | Implemented in code | Yes | Not yet |
 
 ---
 

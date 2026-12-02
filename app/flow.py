@@ -2,7 +2,7 @@
 
 This is the M1 logic, deliberately independent of any presentation. It talks to
 the :class:`~app.ui.base.UI` boundary for output and interaction, so the same
-flow drives the Desktop app and the legacy Textual UI.
+flow drives the Desktop app.
 """
 
 from __future__ import annotations
@@ -22,10 +22,6 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.exceptions import ModelHTTPError
-from rich import box
-from rich.panel import Panel
-from rich.table import Table
-from rich.text import Text
 
 from pydantic_ai.messages import (
     ModelMessage,
@@ -49,19 +45,11 @@ from app.agent.prompts import UNIFIED_SYSTEM_PROMPT, load_prompt, render_scope
 from app.agent.research import build_research_agent, generate_research_plan
 from app.agent.schemas import (
     Action,
-    BrowserAction,
     DiscussTurnOutput,
     HttpAction,
     Plan,
-    PlanStep,
-    ReadEvidenceAction,
-    ReadFileAction,
-    ReadSkillAction,
     ResearchPlan,
-    RunScriptAction,
-    ShellAction,
     TestingPlan,
-    WriteFileAction,
     plan_from_yaml,
     plan_to_yaml,
     shell_step_rows,
@@ -83,8 +71,23 @@ from app.engagement.onboarding import (
 )
 from app.engagement.scope_formats import load_scope_file
 from app.exceptions import DylenError, EngagementError
+from app.presentation import (
+    calls_markdown,
+    coverage_markdown,
+    format_test_outcomes,
+    help_markdown,
+    matrix_markdown,
+    md_cell,
+    permissions_markdown,
+    plan_document,
+    scope_markdown,
+    session_label,
+    sessions_markdown,
+    usage_markdown,
+)
 from app.providers.catalog import MODEL_CATALOG, resolve_model_id
 from app.providers.factory import build_request_settings
+from app.reporting import build_report_markdown, write_report_file
 from app.security.permissions import PermissionEngine, PermissionRuleSpec
 from app.security.policy import (
     LocalTargetBinding,
@@ -100,18 +103,17 @@ from app.security.policy import (
 )
 from app.security.redaction import redact
 from app.security.scope import HardDenyPattern, ScopeGate
+from app.session_replay import extract_say_from_audit, extract_user_message_from_audit, reconstruct_session_history
 from app.startup import Runtime
 from app.storage.audit import AuditRepository
 from app.storage.blobs import BlobStore
 from app.storage.models import FrameworkTest, Plan as PlanRow, PlanStep as PlanStepRow, TestOutcome
 from app.storage.repositories import Repositories
-from app.storage.session_dir import ensure_session_dir, secure_file
+from app.storage.session_dir import ensure_session_dir
 from app.telemetry.context import audit_session, llm_call_context
 from app.tools.dispatch import OBSERVATION_PROMPT_LIMIT, OBSERVATION_SAVE_LIMIT, ActionDispatcher, Observation, truncate
 from app.tools.workspace import write_workspace_file
-from app.ui import palette
 from app.ui.base import UI
-from app.ui.choice import select_option
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +387,7 @@ class EngagementFlow:
         self._soft_compact_warned = False
         self._cached_discuss_agent: object = None
         self._paused_test_queue: list[FrameworkTest] | None = None
+        self._coverage_summary: str = "cov —"
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -408,14 +411,13 @@ class EngagementFlow:
                 self.ui.clear_stop_request()
                 self.phase = "resumed"
                 self.ui.set_status(session_id=self.session_id)
-                if hasattr(self.ui, "emit"):
-                    self.ui.emit("session_resumed", {"session_id": self.session_id})
+                self.ui.emit("session_resumed", {"session_id": self.session_id})
                 continue
             except QuitApp:
-                self.ui.write(Text("Goodbye.", style=palette.DIM))
+                self.ui.write("Goodbye.")
                 break
             except EngagementError as exc:
-                self.ui.write(Text(str(exc), style=palette.ERROR))
+                self.ui.write(str(exc))
                 await self._to_command_loop()
                 break
 
@@ -430,8 +432,7 @@ class EngagementFlow:
         self.ui.set_execution_state("idle")
         self._set_phase("onboarding")
         self._refresh_status()
-        if hasattr(self.ui, "emit"):
-            self.ui.emit("session_ready", {"session_id": self.session_id})
+        self.ui.emit("session_ready", {"session_id": self.session_id})
         try:
             await self.onboard()
             self.dispatcher = self._build_dispatcher()
@@ -445,12 +446,12 @@ class EngagementFlow:
             raise
         except QuitRun:
             self.ui.clear_stop_request()
-            self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+            self.ui.write("Run ended at your request.", target="discuss")
         except EngagementError as exc:
-            self.ui.write(Text(str(exc), style=palette.ERROR), target="discuss")
+            self.ui.write(str(exc), target="discuss")
         except Exception as exc:
             logger.exception("Engagement flow failed")
-            self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
+            self.ui.write(_failure_message(exc), target="discuss")
 
         await self._to_command_loop()
 
@@ -489,8 +490,7 @@ class EngagementFlow:
 
     def _terminal_event(self, event: dict) -> None:
         """Forward already-sanitized runtime events without giving UI authority."""
-        if hasattr(self.ui, "emit"):
-            self.ui.emit(f"terminal_{event.get('event', 'state')}", event)
+        self.ui.emit(f"terminal_{event.get('event', 'state')}", event)
 
     async def _to_command_loop(self) -> None:
         """Finish the current phase and hand control to the command loop."""
@@ -532,7 +532,7 @@ class EngagementFlow:
             if testing is None and research is not None and research.status == "approved":
                 await self._post_research_debrief_and_prompt()
                 return
-            self.ui.write(Text("No pending approved research steps or paused testing pass. Check /status or /resume for saved work.", style=palette.DIM), target="discuss")
+            self.ui.write("No pending approved research steps or paused testing pass. Check /status or /resume for saved work.", target="discuss")
             return
 
         if await self._confirm_continue(self._research_continue_prompt(pending_research)):
@@ -672,8 +672,8 @@ class EngagementFlow:
                 if call.agent != "onboarding":
                     continue
                 try:
-                    user_msg = _extract_user_message_from_audit(call.request_payload, agent=call.agent)
-                    say = _extract_say_from_audit(call.response_payload)
+                    user_msg = extract_user_message_from_audit(call.request_payload, agent=call.agent)
+                    say = extract_say_from_audit(call.response_payload)
                     if user_msg:
                         self.ui.write_user_message(user_msg)
                     if say:
@@ -683,12 +683,12 @@ class EngagementFlow:
 
         # 3a. Target Scope & Authorization
         if not replayed_events and self.scope_document is not None:
-            self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document), target="discuss")
+            self.ui.write_markdown(scope_markdown(self.scope_document), target="discuss")
 
         # 3b. Reconnaissance History
         if not replayed_events and research:
             if research.status == "approved":
-                self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance Plan Approved", palette.FOREGROUND)), target="discuss")
+                self.ui.write_markdown("**Reconnaissance Plan Approved**", target="discuss")
                 for step in research_steps:
                     st_sym = "✓" if step.status == "done" else ("✗" if step.status == "error" else "•")
                     step_md = f"**Step {step.ordinal}** [{st_sym}]: {step.title}"
@@ -696,7 +696,7 @@ class EngagementFlow:
                         step_md += f"\n> *Purpose*: {step.purpose}"
                     self.ui.write_markdown(step_md, target="discuss")
                 if research_steps and all(step.status in RESEARCH_FINISHED_STATUSES for step in research_steps):
-                    self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance complete.", palette.FOREGROUND)), target="discuss")
+                    self.ui.write_markdown("**Reconnaissance complete.**", target="discuss")
 
         # 3c. Testing Execution History & Findings
         matched_finding_ids: set[int] = set()
@@ -707,7 +707,7 @@ class EngagementFlow:
                 tests_by_ref = {t.test_ref: t for t in all_catalog}
                 resolved_outcomes = [r for r in outcomes_list if r.status != "pending"]
                 if resolved_outcomes:
-                    self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Testing Plan Approved — Framework Matrix", palette.FOREGROUND)), target="discuss")
+                    self.ui.write_markdown("**Testing Plan Approved — Framework Matrix**", target="discuss")
                     for outcome in resolved_outcomes:
                         test_def = tests_by_ref.get(outcome.test_ref)
                         t_title = test_def.title if test_def else outcome.test_ref
@@ -758,8 +758,8 @@ class EngagementFlow:
                 if call.agent != "discuss":
                     continue
                 try:
-                    user_msg = _extract_user_message_from_audit(call.request_payload, agent=call.agent)
-                    say = _extract_say_from_audit(call.response_payload)
+                    user_msg = extract_user_message_from_audit(call.request_payload, agent=call.agent)
+                    say = extract_say_from_audit(call.response_payload)
                     if user_msg:
                         self.ui.write_user_message(user_msg)
                     if say:
@@ -771,7 +771,7 @@ class EngagementFlow:
         if research and research.status == "draft":
             try:
                 draft_plan = ResearchPlan.model_validate(research.body_json)
-                draft_markdown = _plan_document(draft_plan)
+                draft_markdown = plan_document(draft_plan)
                 if f"plan_document:{draft_markdown}" not in replayed_events:
                     self.ui.mount_collapsible_plan(
                         f"📋 {draft_plan.title} [Pending Review]",
@@ -779,7 +779,7 @@ class EngagementFlow:
                     )
             except Exception:
                 logger.exception("Failed to restore draft research plan")
-                self.ui.write(Text("The saved research plan could not be displayed.", style=palette.ERROR), target="discuss")
+                self.ui.write("The saved research plan could not be displayed.", target="discuss")
         elif testing and testing.status == "draft":
             try:
                 draft_plan = TestingPlan.model_validate(testing.body_json)
@@ -788,7 +788,7 @@ class EngagementFlow:
                     draft_plan.framework_version,
                 )
                 catalog = [test for test in all_tests if test.tier in draft_plan.tiers_in_scope]
-                draft_markdown = _plan_document(draft_plan, catalog=catalog)
+                draft_markdown = plan_document(draft_plan, catalog=catalog)
                 if f"plan_document:{draft_markdown}" not in replayed_events:
                     self.ui.mount_collapsible_plan(
                         f"📋 {draft_plan.title} [Pending Review]",
@@ -796,64 +796,29 @@ class EngagementFlow:
                     )
             except Exception:
                 logger.exception("Failed to restore draft testing plan")
-                self.ui.write(Text("The saved testing plan could not be displayed.", style=palette.ERROR), target="discuss")
+                self.ui.write("The saved testing plan could not be displayed.", target="discuss")
 
-        # 3f. Reconstruct session message history for continuity & prefix cache warm-up
-        reconstructed_msgs: list[ModelMessage] = []
-        if self.scope_document is not None:
-            reconstructed_msgs.append(
-                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Scope Confirmed\n\nAuthorized scope confirmed by operator: {self.scope_document.name}.\n" + render_scope(self.scope_document.allowed_entries(), self.scope_document.default_criticality))])
-            )
-            reconstructed_msgs.append(
-                ModelResponse(parts=[TextPart(content="Scope confirmed and authorized. Ready to begin reconnaissance.")])
-            )
-        if research:
-            reconstructed_msgs.append(
-                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Research Plan ({research.status})\n\n{research.body_json.get('title', 'Reconnaissance')}\nObjective: {research.body_json.get('objective', '')}")])
-            )
-            reconstructed_msgs.append(
-                ModelResponse(parts=[TextPart(content=f"Research plan created with {len(research_steps)} steps.")])
-            )
-            obs = await self._research_observations()
-            if obs:
-                reconstructed_msgs.append(
-                    ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Reconnaissance Observations ({len(obs)} steps executed)\n\n" + "\n\n".join(obs))])
-                )
-                reconstructed_msgs.append(
-                    ModelResponse(parts=[TextPart(content="Reconnaissance observations collected and analyzed.")])
-                )
-        if testing:
-            reconstructed_msgs.append(
-                ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Testing Plan ({testing.status})\n\n{testing.body_json.get('title', 'Testing Plan')}\nObjective: {testing.body_json.get('objective', '')}")])
-            )
-            reconstructed_msgs.append(
-                ModelResponse(parts=[TextPart(content="Testing plan committed to WSTG framework matrix.")])
-            )
-            recorded_outcomes = [r for r in outcomes_list if r.status != "pending"]
-            if recorded_outcomes or findings:
-                outcomes_str = "\n".join(f"- {r.test_ref}: {r.status} — {r.notes or ''}" for r in recorded_outcomes)
-                findings_str = "\n".join(f"- [{str(f.severity).upper()}] {f.title} ({f.target})" for f in findings)
-                outcome_counts = Counter(row.status for row in outcomes_list)
-                summary_text = f"# Milestone: Testing Progress\n\n{_format_test_outcomes(outcome_counts, len(outcomes_list))}\n\nRecorded outcomes:\n{outcomes_str}\n\nConfirmed Findings ({len(findings)}):\n{findings_str}"
-                reconstructed_msgs.append(
-                    ModelRequest(parts=[UserPromptPart(content=summary_text)])
-                )
-                reconstructed_msgs.append(
-                    ModelResponse(parts=[TextPart(content="Testing progress and confirmed findings registered.")])
-                )
-        self._session_history = reconstructed_msgs
+        # 3f. Reconstruct session message history for continuity and prefix-cache warm-up.
+        observations = await self._research_observations() if research is not None else []
+        self._session_history = reconstruct_session_history(
+            scope_document=self.scope_document,
+            research=research,
+            research_steps=research_steps,
+            observations=observations,
+            testing=testing,
+            outcomes=outcomes_list,
+            findings=findings,
+        )
 
         # Restoring history must never trigger model calls or testing. Wait for
         # an explicit message before entering any of the continuation branches.
         self.ui.set_execution_state("idle")
-        if hasattr(self.ui, "emit"):
-            self.ui.emit("session_ready", {"session_id": self.session_id})
-            self.ui.emit("resume_waiting", {"waiting": True})
+        self.ui.emit("session_ready", {"session_id": self.session_id})
+        self.ui.emit("resume_waiting", {"waiting": True})
         try:
             reply = await self._read_input("Welcome back. Your history is ready. Choose Continue when you're ready, or tell me what you'd like to do.", placeholder="Ask a question, or type continue")
         finally:
-            if hasattr(self.ui, "emit"):
-                self.ui.emit("resume_waiting", {"waiting": False})
+            self.ui.emit("resume_waiting", {"waiting": False})
         if reply.strip().lower() != "continue":
             if reply.strip():
                 await self.handle_live_message(reply)
@@ -864,7 +829,7 @@ class EngagementFlow:
         # Case A: Research plan was generated and is pending review (draft)
         if research and research.status == "draft":
             self.ui.write(
-                Text("Resuming research plan review…", style=palette.ACCENT),
+                "Resuming research plan review…",
                 target="discuss",
             )
             research_ok = await self.run_research(plan_row=research)
@@ -882,7 +847,7 @@ class EngagementFlow:
         # Case C: Testing plan was generated and is pending review (draft)
         elif testing and testing.status == "draft":
             self.ui.write(
-                Text("Resuming testing plan review…", style=palette.ACCENT),
+                "Resuming testing plan review…",
                 target="discuss",
             )
             await self.run_testing(plan_row=testing)
@@ -933,10 +898,10 @@ class EngagementFlow:
                 if research_ok:
                     await self._post_research_debrief_and_prompt()
             else:
-                self.ui.write(Text("Ready in Discuss. Type /research, /test, or ask a question.", style=palette.DIM), target="discuss")
+                self.ui.write("Ready in Discuss. Type /research, /test, or ask a question.", target="discuss")
 
         else:
-            self.ui.write(Text("Nothing to continue — inspect with /status, /scope, or /calls.", style=palette.DIM))
+            self.ui.write("Nothing to continue — inspect with /status, /scope, or /calls.")
 
         await self._to_command_loop()
 
@@ -1006,15 +971,11 @@ class EngagementFlow:
 
     async def _choose(self, question: str, options, *, default: str | None = None) -> str:
         """Pick an option inline through the command-aware reader."""
-        if hasattr(self.ui, "ask_choice"):
-            return await self.ui.ask_choice(
-                question=question,
-                options=options,
-                default=default,
-                command_handler=self.handle_command,
-            )
-        return await select_option(
-            question=question, options=options, default=default, write=self.ui.write, ask=self._read_input
+        return await self.ui.ask_choice(
+            question=question,
+            options=options,
+            default=default,
+            command_handler=self.handle_command,
         )
 
     async def ask(
@@ -1052,48 +1013,15 @@ class EngagementFlow:
                 config_path=config_path, config_version=config_version,
                 required_change=required_change, expected_effect=expected_effect,
             )
-            if hasattr(self.ui, "request_trusted_action_decision"):
-                return await self.ui.request_trusted_action_decision(
-                    command=command,
-                    purpose=purpose,
-                    target=target,
-                    reason=reason,
-                    subject_digest=subject_digest or "",
-                    decision_type=decision_type,
-                    required_change=required_change,
-                )
-            if decision_type == "budget":
-                options = [("extend", "Extend by the configured allowance"), ("skip", "Skip this objective"), ("stop", "Stop")]
-                question = "Investigation limit reached"
-            elif decision_type == "response_limit":
-                options = [("extend", "Extend this response limit"), ("skip", "Skip the remaining response data"), ("stop", "Stop")]
-                question = "HTTP response limit reached"
-            elif decision_type == "terminal_input":
-                options = [("once", "Send once"), ("skip", "Skip")]
-                question = "Send this exact terminal input?"
-            else:
-                options = [
-                    ("once", "Run once"),
-                    ("engagement", "Allow matching actions for this engagement"),
-                    ("skip", "Skip"),
-                ]
-                question = "This action was blocked by scope or configuration"
-            choice_task = asyncio.create_task(self._choose(question, options, default="skip"))
-            try:
-                while not choice_task.done():
-                    await asyncio.wait({choice_task}, timeout=0.2)
-                    if self.ui.is_stop_requested():
-                        choice_task.cancel()
-                        await asyncio.gather(choice_task, return_exceptions=True)
-                        raise QuitRun
-                choice = choice_task.result()
-            finally:
-                if not choice_task.done():
-                    choice_task.cancel()
-                    await asyncio.gather(choice_task, return_exceptions=True)
-            if choice == "stop" or self.ui.is_stop_requested():
-                raise QuitRun
-            return choice if choice in {"once", "engagement", "skip", "extend"} else "skip"
+            return await self.ui.request_trusted_action_decision(
+                command=command,
+                purpose=purpose,
+                target=target,
+                reason=reason,
+                subject_digest=subject_digest or "",
+                decision_type=decision_type,
+                required_change=required_change,
+            )
         finally:
             self.ui.clear_approval_context(card)
 
@@ -1150,7 +1078,7 @@ class EngagementFlow:
         finally:
             self.ui.activity(None)
         if summary.stopped_early:
-            self.ui.write(Text("Research paused or stopped.", style=palette.WARNING), target="discuss")
+            self.ui.write("Research paused or stopped.", target="discuss")
             return False
         if summary.observations:
             self._session_history.append(
@@ -1163,7 +1091,7 @@ class EngagementFlow:
         _, unresolved = await self._pending_research()
         if unresolved:
             label = "step needs" if len(unresolved) == 1 else "steps need"
-            self.ui.write(Text(f"{len(unresolved)} research {label} attention. Review the Activity result, then choose Continue to retry.", style=palette.WARNING), target="discuss")
+            self.ui.write(f"{len(unresolved)} research {label} attention. Review the Activity result, then choose Continue to retry.", target="discuss")
         return not unresolved
 
     async def _run_testing_matrix(
@@ -1208,7 +1136,7 @@ class EngagementFlow:
             raise
         except Exception as exc:
             logger.exception("Framework matrix run failed")
-            self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
+            self.ui.write(_failure_message(exc), target="discuss")
             self._refresh_status()
             return
         finally:
@@ -1216,7 +1144,7 @@ class EngagementFlow:
             await self._publish_coverage_matrix(plan)
         if summary.total == 0:
             self.ui.write(
-                Text("No framework tests matched the requested selection.", style=palette.WARNING),
+                "No framework tests matched the requested selection.",
                 target="discuss",
             )
             self._refresh_status()
@@ -1233,14 +1161,10 @@ class EngagementFlow:
             "unfinished": "ended early",
             None: "ended",
         }[summary.interruption]
-        coverage = _format_test_outcomes(summary.outcomes, summary.total)
+        coverage = format_test_outcomes(summary.outcomes, summary.total)
         resume_hint = " (type /resume to continue)" if self._paused_test_queue else ""
-        finished = sum(summary.outcomes[status] for status in FINISHED_TEST_OUTCOMES)
         self.ui.write(
-            Text(
-                f"Testing pass {pass_status}: {coverage}{resume_hint}",
-                style=palette.SUCCESS if summary.interruption is None and finished == summary.total else palette.WARNING,
-            ),
+            f"Testing pass {pass_status}: {coverage}{resume_hint}",
             target="discuss",
         )
         self._refresh_status()
@@ -1251,7 +1175,7 @@ class EngagementFlow:
         if existing_plan_row is None:
             existing_plan_row = await self.repositories.plans.latest(self.session_id, "testing")
         if existing_plan_row is None:
-            self.ui.write(Text("No testing plan found.", style=palette.ERROR), target="discuss")
+            self.ui.write("No testing plan found.", target="discuss")
             return False
 
         reviewed = TestingPlan.model_validate(existing_plan_row.body_json)
@@ -1265,7 +1189,7 @@ class EngagementFlow:
             return False
 
         self.ui.write(
-            Text(f"Resuming testing pass: continuing {len(remaining_refs)} pending test(s) [{', '.join(remaining_refs[:5])}{'...' if len(remaining_refs) > 5 else ''}]", style=palette.ACCENT),
+            f"Resuming testing pass: continuing {len(remaining_refs)} pending test(s) [{', '.join(remaining_refs[:5])}{'...' if len(remaining_refs) > 5 else ''}]",
             target="discuss",
         )
         self._paused_test_queue = None
@@ -1306,19 +1230,20 @@ class EngagementFlow:
 
     async def _publish_coverage_matrix(self, plan: TestingPlan | None = None) -> None:
         """Send the same catalog-backed rows used by the report to the UI."""
-        self.ui.set_status(coverage_matrix=await self._coverage_rows(plan))
+        rows = await self._coverage_rows(plan)
+        if rows:
+            counts = Counter(row["status"] for row in rows)
+            finished = sum(counts[status] for status in FINISHED_TEST_OUTCOMES)
+            self._coverage_summary = f"cov {finished}/{len(rows)} · {counts['fail']} findings"
+        self.ui.set_status(coverage_matrix=rows, coverage=self._coverage_summary)
 
-    async def _resume_coverage_summary(self, plan: TestingPlan) -> Text:
+    async def _resume_coverage_summary(self, plan: TestingPlan) -> str:
         """Describe recorded coverage independently of which checks the queue can resume."""
         coverage = await self._coverage_rows(plan)
         if not coverage:
-            return Text("No framework checks match the selected tiers.", style=palette.WARNING)
+            return "No framework checks match the selected tiers."
         counts = Counter(row["status"] for row in coverage)
-        finished = sum(counts[status] for status in FINISHED_TEST_OUTCOMES)
-        return Text(
-            f"Selected tiers: {_format_test_outcomes(counts, len(coverage))}.",
-            style=palette.SUCCESS if finished == len(coverage) else palette.WARNING,
-        )
+        return f"Selected tiers: {format_test_outcomes(counts, len(coverage))}."
 
     async def _testing_progress(self, testing: PlanRow | None) -> str:
         """Render the persisted testing plan's matrix progress for resume."""
@@ -1327,7 +1252,7 @@ class EngagementFlow:
         plan = TestingPlan.model_validate(testing.body_json)
         coverage = await self._coverage_rows(plan)
         counts = Counter(row["status"] for row in coverage)
-        return f"testing plan: v{testing.version} · {_format_test_outcomes(counts, len(coverage))}\n"
+        return f"testing plan: v{testing.version} · {format_test_outcomes(counts, len(coverage))}\n"
 
     async def resolve_test_slice(
         self,
@@ -1358,7 +1283,7 @@ class EngagementFlow:
                 if 1 <= num <= len(catalog):
                     matched_by_ordinal.append(catalog[num - 1].test_ref)
             if matched_by_ordinal:
-                self.ui.write(Text(f"Selected {len(matched_by_ordinal)} test(s) by ordinal: {', '.join(matched_by_ordinal)}", style=palette.SUCCESS), target="discuss")
+                self.ui.write(f"Selected {len(matched_by_ordinal)} test(s) by ordinal: {', '.join(matched_by_ordinal)}", target="discuss")
                 return None, matched_by_ordinal, f"Execute requested tests: {', '.join(matched_by_ordinal)}"
 
         # 4. Agentic / LLM resolution if available
@@ -1402,7 +1327,7 @@ class EngagementFlow:
                     res: _SliceResolution = result.output
                     valid_refs = [r for r in res.test_refs if any(t.test_ref.upper() == r.upper() for t in catalog)]
                     if valid_refs or res.limit:
-                        self.ui.write(Text(f"Selection resolved: {res.summary}", style=palette.SUCCESS), target="discuss")
+                        self.ui.write(f"Selection resolved: {res.summary}", target="discuss")
                         return res.limit, (valid_refs if valid_refs else None), res.guidance
                 finally:
                     self.ui.activity(None)
@@ -1425,10 +1350,10 @@ class EngagementFlow:
                 matched_by_kw.append(t.test_ref)
 
         if matched_by_kw:
-            self.ui.write(Text(f"Matched {len(matched_by_kw)} test(s) by keyword: {', '.join(matched_by_kw[:5])}{'...' if len(matched_by_kw) > 5 else ''}", style=palette.SUCCESS), target="discuss")
+            self.ui.write(f"Matched {len(matched_by_kw)} test(s) by keyword: {', '.join(matched_by_kw[:5])}{'...' if len(matched_by_kw) > 5 else ''}", target="discuss")
             return None, matched_by_kw, f"Focus on user request: {text}"
 
-        self.ui.write(Text(f"Could not match specific tests for '{text}'. Defaulting to next 5 tests.", style=palette.WARNING), target="discuss")
+        self.ui.write(f"Could not match specific tests for '{text}'. Defaulting to next 5 tests.", target="discuss")
         return 5, None, None
 
     async def _resolve_unique_engagement_name(self, base_name: str) -> str:
@@ -1447,7 +1372,7 @@ class EngagementFlow:
         document = await self._gather_scope()
         document.name = await self._resolve_unique_engagement_name(document.name)
         if not self._scope_shown:
-            self._present_structured(_scope_panel(document), _scope_markdown(document))
+            self.ui.write_markdown(scope_markdown(document))
         authorization = await confirm_authorization(self._choose, document, write=self.ui.write)
         saved = await offer_save(self._read_input, document)
         scope_file_path = str(saved) if saved is not None else None
@@ -1486,13 +1411,13 @@ class EngagementFlow:
             session_id=self.session_id,
             payload={"name": engagement.name, "operator": engagement.operator, "scope_source": "interactive"},
         )
-        self.ui.write(Text(f"Target '{engagement.name}' is set up and ready.", style=palette.SUCCESS))
+        self.ui.write(f"Target '{engagement.name}' is set up and ready.")
 
     async def _gather_scope(self) -> ScopeDocument:
         """Use the LLM concierge when a key is set, else deterministic entry."""
         if self.config.opencode_api_key:
             return await self._onboard_chat()
-        self.ui.write(Text("No model key set — entering scope directly.", style=palette.WARNING))
+        self.ui.write("No model key set — entering scope directly.")
         return await self._onboard_manual()
 
     async def _onboard_manual(self) -> ScopeDocument:
@@ -1546,10 +1471,10 @@ class EngagementFlow:
                     document = draft_to_document(turn.draft)
                     document.name = await self._resolve_unique_engagement_name(document.name)
                 except EngagementError as exc:
-                    self.ui.write(Text(str(exc), style=palette.ERROR))
+                    self.ui.write(str(exc))
                 else:
                     document = await clarify_wildcard_scope(document, self._choose)
-                    self._present_structured(_scope_panel(document), _scope_markdown(document))
+                    self.ui.write_markdown(scope_markdown(document))
                     self._scope_shown = True
                     choice = await self._choose(
                         "Does this scope look right?",
@@ -1568,9 +1493,9 @@ class EngagementFlow:
         """Import a native/HackerOne/Burp scope file, filling gaps by asking."""
         loaded = load_scope_file(path)
         if loaded.skipped:
-            self.ui.write(Text("Skipped (cannot be enforced exactly):", style=palette.WARNING))
+            self.ui.write("Skipped (cannot be enforced exactly):")
             for item in loaded.skipped:
-                self.ui.write(Text(f"  - {item}", style=palette.DIM))
+                self.ui.write(f"  - {item}")
         if loaded.document is not None:
             self._session_history.append(
                 ModelRequest(parts=[UserPromptPart(content=f"# Milestone: Scope Imported\n\nScope imported from file: {loaded.document.name}.\n" + render_scope(loaded.document.allowed_entries(), loaded.document.default_criticality))])
@@ -1678,11 +1603,11 @@ class EngagementFlow:
                         )
                     )
             except QuitRun:
-                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                self.ui.write("Run ended at your request.", target="discuss")
                 return False
             except Exception as exc:
                 logger.exception("Research planning failed")
-                self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
+                self.ui.write(_failure_message(exc), target="discuss")
                 return False
             finally:
                 self.ui.activity(None)
@@ -1740,7 +1665,7 @@ class EngagementFlow:
         _, unresolved = await self._pending_research()
         if unresolved:
             label = "step needs" if len(unresolved) == 1 else "steps need"
-            self.ui.write(Text(f"{len(unresolved)} research {label} attention. Review the Activity result, then choose Continue to retry.", style=palette.WARNING), target="discuss")
+            self.ui.write(f"{len(unresolved)} research {label} attention. Review the Activity result, then choose Continue to retry.", target="discuss")
         return not unresolved
 
     # -- testing -------------------------------------------------------------
@@ -1800,11 +1725,11 @@ class EngagementFlow:
                 if plan.framework != framework or plan.framework_version != framework_version:
                     raise ValueError("The testing plan did not use the supplied framework catalog.")
             except QuitRun:
-                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                self.ui.write("Run ended at your request.", target="discuss")
                 return False
             except Exception as exc:
                 logger.exception("Test planning failed")
-                self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
+                self.ui.write(_failure_message(exc), target="discuss")
                 return False
             finally:
                 self.ui.activity(None)
@@ -1822,7 +1747,7 @@ class EngagementFlow:
         all_tests = await self.repositories.framework_tests.list_for_version(reviewed.framework, reviewed.framework_version)
         if not all_tests:
             self.ui.write(
-                Text(f"The testing plan uses {reviewed.framework} v{reviewed.framework_version}, but that catalog is not available in this runtime.", style=palette.ERROR),
+                f"The testing plan uses {reviewed.framework} v{reviewed.framework_version}, but that catalog is not available in this runtime.",
                 target="discuss",
             )
             return False
@@ -1891,7 +1816,7 @@ class EngagementFlow:
             catalog = [t for t in all_tests if t.tier in plan.tiers_in_scope]
         try:
             while True:
-                accordion = self.ui.mount_collapsible_plan(f"📋 {plan.title}", _plan_document(plan, catalog=catalog))
+                accordion = self.ui.mount_collapsible_plan(f"📋 {plan.title}", plan_document(plan, catalog=catalog))
                 choice = await self._choose(
                     "Review plan",
                     [("approve", "Approve"), ("edit", "Edit"), ("reject", "Reject"), ("quit", "Quit")],
@@ -1907,11 +1832,11 @@ class EngagementFlow:
                         plan = plan_from_yaml(edited, model_cls)
                     except (ValidationError, ValueError, yaml.YAMLError) as exc:
                         logger.info("Plan edit validation failed: %s", exc)
-                        self.ui.write(Text("That plan is not valid; showing the previous version.", style=palette.ERROR), target="discuss")
+                        self.ui.write("That plan is not valid; showing the previous version.", target="discuss")
                     continue
                 if choice == "reject":
                     accordion.collapse(f"▶ 📋 {plan.title} [Rejected]")
-                    self.ui.write(Text("Plan rejected.", style=palette.WARNING), target="discuss")
+                    self.ui.write("Plan rejected.", target="discuss")
                     return None
                 accordion.collapse(f"▶ 📋 {plan.title} [Cancelled]")
                 raise QuitRun
@@ -1941,7 +1866,7 @@ class EngagementFlow:
                 raise
             except Exception as exc:
                 logger.exception("Command failed: %s", command.split(None, 1)[0])
-                self.ui.write(Text(_failure_message(exc, "That command failed; see the session log."), style=palette.ERROR))
+                self.ui.write(_failure_message(exc, "That command failed; see the session log."))
                 continue
             if not keep_going:
                 raise QuitApp
@@ -1968,7 +1893,7 @@ class EngagementFlow:
             try:
                 text = await self._read_input("", placeholder="Type a message or command (e.g. /research, /test, /rerun)")
             except QuitRun:
-                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                self.ui.write("Run ended at your request.", target="discuss")
                 continue
             cleaned = text.strip()
             if not cleaned:
@@ -1978,12 +1903,12 @@ class EngagementFlow:
                 try:
                     await self._continue_current_work()
                 except QuitRun:
-                    self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                    self.ui.write("Run ended at your request.", target="discuss")
                 except (QuitApp, ResumeRequest):
                     raise
                 except Exception as exc:
                     logger.exception("Could not continue the current run")
-                    self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
+                    self.ui.write(_failure_message(exc), target="discuss")
                 continue
 
             # If an API key is configured and an engagement scope is active, route through the Discuss Agent
@@ -1991,12 +1916,12 @@ class EngagementFlow:
                 try:
                     await self._discuss_turn(cleaned)
                 except QuitRun:
-                    self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                    self.ui.write("Run ended at your request.", target="discuss")
                 except (QuitApp, ResumeRequest):
                     raise
                 except Exception as exc:
                     logger.exception("Discuss turn failed")
-                    self.ui.write(Text(_failure_message(exc, "The security specialist encountered an issue. You can try again or use slash commands."), style=palette.ERROR), target="discuss")
+                    self.ui.write(_failure_message(exc, "The security specialist encountered an issue. You can try again or use slash commands."), target="discuss")
                 continue
 
             # Fallback deterministic handlers (used when offline or no API key is configured)
@@ -2006,19 +1931,19 @@ class EngagementFlow:
                 if any(phrase in cleaned_lower for phrase in ("from the back", "from the beginning", "from the start", "start over", "rerun all", "run both")) or (
                     cleaned_lower in {"rerun", "restart", "run again"}
                 ):
-                    self.ui.write(Text("Restarting run from the beginning…", style=palette.ACCENT), target="discuss")
+                    self.ui.write("Restarting run from the beginning…", target="discuss")
                     await self.handle_command("/rerun")
                     continue
 
                 # 2. Research / recon
                 if any(phrase in cleaned_lower for phrase in ("research", "recon", "scan", "reconnaissance")):
-                    self.ui.write(Text("Starting research phase…", style=palette.ACCENT), target="discuss")
+                    self.ui.write("Starting research phase…", target="discuss")
                     await self.handle_command("/research")
                     continue
 
                 # 3. Testing / matrix
                 if any(phrase in cleaned_lower for phrase in ("test", "testing", "matrix", "wstg")):
-                    self.ui.write(Text("Starting testing phase…", style=palette.ACCENT), target="discuss")
+                    self.ui.write("Starting testing phase…", target="discuss")
                     await self.handle_command("/test")
                     continue
 
@@ -2030,35 +1955,32 @@ class EngagementFlow:
                 # 5. Scope / targets
                 if cleaned_lower in {"scope", "target", "targets"}:
                     if self.scope_document is None:
-                        self.ui.write(Text("No engagement is loaded.", style="dim"), target="discuss")
+                        self.ui.write("No engagement is loaded.", target="discuss")
                     else:
-                        self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document), target="discuss")
+                        self.ui.write_markdown(scope_markdown(self.scope_document), target="discuss")
                     continue
 
                 # 6. Help
                 if cleaned_lower in {"help", "commands", "options", "?"}:
-                    self._present_structured(_help_table(), _help_markdown(), target="discuss")
+                    self.ui.write_markdown(help_markdown(), target="discuss")
                     continue
 
                 # Helpful guidance instead of a dead-end message
-                self.ui.write(
-                    Text.assemble(
-                        ("✦ ", palette.ACCENT),
-                        ("I'm ready to continue. Here are some actions you can take:\n", palette.FOREGROUND),
-                        ("  • ", palette.MUTED), ("/research", palette.ACCENT), (" or ", palette.MUTED), ("\"run research\"", palette.FOREGROUND), (" — Plan and execute target reconnaissance\n", palette.DIM),
-                        ("  • ", palette.MUTED), ("/test", palette.ACCENT), (" or ", palette.MUTED), ("\"run testing\"", palette.FOREGROUND), (" — Execute the framework testing matrix\n", palette.DIM),
-                        ("  • ", palette.MUTED), ("/rerun", palette.ACCENT), (" or ", palette.MUTED), ("\"rerun from the start\"", palette.FOREGROUND), (" — Run research and testing again\n", palette.DIM),
-                        ("  • ", palette.MUTED), ("/help", palette.ACCENT), (" — View all available commands", palette.DIM),
-                    ),
+                self.ui.write_markdown(
+                    "I'm ready to continue. Here are some actions you can take:\n\n"
+                    "- `/research` or \"run research\" — plan and execute target reconnaissance\n"
+                    "- `/test` or \"run testing\" — execute the framework testing matrix\n"
+                    "- `/rerun` or \"rerun from the start\" — run research and testing again\n"
+                    "- `/help` — view all available commands",
                     target="discuss",
                 )
             except QuitRun:
-                self.ui.write(Text("Run ended at your request.", style=palette.DIM), target="discuss")
+                self.ui.write("Run ended at your request.", target="discuss")
             except (QuitApp, ResumeRequest):
                 raise
             except Exception as exc:
                 logger.exception("Error processing message in command loop")
-                self.ui.write(Text(_failure_message(exc), style=palette.ERROR), target="discuss")
+                self.ui.write(_failure_message(exc), target="discuss")
 
     async def _discuss_turn(self, user_message: str) -> None:
         """Handle one conversational turn with the Lead Security Specialist."""
@@ -2069,7 +1991,7 @@ class EngagementFlow:
         # Check compaction thresholds before turn
         if is_hard_limit_reached(self._session_history):
             self.ui.write(
-                Text("⚠️ Context size exceeded hard limit (750k tokens). Performing automatic context compaction…", style=palette.WARNING),
+                "⚠️ Context size exceeded hard limit (750k tokens). Performing automatic context compaction…",
                 target="discuss",
             )
             compacted, _, _ = compact_history(
@@ -2078,13 +2000,13 @@ class EngagementFlow:
             )
             self._session_history = compacted
             self.ui.write(
-                Text("✓ Context successfully compacted.", style=palette.SUCCESS),
+                "✓ Context successfully compacted.",
                 target="discuss",
             )
             self._soft_compact_warned = False
         elif is_soft_limit_reached(self._session_history) and not self._soft_compact_warned:
             self.ui.write(
-                Text("💡 Note: Conversation history is nearing 500k tokens. Use /compact to summarize past milestones and preserve cache efficiency.", style=palette.MUTED),
+                "💡 Note: Conversation history is nearing 500k tokens. Use /compact to summarize past milestones and preserve cache efficiency.",
                 target="discuss",
             )
             self._soft_compact_warned = True
@@ -2094,7 +2016,7 @@ class EngagementFlow:
         outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
         findings_count = len(findings)
         counts = Counter(row.status for row in outcomes)
-        tests_summary = f"Saved check outcomes: {_format_test_outcomes(counts, len(outcomes))}" if outcomes else None
+        tests_summary = f"Saved check outcomes: {format_test_outcomes(counts, len(outcomes))}" if outcomes else None
         context = render_discuss_context(
             entries=self.scope_document.allowed_entries(),
             default_criticality=self.scope_document.default_criticality,
@@ -2133,14 +2055,14 @@ class EngagementFlow:
             await self.dispatcher.queue_operator_input(user_message, turn.guidance)
 
         if turn.action_trigger == "research":
-            self.ui.write(Text("Initiating research phase…", style=palette.ACCENT), target="discuss")
+            self.ui.write("Initiating research phase…", target="discuss")
             self._set_phase("research")
             self._refresh_status()
             research_ok = await self.run_research(guidance=turn.guidance)
             self._set_phase("done" if research_ok else "research")
             self._refresh_status()
         elif turn.action_trigger == "test":
-            self.ui.write(Text("Initiating testing matrix…", style=palette.ACCENT), target="discuss")
+            self.ui.write("Initiating testing matrix…", target="discuss")
             self._set_phase("testing")
             self._refresh_status()
             await self.run_testing(
@@ -2155,7 +2077,7 @@ class EngagementFlow:
             recent_outcomes = await self.repositories.test_outcomes.list_for_session(self.session_id)
             target_ref = turn.test_refs[0] if turn.test_refs else (recent_outcomes[-1].test_ref if recent_outcomes else None)
             if target_ref:
-                self.ui.write(Text(f"Repeating test {target_ref}…", style=palette.ACCENT), target="discuss")
+                self.ui.write(f"Repeating test {target_ref}…", target="discuss")
                 self._set_phase("testing")
                 self._refresh_status()
                 await self.run_testing(
@@ -2167,15 +2089,15 @@ class EngagementFlow:
                     self._set_phase("done")
                 self._refresh_status()
             else:
-                self.ui.write(Text("No previous test to repeat.", style=palette.WARNING), target="discuss")
+                self.ui.write("No previous test to repeat.", target="discuss")
         elif turn.action_trigger == "stop":
-            self.ui.write(Text("Testing pass called off by supervisor / operator.", style=palette.WARNING), target="discuss")
+            self.ui.write("Testing pass called off by supervisor / operator.", target="discuss")
             self.ui.request_pause()
             if not self._paused_test_queue:
                 self._set_phase("done")
             self._refresh_status()
         elif turn.action_trigger == "rerun":
-            self.ui.write(Text("Restarting engagement from the beginning…", style=palette.ACCENT), target="discuss")
+            self.ui.write("Restarting engagement from the beginning…", target="discuss")
             self.research_observations = []
             self._set_phase("research")
             self._refresh_status()
@@ -2195,7 +2117,7 @@ class EngagementFlow:
         elif turn.action_trigger == "status":
             await self.render_status()
         elif turn.action_trigger == "scope":
-            self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document), target="discuss")
+            self.ui.write_markdown(scope_markdown(self.scope_document), target="discuss")
 
     async def handle_live_message(self, text: str) -> None:
         """Handle a live message from the user during execution."""
@@ -2228,14 +2150,14 @@ class EngagementFlow:
                 await self._discuss_turn(cleaned)
             except Exception as exc:
                 logger.exception("Live discuss turn failed")
-                self.ui.write(Text(_failure_message(exc, "Discussion assistant encountered an error."), style=palette.ERROR), target="discuss")
+                self.ui.write(_failure_message(exc, "Discussion assistant encountered an error."), target="discuss")
         elif self.scope_document is None:
             self.ui.write(
-                Text("Target is not set up yet. Enter a target URL, IP, or host (e.g. http://localhost:3000) to begin.", style=palette.WARNING),
+                "Target is not set up yet. Enter a target URL, IP, or host (e.g. http://localhost:3000) to begin.",
                 target="discuss",
             )
         else:
-            self.ui.write(Text(f"Received: {cleaned}", style=palette.DIM), target="discuss")
+            self.ui.write(f"Received: {cleaned}", target="discuss")
 
     async def answer_workspace_file_question(self, name: str, question: str) -> str:
         """Answer about a saved engagement file without triggering testing actions."""
@@ -2312,11 +2234,11 @@ class EngagementFlow:
                 await self._handle_resume(arg)
             return True
         if command == "/help":
-            self._present_structured(_help_table(), _help_markdown())
+            self.ui.write_markdown(help_markdown())
             return True
         if command == "/research":
             if self.scope_document is None:
-                self.ui.write(Text("No target loaded. Please set up a target first.", style=palette.WARNING))
+                self.ui.write("No target loaded. Please set up a target first.")
                 return True
             if not self._agent_ready():
                 return True
@@ -2330,7 +2252,7 @@ class EngagementFlow:
             return True
         if command == "/test":
             if self.scope_document is None:
-                self.ui.write(Text("No target loaded. Please set up a target first.", style=palette.WARNING))
+                self.ui.write("No target loaded. Please set up a target first.")
                 return True
             if not self._agent_ready():
                 return True
@@ -2351,7 +2273,7 @@ class EngagementFlow:
             return True
         if command == "/rerun":
             if self.scope_document is None:
-                self.ui.write(Text("No target loaded. Please set up a target first.", style=palette.WARNING))
+                self.ui.write("No target loaded. Please set up a target first.")
                 return True
             if not self._agent_ready():
                 return True
@@ -2373,7 +2295,7 @@ class EngagementFlow:
             await self._handle_report(arg)
             return True
         if command == "/usage":
-            self._present_structured(_usage_table(self.usage), _usage_markdown(self.usage))
+            self.ui.write_markdown(usage_markdown(self.usage))
             return True
         if command == "/calls":
             await self._handle_calls(arg)
@@ -2386,9 +2308,9 @@ class EngagementFlow:
             return True
         if command == "/scope":
             if self.scope_document is None:
-                self.ui.write(Text("No engagement is loaded.", style="dim"))
+                self.ui.write("No engagement is loaded.")
             else:
-                self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document))
+                self.ui.write_markdown(scope_markdown(self.scope_document))
             return True
         if command in ("/permissions", "/whitelist", "/rules"):
             await self._handle_permissions(arg)
@@ -2405,13 +2327,13 @@ class EngagementFlow:
         if command == "/thinking":
             await self._handle_thinking(arg)
             return True
-        self.ui.write(Text(f"Unknown command: {command}. Type /help.", style=palette.WARNING))
+        self.ui.write(f"Unknown command: {command}. Type /help.")
         return True
 
     async def _handle_compact(self) -> None:
         """Manually compact conversation history when it grows large."""
         if not self._session_history:
-            self.ui.write(Text("Session history is empty; nothing to compact.", style=palette.DIM), target="discuss")
+            self.ui.write("Session history is empty; nothing to compact.", target="discuss")
             return
 
         self.ui.activity("compacting session history…")
@@ -2424,27 +2346,24 @@ class EngagementFlow:
             self._soft_compact_warned = False
             reduction = max(0, before_tokens - after_tokens)
             self.ui.write(
-                Text(
-                    f"✓ Session context compacted: ~{before_tokens:,} tokens → ~{after_tokens:,} tokens (reduced by ~{reduction:,} tokens).",
-                    style=palette.SUCCESS,
-                ),
+                f"✓ Session context compacted: ~{before_tokens:,} tokens → ~{after_tokens:,} tokens (reduced by ~{reduction:,} tokens).",
                 target="discuss",
             )
             self._refresh_status()
         except Exception as exc:
             logger.exception("Manual compaction failed")
-            self.ui.write(Text(_failure_message(exc, "Failed to compact session history; check logs."), style=palette.ERROR), target="discuss")
+            self.ui.write(_failure_message(exc, "Failed to compact session history; check logs."), target="discuss")
         finally:
             self.ui.activity(None)
 
     async def _handle_mode(self, arg: str) -> None:
         """Show or set the autonomy mode (interactive | auto)."""
         if not arg:
-            self.ui.write(Text(f"Current mode: {self.mode}"))
+            self.ui.write(f"Current mode: {self.mode}")
             return
         m = arg.strip().lower()
         if m not in {"interactive", "auto"}:
-            self.ui.write(Text("Use interactive or auto.", style=palette.WARNING))
+            self.ui.write("Use interactive or auto.")
             return
         self.mode = m
         self._refresh_status()
@@ -2487,7 +2406,7 @@ class EngagementFlow:
         except (OSError, RuntimeError, ValueError):
             logger.exception("Could not apply the saved engagement policy to the active runtime")
             await self.execution.revoke_engagement(str(self.engagement.id))
-            self.ui.write(Text("The policy was saved, but the active runtime could not apply it. Running target jobs were stopped.", style=palette.ERROR), target="discuss")
+            self.ui.write("The policy was saved, but the active runtime could not apply it. Running target jobs were stopped.", target="discuss")
             return False
 
     async def _handle_permissions(self, arg: str) -> None:
@@ -2495,24 +2414,21 @@ class EngagementFlow:
         policy = self.discovery_policy or load_global_policy()
         if not arg:
             rules = policy.permission_rules
-            text = Text()
-            text.append("Permission preset: ", style=palette.FOREGROUND)
-            text.append(f"[{policy.permission_mode}]", style=palette.ACCENT)
-            text.append(" · Mode: ", style=palette.MUTED)
-            text.append(f"[{self.mode}]\n", style=palette.ACCENT)
-            text.append("\nApproval rules are stored in engagement.yaml. In auto mode, only configured automatic HTTP methods and bounded DNS lookups run without individual review. Browser state changes and scripts ask unless an exact rule allows them.\n", style=palette.DIM)
-            if rules:
-                text.append(f"Configured action rules: {len(rules)}\n", style=palette.ACCENT)
-            text.append(f"Configuration: {engagement_policy_path(self.engagement.id) if self.engagement else global_policy_path()}\n", style=palette.DIM)
-            text.append(f"Policy version: {policy.fingerprint()}", style=palette.ACCENT)
-            self.ui.write(Panel(text, title="Permissions", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE))
+            config_path = engagement_policy_path(self.engagement.id) if self.engagement else global_policy_path()
+            self.ui.write_markdown(permissions_markdown(
+                permission_mode=policy.permission_mode,
+                mode=self.mode,
+                config_path=config_path,
+                policy_fingerprint=policy.fingerprint(),
+                rule_count=len(rules),
+            ))
             return
         preset = arg.strip().lower()
         if preset not in {"ask", "auto", "configured"}:
-            self.ui.write(Text("Use ask, auto, or configured.", style=palette.WARNING))
+            self.ui.write("Use ask, auto, or configured.")
             return
         proposed = policy.model_copy(update={"permission_mode": preset})
-        if self.engagement is not None and hasattr(self.ui, "request_trusted_policy_decision"):
+        if self.engagement is not None:
             decision = await self.ui.request_trusted_policy_decision(
                 title="Review permission preset",
                 message=f"Set this engagement's permission preset to {preset}?",
@@ -2542,7 +2458,7 @@ class EngagementFlow:
             request = request[7:].strip()
         if not update_global and (self.engagement is None or self.discovery_policy is None):
             if request:
-                self.ui.write(Text("Use `/policy global <change>` to edit the template before starting an engagement.", style=palette.WARNING), target="discuss")
+                self.ui.write("Use `/policy global <change>` to edit the template before starting an engagement.", target="discuss")
                 return
             policy = load_global_policy()
             self.ui.write_markdown(
@@ -2574,30 +2490,27 @@ class EngagementFlow:
                 reason = "operator edited policy YAML"
             else:
                 if not self.config.opencode_api_key:
-                    self.ui.write(Text("Natural-language policy editing needs a configured model; use /policy edit for direct YAML review.", style=palette.WARNING), target="discuss")
+                    self.ui.write("Natural-language policy editing needs a configured model; use /policy edit for direct YAML review.", target="discuss")
                     return
                 proposed, reason = await self._propose_policy_change(current, request)
         except (ValidationError, ValueError, yaml.YAMLError):
-            self.ui.write(Text("That policy change exceeds the allowed safe discovery limits or contains invalid fields.", style=palette.ERROR), target="discuss")
+            self.ui.write("That policy change exceeds the allowed safe discovery limits or contains invalid fields.", target="discuss")
             return
 
         before = yaml.safe_dump(current.model_dump(mode="json"), sort_keys=False).splitlines(keepends=True)
         after = yaml.safe_dump(proposed.model_dump(mode="json"), sort_keys=False).splitlines(keepends=True)
         diff = "".join(difflib.unified_diff(before, after, fromfile="current", tofile="proposed"))
         if not diff:
-            self.ui.write(Text("No policy fields would change.", style=palette.DIM), target="discuss")
+            self.ui.write("No policy fields would change.", target="discuss")
             return
         target_label = "global template" if update_global else "this engagement only"
         self.ui.write_markdown(f"**Proposed policy change ({target_label})** — {reason}\n\n```diff\n{diff}\n```", target="discuss")
-        if hasattr(self.ui, "request_trusted_policy_decision"):
-            choice = await self.ui.request_trusted_policy_decision(
-                title="Review global policy" if update_global else "Review engagement policy",
-                message="Apply this exact policy change to the global template?" if update_global else "Apply this exact policy change to the engagement?",
-                current_fingerprint=current.fingerprint(),
-                proposed=proposed.model_dump(mode="json"),
-            )
-        else:
-            choice = await self._choose("Apply this exact policy diff?", [("apply", "Apply change"), ("cancel", "Cancel")], default="cancel")
+        choice = await self.ui.request_trusted_policy_decision(
+            title="Review global policy" if update_global else "Review engagement policy",
+            message="Apply this exact policy change to the global template?" if update_global else "Apply this exact policy change to the engagement?",
+            current_fingerprint=current.fingerprint(),
+            proposed=proposed.model_dump(mode="json"),
+        )
         if choice != "apply":
             return
         if update_global:
@@ -2616,7 +2529,7 @@ class EngagementFlow:
             payload={"target": target_label, "old_version": current.fingerprint(), "new_version": proposed.fingerprint(), "diff": diff},
         )
         self._refresh_status()
-        self.ui.write(Text(f"Policy updated for {target_label}.", style=palette.SUCCESS), target="discuss")
+        self.ui.write(f"Policy updated for {target_label}.", target="discuss")
 
     async def _propose_policy_change(self, current: DiscoveryPolicy, request: str, *, show_thinking: bool = True) -> tuple[DiscoveryPolicy, str]:
         """Use the shared, validated policy proposal path without saving changes."""
@@ -2648,7 +2561,7 @@ class EngagementFlow:
     async def _handle_report(self, arg: str) -> None:
         """Generate and save a comprehensive Markdown penetration test report / debrief to disk."""
         if self.scope_document is None:
-            self.ui.write(Text("No engagement is loaded to generate a report from.", style=palette.WARNING))
+            self.ui.write("No engagement is loaded to generate a report from.")
             return
 
         target_path_str = arg.strip()
@@ -2661,149 +2574,26 @@ class EngagementFlow:
         findings = await self.repositories.findings.list_for_session(self.session_id)
         outcomes = {row.test_ref: row for row in await self.repositories.test_outcomes.list_for_session(self.session_id)}
         coverage_rows = await self._coverage_rows(outcomes=outcomes)
-        obs = await self._research_observations()
-        eng_name = self.engagement.name if self.engagement else self.scope_document.name
-        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-        counts = Counter(row["status"] for row in coverage_rows)
+        observations = await self._research_observations()
         testing_recorded = bool(outcomes or findings)
         if not testing_recorded:
             evidence = await self.repositories.evidence.list_for_session(self.session_id)
             testing_recorded = any(record.meta_json.get("phase") == "testing" for record in evidence)
-        finished = sum(counts[status] for status in FINISHED_TEST_OUTCOMES)
-        if not testing_recorded:
-            testing_summary = "No testing was recorded for this session."
-        elif coverage_rows and finished == len(coverage_rows):
-            testing_summary = "Testing was completed for the selected framework tiers."
-        else:
-            testing_summary = "Testing coverage is incomplete for the selected framework tiers."
-
-        lines: list[str] = [
-            f"# Penetration Testing Report & Executive Debrief — {eng_name}",
-            "",
-            f"**Generated**: {now_utc}  ",
-            f"**Session ID**: `{self.session_id}`  ",
-            f"**Environment Criticality**: `{self.scope_document.default_criticality.upper()}`  ",
-            "",
-            "---",
-            "",
-            "## 1. Executive Summary & Scope",
-            "",
-            testing_summary,
-            "",
-            "### Authorized In-Scope Targets",
-            "",
-            "| Kind | Target | Criticality |",
-            "|---|---|---|",
-        ]
-
-        for entry in self.scope_document.allowed_entries():
-            lines.append(f"| `{entry.kind}` | `{entry.value}` | `{entry.criticality}` |")
-
-        if self.scope_document.excluded_entries():
-            lines.extend(["", "### Explicit Exclusions", ""])
-            for entry in self.scope_document.excluded_entries():
-                lines.append(f"- `{entry.kind}`: `{entry.value}` (Excluded)")
-
-        lines.extend([
-            "",
-            "---",
-            "",
-            "## 2. Infrastructure Topography & Reconnaissance Profile",
-            "",
-        ])
-
-        if obs:
-            lines.append("### Key Reconnaissance Observations")
-            lines.append("")
-            for item in obs:
-                lines.append(f"- {item.strip()}")
-            lines.append("")
-        else:
-            lines.append("No separate reconnaissance observations were recorded in this session.\n")
-
-        lines.extend([
-            "---",
-            "",
-            "## 3. Security Testing Matrix & Framework Coverage",
-            "",
-            f"- **Framework tests in scope**: `{len(coverage_rows)}`",
-            f"- **Clean / Passed**: `{counts['pass']}`",
-            f"- **Confirmed finding**: `{counts['fail']}`",
-            f"- **Not applicable**: `{counts['na']}`",
-            f"- **Unresolved / pending**: `{counts['pending']}`",
-            f"- **Operator skipped**: `{counts['skipped']}`",
-            f"- **Blocked by controls**: `{counts['blocked']}`",
-            f"- **Technical errors**: `{counts['error']}`",
-            "",
-        ])
-
-        if coverage_rows:
-            lines.extend([
-                "### Detailed Framework Test Outcomes",
-                "",
-                "| Test Reference | Status | Evidence | Technical Notes |",
-                "|---|---|---|---|",
-            ])
-            for row in coverage_rows:
-                notes_clean = (row["notes"] or "").replace("|", "\\|").replace("\n", " ")
-                evidence_label = f"#{row['evidence_id']}" if row["evidence_id"] is not None else "—"
-                lines.append(f"| `{row['ref']}` | `{row['status']}` | {evidence_label} | {notes_clean} |")
-            lines.append("")
-
-        lines.extend([
-            "---",
-            "",
-            f"## 4. Confirmed Vulnerability Findings ({len(findings)})",
-            "",
-        ])
-
-        if findings:
-            for f in findings:
-                sev_str = str(f.severity or "info").upper()
-                evidence_labels = ", ".join(f"`#{evidence_id}`" for evidence_id in f.evidence_ids)
-                lines.extend([
-                    f"### [{sev_str}] {f.title}",
-                    "",
-                    f"- **Target**: `{f.target}`",
-                    f"- **Severity**: **{sev_str}**",
-                    f"- **Evidence IDs**: {evidence_labels or 'None recorded'}",
-                    "",
-                    "#### Technical Description & Proof",
-                    f"{f.description}",
-                    "",
-                    "#### Impact",
-                    f"{f.impact}",
-                    "",
-                ])
-                if f.remediation:
-                    lines.extend([
-                        "#### Root-Cause Remediation",
-                        f"{f.remediation}",
-                        "",
-                    ])
-                lines.append("---")
-                lines.append("")
-        else:
-            lines.append("No confirmed findings were recorded for this session.\n")
-
-        lines.extend([
-            "## 5. Epistemic Classification & Strategic Recommendations",
-            "",
-            "- **Evidence**: Confirmed findings cite evidence. Pending, skipped, blocked, and error rows remain separate; an empty evidence cell means no capture is linked to that outcome.",
-            "- **Hypotheses & Next Steps**: Unverified surfaces and deferred framework categories should be scheduled for future test passes or verified with provisioned role credentials.",
-            "",
-        ])
-
-        report_content = "\n".join(lines)
-        with open(report_path, "w", encoding="utf-8") as f_out:
-            f_out.write(report_content)
-        secure_file(report_path)
-
-        success_text = Text()
-        success_text.append("✔ Penetration test report successfully generated and saved:\n", style=palette.SUCCESS)
-        success_text.append(f"{report_path}\n", style=palette.ACCENT)
-        self.ui.write(Panel(success_text, title="Report Saved", border_style=palette.BORDER_SUBTLE))
+        report_content = build_report_markdown(
+            engagement_name=self.engagement.name if self.engagement else self.scope_document.name,
+            session_id=self.session_id,
+            scope_document=self.scope_document,
+            observations=observations,
+            coverage_rows=coverage_rows,
+            findings=findings,
+            testing_recorded=testing_recorded,
+        )
+        write_report_file(report_path, report_content)
+        self.ui.write_markdown(
+            "### Report saved\n\n"
+            "Penetration test report generated and saved.\n\n"
+            f"`{md_cell(report_path)}`"
+        )
 
     async def _handle_calls(self, arg: str) -> None:
         """Show the most recent audited LLM calls for this session."""
@@ -2812,32 +2602,9 @@ class EngagementFlow:
             limit = max(1, min(200, int(arg.strip())))
         rows = await self.repositories.llm_calls.list_for_session(self.session_id, limit=limit)
         if not rows:
-            self.ui.write(Text("No LLM calls recorded for this session yet.", style=palette.DIM))
+            self.ui.write("No LLM calls recorded for this session yet.")
             return
-        headers = ["Time", "Agent", "Purpose", "Model", "Status", "In", "Out", "Cache", "ms"]
-        call_rows = [
-            [
-                row.started_at.strftime("%H:%M:%S"),
-                row.agent,
-                row.purpose or "-",
-                row.model,
-                row.status,
-                str(row.input_tokens or 0),
-                str(row.output_tokens or 0),
-                str(row.cache_read_tokens or 0),
-                str(row.duration_ms or 0),
-            ]
-            for row in rows
-        ]
-        table = Table(title=f"LLM calls (last {len(rows)})", box=box.SIMPLE, expand=True)
-        for header, index in zip(headers, range(len(headers)), strict=True):
-            table.add_column(header, justify="right" if index >= 5 else "left")
-        for call_row in call_rows:
-            table.add_row(*call_row)
-        self._present_structured(
-            table,
-            f"### LLM calls (last {len(rows)})\n\n" + _md_table(headers, call_rows, right=frozenset(range(5, 9))),
-        )
+        self.ui.write_markdown(calls_markdown(rows))
 
     async def _handle_sessions(self, arg: str) -> None:
         """List recent sessions, newest first."""
@@ -2846,29 +2613,9 @@ class EngagementFlow:
             limit = max(1, min(100, int(arg.strip())))
         rows = await self.repositories.sessions.list_recent(limit=limit)
         if not rows:
-            self.ui.write(Text("No past sessions found.", style=palette.DIM))
+            self.ui.write("No past sessions found.")
             return
-        table = Table(title=f"Sessions (last {len(rows)})", box=box.SIMPLE, expand=True)
-        table.add_column("#", justify="right")
-        table.add_column("Session")
-        table.add_column("Engagement")
-        table.add_column("Model")
-        table.add_column("Started")
-        table.add_column("Last seen")
-        table.add_column("Status")
-        for index, (session, name) in enumerate(rows, start=1):
-            marker = " *" if session.id == self.session_id else ""
-            table.add_row(
-                str(index),
-                session.id + marker,
-                name or "(onboarding)",
-                session.model,
-                session.started_at.strftime("%m-%d %H:%M"),
-                session.last_seen_at.strftime("%m-%d %H:%M"),
-                session.status,
-            )
-        self.ui.write(table)
-        self.ui.write(Text("Resume with /resume (picker) or /resume <session id> (* is current).", style=palette.DIM))
+        self.ui.write_markdown(sessions_markdown(rows, current_session_id=self.session_id))
 
     async def _handle_resume(self, arg: str) -> None:
         """Resume a prior session: open a scrollable picker, or accept an id."""
@@ -2885,9 +2632,9 @@ class EngagementFlow:
         else:
             rows = await self.repositories.sessions.list_recent(limit=200)
             if not rows:
-                self.ui.write(Text("No past sessions found.", style=palette.DIM))
+                self.ui.write("No past sessions found.")
                 return
-            options = [(session.id, _session_label(session, name)) for session, name in rows]
+            options = [(session.id, session_label(session, name)) for session, name in rows]
             selected = await self.ui.select_list("Resume a session", options)
             if selected:
                 target = await self.repositories.sessions.get(selected)
@@ -2909,15 +2656,15 @@ class EngagementFlow:
                         pass
         if target is None:
             if arg and arg.startswith("ses_"):
-                self.ui.write(Text(f"Starting new session {arg}…", style=palette.ACCENT))
+                self.ui.write(f"Starting new session {arg}…")
                 raise ResumeRequest(arg)
-            self.ui.write(Text("No such session. Run /resume to pick one.", style=palette.WARNING))
+            self.ui.write("No such session. Run /resume to pick one.")
             return
         if target.engagement_id is None:
             # If engagement_id is None but it's a disk session with files, we can still switch to it
-            self.ui.write(Text(f"Resuming session {target.id}…", style=palette.ACCENT))
+            self.ui.write(f"Resuming session {target.id}…")
             raise ResumeRequest(target.id)
-        self.ui.write(Text(f"Resuming session {target.id}…", style=palette.ACCENT))
+        self.ui.write(f"Resuming session {target.id}…")
         raise ResumeRequest(target.id)
 
     async def _handle_model(self, arg: str) -> None:
@@ -2947,7 +2694,7 @@ class EngagementFlow:
         try:
             canonical = resolve_model_id(model_id)
         except DylenError as exc:
-            self.ui.write(Text(str(exc), style=palette.WARNING))
+            self.ui.write(str(exc))
             return False
         self.config.default_model = canonical
         self._runtime_config.default_model = canonical
@@ -2961,7 +2708,7 @@ class EngagementFlow:
         """Persist a thinking level if valid."""
         normalized = level.strip().lower()
         if normalized not in THINKING_LEVELS:
-            self.ui.write(Text(f"Use one of: {', '.join(THINKING_LEVELS)}", style=palette.WARNING))
+            self.ui.write(f"Use one of: {', '.join(THINKING_LEVELS)}")
             return
         self.config.thinking_level = normalized
         await self.repositories.sessions.set_model_preferences(self.session_id, thinking_level=normalized)
@@ -2973,18 +2720,7 @@ class EngagementFlow:
             save_config(self._runtime_config)
         except OSError:
             logger.exception("Failed to persist config")
-            self.ui.write(Text("Saved for this run, but config.toml could not be written.", style=palette.WARNING))
-
-    def _uses_markdown_tables(self) -> bool:
-        """Return whether this UI renders structured commands as GFM tables."""
-        return bool(getattr(self.ui, "markdown_tables", False))
-
-    def _present_structured(self, renderable: object, markdown: str, *, target: str = "discuss") -> None:
-        """Write a Rich renderable, or GFM when the Desktop UI is attached."""
-        if self._uses_markdown_tables():
-            self.ui.write_markdown(markdown, target=target)
-            return
-        self.ui.write(renderable, target=target)
+            self.ui.write("Saved for this run, but config.toml could not be written.")
 
     async def render_status(self) -> None:
         """Show coverage, scope counts, findings, and phase."""
@@ -2994,26 +2730,13 @@ class EngagementFlow:
         findings = await self.repositories.findings.list_for_session(self.session_id)
 
         await self._render_matrix()
-        headers = ["Status", "Target", "Phase", "Reason"]
-        coverage_rows = [
-            [record.status, record.target, record.phase, record.reason[:80]]
-            for record in coverage
-        ] or [["(none)", "-", "-", "-"]]
-        table = Table(title="Coverage", box=box.SIMPLE, expand=True)
-        for header in headers:
-            table.add_column(header)
-        for coverage_row in coverage_rows:
-            table.add_row(*(str(cell) for cell in coverage_row))
-        self._present_structured(table, "### Coverage\n\n" + _md_table(headers, coverage_rows))
+        self.ui.write_markdown(coverage_markdown(coverage))
         summary = (
             f"phase {self.phase} · findings {len(findings)} · scope allow/deny "
             f"{scope.get('allow', 0)}/{scope.get('deny', 0)} · actions "
             f"{', '.join(f'{key}={value}' for key, value in sorted(actions.items())) or 'none'}"
         )
-        if self._uses_markdown_tables():
-            self.ui.write_markdown(_md_cell(summary))
-        else:
-            self.ui.write(Text(summary, style="dim"))
+        self.ui.write_markdown(summary)
         self._refresh_status(len(findings))
 
     async def _render_matrix(self) -> None:
@@ -3025,53 +2748,13 @@ class EngagementFlow:
             row.test_ref: row.status
             for row in await self.repositories.test_outcomes.list_for_session(self.session_id)
         }
-        statuses = ("pass", "fail", "na", "skipped", "blocked", "error", "pending")
-        sections: list[str] = []
-        section_labels: dict[str, str] = {}
-        counts: dict[str, dict[str, int]] = {}
-        for test in catalog:
-            sec_key = test.category_code or test.category
-            if sec_key not in sections:
-                sections.append(sec_key)
-                code_short = sec_key.replace("WSTG-", "")
-                cat_name = test.category.replace(" Testing", "").replace("Testing for ", "").replace(" Management Management", " Management")
-                section_labels[sec_key] = f"{code_short} · {cat_name}"
-            bucket = counts.setdefault(sec_key, {name: 0 for name in statuses})
-            bucket[outcomes.get(test.test_ref, "pending")] += 1
-
-        headers = ["Section", *[name.capitalize() for name in statuses]]
-        matrix_rows = [
-            [section_labels[sec], *[counts[sec][name] for name in statuses]]
-            for sec in sections
-        ]
-        matrix_rows.append(["Total", *[sum(counts[sec][name] for sec in sections) for name in statuses]])
-        table = Table(
-            title=f"Framework matrix — {framework} v{version}",
-            box=box.SIMPLE,
-            expand=True,
-            border_style=palette.BORDER_SUBTLE,
-            header_style=palette.ACCENT,
-        )
-        table.add_column("Section", style=palette.FOREGROUND)
-        for name in statuses:
-            table.add_column(name.capitalize(), justify="right")
-        for index, matrix_row in enumerate(matrix_rows):
-            cells = [str(cell) for cell in matrix_row]
-            if index == len(matrix_rows) - 1:
-                table.add_row(*cells, style=palette.FOREGROUND)
-            else:
-                table.add_row(*cells)
-        self._present_structured(
-            table,
-            f"### Framework matrix — {_md_cell(framework)} v{_md_cell(version)}\n\n"
-            + _md_table(headers, matrix_rows, right=frozenset(range(1, len(headers)))),
-        )
+        self.ui.write_markdown(matrix_markdown(framework, version, catalog, outcomes))
 
     # -- helpers -------------------------------------------------------------
 
     def _agent_ready(self) -> bool:
         if not self.config.opencode_api_key:
-            self.ui.write(Text(MISSING_KEY_MESSAGE, style=palette.WARNING))
+            self.ui.write(MISSING_KEY_MESSAGE)
             return False
         return self.engagement is not None
 
@@ -3242,7 +2925,7 @@ class EngagementFlow:
 
     async def _post_research_debrief_and_prompt(self) -> None:
         """Present reconnaissance debrief synthesized by the Lead Security Specialist and prompt how to proceed with testing."""
-        self.ui.write(Text.assemble(("✦ ", palette.ACCENT), ("Reconnaissance complete.", palette.FOREGROUND)), target="discuss")
+        self.ui.write_markdown("**Reconnaissance complete.**", target="discuss")
         obs = await self._research_observations()
         if obs:
             if self._cached_discuss_agent is None:
@@ -3315,7 +2998,7 @@ class EngagementFlow:
             await self.run_testing(limit=limit, test_refs=test_refs, guidance=custom_guidance)
         elif choice == "discuss":
             self.ui.write(
-                Text("Holding in Discuss. Type your questions or describe what you'd like to test next.", style=palette.ACCENT),
+                "Holding in Discuss. Type your questions or describe what you'd like to test next.",
                 target="discuss",
             )
 
@@ -3334,13 +3017,13 @@ class EngagementFlow:
         self.ui.set_status(phase=phase)
 
     def _refresh_status(self, findings: int | None = None, coverage: list | None = None) -> None:
-        parts: list[str] = []
+        """Refresh the status bar, keeping the last coverage summary when coverage is omitted."""
         if coverage is not None:
             counts: dict[str, int] = {}
             for record in coverage:
                 counts[record.status] = counts.get(record.status, 0) + 1
             tested = counts.get("tested_clean", 0) + counts.get("tested_finding", 0)
-            parts.append(f"cov {tested} tested · {counts.get('tested_finding', 0)} findings")
+            self._coverage_summary = f"cov {tested} tested · {counts.get('tested_finding', 0)} findings"
         self.ui.set_status(
             model=self.config.default_model,
             permissions=self.permission_engine.preset,
@@ -3349,434 +3032,5 @@ class EngagementFlow:
             now=self.investigation_state,
             policy_version=self.discovery_policy.fingerprint() if self.discovery_policy else None,
             usage=self.usage.summary(),
-            coverage=parts[0] if parts else "cov —",
+            coverage=self._coverage_summary,
         )
-
-
-# -- Rich renderables --------------------------------------------------------
-
-
-def _format_test_outcomes(counts: Counter[str], total: int) -> str:
-    """Describe coverage using the same outcome categories across summaries."""
-    finished = sum(counts[status] for status in FINISHED_TEST_OUTCOMES)
-    pending = counts["pending"] + total - counts.total()
-    return (
-        f"{finished}/{total} checks finished ({counts['na']} not applicable, {counts['fail']} with findings) · "
-        f"{counts['blocked']} blocked · {counts['error']} ended in error · {counts['skipped']} skipped · {pending} pending"
-    )
-
-
-def _format_step_command(step: PlanStep) -> str:
-    """Format the executable command or action description for a plan step."""
-    if step.command:
-        return step.command
-    if step.action is not None:
-        action = step.action
-        if isinstance(action, ShellAction):
-            return action.command
-        if isinstance(action, HttpAction):
-            return f"{action.method} {action.url}"
-        if isinstance(action, BrowserAction):
-            parts = [f"browser {action.operation}"]
-            if action.url:
-                parts.append(action.url)
-            if action.selector:
-                parts.append(f'"{action.selector}"')
-            if action.value:
-                parts.append(f'"{action.value}"')
-            return " ".join(parts)
-        if isinstance(action, ReadEvidenceAction):
-            return f"read_evidence {action.evidence_id}"
-        if isinstance(action, ReadSkillAction):
-            return f"read_skill {action.skill_name}"
-        if isinstance(action, ReadFileAction):
-            return f"read_file {action.name}"
-        if isinstance(action, WriteFileAction):
-            return f"write_file {action.name}"
-        if isinstance(action, RunScriptAction):
-            return f"run_script {action.name}"
-        return getattr(action, "purpose", action.kind)
-    if step.http_url:
-        return f"{step.http_method} {step.http_url}"
-    if step.target and step.target.startswith(("http://", "https://")):
-        return f"{step.http_method} {step.target}"
-    return f"inspect {step.target or 'target'}"
-
-
-def _step_tool_name(step: PlanStep) -> str:
-    """Return the primary tool name for a plan step."""
-    if step.command:
-        return step.command.split()[0]
-    if step.action is not None:
-        if isinstance(step.action, ShellAction):
-            return step.action.command.split()[0] if step.action.command else "shell"
-        return step.action.kind
-    if step.http_url or (step.target and step.target.startswith(("http://", "https://"))):
-        return "http"
-    return "inspect"
-
-
-def _plan_document(plan: Plan, catalog: Sequence[FrameworkTest] | None = None) -> str:
-    """Render a plan as a beautifully formatted Markdown document for operator review."""
-    kind = "Research" if isinstance(plan, ResearchPlan) else "Testing"
-    lines = [
-        f"# {plan.title}",
-        "",
-        "> [!NOTE]",
-        f"> **{kind} Plan Summary:** {plan.summary}",
-        "",
-        "## Executive Summary & Objective",
-        f"> {plan.objective}",
-        "",
-        "## Methodology & Background",
-        plan.methodology or plan.background,
-        "",
-        "---",
-        "",
-    ]
-    if isinstance(plan, TestingPlan):
-        framework_label = f"{plan.framework} v{plan.framework_version}"
-        if plan.framework.upper() == "WSTG":
-            framework_label = f"OWASP Web Security Testing Guide ({plan.framework} v{plan.framework_version})"
-
-        lines += [
-            "## Testing Framework & Category Coverage",
-            "",
-            f"This plan commits to testing against **{framework_label}**.",
-            "",
-        ]
-        if plan.priority_refs:
-            lines += [
-                "### Initial Priorities",
-                "",
-                "These references guide the investigation order; they do not reduce framework coverage.",
-                "",
-                ", ".join(f"`{ref}`" for ref in plan.priority_refs),
-                "",
-            ]
-        if plan.application_hypotheses:
-            lines += ["### Application Hypotheses", ""]
-            lines.extend(f"- {hypothesis}" for hypothesis in plan.application_hypotheses)
-            lines.append("")
-        if catalog:
-            category_counts: dict[tuple[str, str, str], int] = {}
-            for test in catalog:
-                key = (test.framework, test.category_code, test.category)
-                category_counts[key] = category_counts.get(key, 0) + 1
-
-            lines += [
-                "| Framework | Code | Category | Test Items |",
-                "|:---|:---|:---|:---|",
-            ]
-            total_items = 0
-            for (fw, code, cat_name), count in category_counts.items():
-                fw_name = f"{fw} v{plan.framework_version}" if fw == plan.framework else fw
-                lines.append(f"| {fw_name} | `{code}` | {cat_name} | {count} |")
-                total_items += count
-
-            lines += [
-                f"| **Total** | | | **{total_items}** |",
-                "",
-                "> [!IMPORTANT]",
-                "> Every applicable test item is resolved with concrete observations and linked evidence (pass / fail / na / skipped / blocked / error).",
-                "",
-                "---",
-                "",
-                f"### Framework Test Inventory ({len(catalog)} items)",
-                "",
-                "| Ref | Category | Test Title |",
-                "|:---|:---|:---|",
-            ]
-            for test in catalog:
-                lines.append(f"| `{test.test_ref}` | {test.category} | {test.title} |")
-            lines += [
-                "",
-                "---",
-                "",
-            ]
-        else:
-            lines += [
-                f"- **Framework:** {framework_label}",
-                "",
-                "> [!IMPORTANT]",
-                "> Every applicable test item is resolved with concrete observations and linked evidence.",
-                "",
-                "---",
-                "",
-            ]
-    else:
-        lines += [
-            "## Planned Steps Index",
-            "",
-            "| # | Step Title | Target | Command Tool |",
-            "|:---|:---|:---|:---|",
-        ]
-        for step in sorted(plan.steps, key=lambda item: item.ordinal):
-            cmd_tool = _step_tool_name(step)
-            lines.append(f"| **{step.ordinal}** | {step.title} | `{step.target or 'scope target'}` | `{cmd_tool}` |")
-        lines += [
-            "",
-            "---",
-            "",
-            "## Detailed Step Execution Plan",
-            "",
-        ]
-        for step in sorted(plan.steps, key=lambda item: item.ordinal):
-            lines.append(f"### {step.ordinal}. {step.title}")
-            lines.append(f"**Purpose:** {step.purpose}")
-            if step.target:
-                lines.append(f"**Target:** `{step.target}`")
-            if step.expected_info:
-                lines.append(f"**Expected Finding / Info:** {step.expected_info}")
-            if step.refs:
-                lines.append(f"**References:** {', '.join(step.refs)}")
-            lines.append("")
-            lines.append("```bash")
-            lines.append(_format_step_command(step))
-            lines.append("```")
-            lines.append("")
-            lines.append("---")
-            lines.append("")
-
-    lines += [
-        "## Boundaries & Constraints",
-        "",
-        "**Assumptions:**",
-        _bullet_list(plan.assumptions),
-        "",
-        "**Out of Scope:**",
-        _bullet_list(plan.out_of_scope),
-        "",
-        "## References",
-        "",
-    ]
-    for ref in plan.references:
-        lines.append(f"- {ref.label}" + (f" — [{ref.url}]({ref.url})" if ref.url else ""))
-    if not plan.references:
-        lines.append("- None cited.")
-    return "\n".join(lines)
-
-
-def _bullet_list(items: list[str]) -> str:
-    """Render a list as Markdown bullets, or a placeholder when empty."""
-    if not items:
-        return "- None stated."
-    return "\n".join(f"- {item}" for item in items)
-
-
-def _session_label(session, name: str | None) -> str:
-    """One-line session summary for the resume picker."""
-    engagement = name or "(onboarding)"
-    started = session.started_at.strftime("%Y-%m-%d %H:%M")
-    return f"{engagement:<32}  ·  {started}  ·  {session.model:<20}  ·  ({session.id[:10]})"
-
-
-def _plan_progress(kind: str, plan_row, steps) -> str:
-    """Render one plan's progress line for the resume panel."""
-    if plan_row is None:
-        return f"{kind} plan: none\n"
-    done = sum(1 for step in steps if step.status == "done")
-    return f"{kind} plan: v{plan_row.version} · {done}/{len(steps)} steps done · {plan_row.status}\n"
-
-
-def _resume_panel(session, engagement, research_row, research_steps, testing_progress: str) -> Panel:
-    """Summarize a resumed session and where it left off."""
-    body = Text()
-    body.append(f"engagement {engagement.name}\n", style=palette.FOREGROUND)
-    body.append(f"session {session.id} · model {session.model}\n", style=palette.DIM)
-    body.append(
-        f"started {session.started_at:%Y-%m-%d %H:%M} · last seen {session.last_seen_at:%Y-%m-%d %H:%M}\n",
-        style=palette.DIM,
-    )
-    body.append(_plan_progress("research", research_row, research_steps))
-    body.append(testing_progress)
-    return Panel(body, title="Resumed Session", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
-
-
-def _md_cell(value: object) -> str:
-    """Redact a dynamic value and escape pipes and newlines so a GFM row stays intact."""
-    text = redact("" if value is None else str(value))
-    text = text.replace("\\", "\\\\").replace("|", "\\|")
-    return text.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
-
-
-def _md_table(headers: Sequence[str], rows: Sequence[Sequence[object]], *, right: frozenset[int] = frozenset()) -> str:
-    """Render a GFM table. Every body cell is redacted and escaped."""
-    head = "| " + " | ".join(headers) + " |"
-    separators = ["---:" if index in right else "---" for index in range(len(headers))]
-    body = ["| " + " | ".join(_md_cell(cell) for cell in row) + " |" for row in rows]
-    return "\n".join([head, "| " + " | ".join(separators) + " |", *body])
-
-
-def _scope_kind_label(kind: str) -> str:
-    """Return the scope-panel label for a target kind."""
-    if kind == "wildcard":
-        return "Subdomains"
-    if kind == "domain":
-        return "Domain"
-    return kind
-
-
-def _scope_panel(document: ScopeDocument) -> Panel:
-    body = Text()
-    body.append(f"engagement {document.name}\n", style=palette.FOREGROUND)
-    body.append(f"default criticality {document.default_criticality}\n", style="dim")
-    for target in document.targets:
-        label = _scope_kind_label(target.kind)
-        body.append(f"  + {label}: {target.value}", style="")
-        if target.criticality != "medium":
-            body.append(f" ({target.criticality})", style="dim")
-        body.append("\n")
-    for target in document.excluded:
-        body.append(f"  - {target.kind}: {target.value}  excluded\n", style=palette.WARNING)
-    return Panel(body, title="Target Scope", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
-
-
-def _scope_markdown(document: ScopeDocument) -> str:
-    """Render authorized and excluded targets as a GFM table."""
-    rows: list[list[object]] = [
-        ["+", _scope_kind_label(target.kind), target.value, target.criticality if target.criticality != "medium" else ""]
-        for target in document.targets
-    ]
-    rows.extend(["-", target.kind, target.value, "excluded"] for target in document.excluded)
-    if not rows:
-        rows.append(["", "", "(none)", ""])
-    intro = (
-        f"engagement {_md_cell(document.name)} · default criticality {_md_cell(document.default_criticality)}"
-    )
-    return f"### Target scope\n\n{intro}\n\n" + _md_table(["", "Kind", "Target", "Note"], rows)
-
-
-def _usage_rows(usage: UsageTracker) -> list[tuple[str, str]]:
-    """Return the usage metrics shown by both the Rich table and the Markdown table."""
-    return [
-        ("Requests", str(usage.requests)),
-        ("Input tokens", str(usage.input_tokens)),
-        ("Output tokens", str(usage.output_tokens)),
-        ("Cache-read tokens", str(usage.cache_read_tokens)),
-        ("Cache-write tokens", str(usage.cache_write_tokens)),
-        ("Cache-hit ratio", f"{usage.cache_hit_ratio:.1%}"),
-    ]
-
-
-def _usage_table(usage: UsageTracker) -> Table:
-    table = Table(title="Usage (this run)", box=box.SIMPLE, expand=True, border_style=palette.BORDER_SUBTLE)
-    table.add_column("Metric", style=palette.FOREGROUND)
-    table.add_column("Value", justify="right")
-    for metric, value in _usage_rows(usage):
-        table.add_row(metric, value)
-    return table
-
-
-def _usage_markdown(usage: UsageTracker) -> str:
-    """Render this run's token and cache totals as a GFM table."""
-    return "### Usage (this run)\n\n" + _md_table(["Metric", "Value"], _usage_rows(usage), right=frozenset({1}))
-
-
-_HELP_ROWS: tuple[tuple[str, str], ...] = (
-    ("/research", "Plan and execute target reconnaissance"),
-    ("/test", "Plan and run the framework testing matrix"),
-    ("/report [path]", "Save penetration testing report to disk"),
-    ("/compact", "Compact history when context grows large (500k+ tokens)"),
-    ("/stop", "Call off the active testing or research pass"),
-    ("/rerun", "Rerun research and testing from the beginning"),
-    ("/status", "Coverage, scope, action/denial counts, phase"),
-    ("/scope", "Show authorized targets"),
-    ("/permissions [ask|auto|configured]", "Show or set the permission preset"),
-    ("/mode [interactive|auto]", "Show or set the autonomy mode"),
-    ("/model [id]", "Pick a model (and thinking level), or set one directly"),
-    ("/thinking [level]", "Pick or set the thinking level"),
-    ("/usage", "Tokens and cache-hit ratio for this run"),
-    ("/calls [n]", "Recent LLM calls from the audit log (default 20)"),
-    ("/sessions [n]", "List past sessions"),
-    ("/resume <#|id>", "Resume a prior session and offer to continue its run"),
-    ("/help", "Show this help"),
-    ("/exit", "Exit"),
-)
-
-
-def _help_table() -> Table:
-    table = Table(title="Commands", box=box.SIMPLE, expand=True, border_style=palette.BORDER_SUBTLE)
-    table.add_column("Command", style=palette.ACCENT)
-    table.add_column("Purpose")
-    for command, purpose in _HELP_ROWS:
-        table.add_row(command, purpose)
-    return table
-
-
-def _help_markdown() -> str:
-    """Render the command list as a GFM table."""
-    return "### Commands\n\n" + _md_table(["Command", "Purpose"], _HELP_ROWS)
-
-
-def _extract_user_message_from_audit(request_payload: str, *, agent: str) -> str | None:
-    """Extract only the operator-authored portion of an audited agent request."""
-    if not request_payload:
-        return None
-    try:
-        data = json.loads(request_payload)
-    except (json.JSONDecodeError, TypeError):
-        logger.info("Skipping malformed audited %s request during legacy replay", agent)
-        return None
-    messages = data if isinstance(data, list) else [data]
-    for message in reversed(messages):
-        if not isinstance(message, dict):
-            continue
-        parts = message.get("parts")
-        if not isinstance(parts, list):
-            continue
-        for part in reversed(parts):
-            if not isinstance(part, dict) or part.get("part_kind") != "user-prompt":
-                continue
-            content = part.get("content")
-            if not isinstance(content, str):
-                continue
-            for marker in ("User message:\n", "Operator message:\n"):
-                if marker in content:
-                    return content.rsplit(marker, 1)[1].strip() or None
-            trimmed = content.strip()
-            if agent == "onboarding" and not trimmed.startswith(("# Task:", "# Milestone:")):
-                return trimmed or None
-            return None
-    return None
-
-
-def _say_from_audit_value(value: object) -> str | None:
-    """Return a structured ``say`` field without treating free-form reasoning as output."""
-    if isinstance(value, dict):
-        say = value.get("say")
-        return say if isinstance(say, str) and say.strip() else None
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        nested = json.loads(value)
-    except json.JSONDecodeError:
-        return None
-    return _say_from_audit_value(nested)
-
-
-def _extract_say_from_audit(response_payload: str | None) -> str | None:
-    """Extract structured assistant narrative while excluding thinking parts."""
-    if not response_payload:
-        return None
-    try:
-        data = json.loads(response_payload)
-    except (json.JSONDecodeError, TypeError):
-        logger.info("Skipping malformed audited response during legacy replay")
-        return None
-    if not isinstance(data, dict):
-        return None
-    direct = _say_from_audit_value(data)
-    if direct:
-        return direct
-    parts = data.get("parts")
-    if not isinstance(parts, list):
-        return None
-    for part in parts:
-        if not isinstance(part, dict) or part.get("part_kind") in {"thinking", "reasoning"}:
-            continue
-        for field in ("args", "arguments", "content"):
-            say = _say_from_audit_value(part.get(field))
-            if say:
-                return say
-    return None

@@ -78,6 +78,7 @@ export class PythonBridge {
     this.isAlive = true;
 
     let databaseUnavailable = false;
+    let configErrorMessage: string | null = null;
 
     if (this.process.stdout) {
       const rl = readline.createInterface({ input: this.process.stdout });
@@ -87,6 +88,10 @@ export class PythonBridge {
           if (!parsed || typeof parsed !== 'object' || typeof parsed.event !== 'string' || !parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) return;
           if (parsed.event === 'error' && parsed.data?.code === 'DB_UNAVAILABLE') {
             databaseUnavailable = true;
+            return;
+          }
+          if (parsed.event === 'error' && parsed.data?.code === 'CONFIG_ERROR') {
+            configErrorMessage = String(parsed.data.message || 'Configuration is incomplete.');
             return;
           }
           if (parsed.event === 'trusted_decision_request') {
@@ -137,7 +142,12 @@ export class PythonBridge {
       this.isAlive = false;
       const exitEvent = {
         event: 'engine_exit',
-        data: { code, generation, reason: databaseUnavailable ? 'DB_UNAVAILABLE' : undefined } as Record<string, unknown>,
+        data: {
+          code,
+          generation,
+          reason: databaseUnavailable ? 'DB_UNAVAILABLE' : configErrorMessage ? 'CONFIG_ERROR' : undefined,
+          message: configErrorMessage || undefined,
+        } as Record<string, unknown>,
       };
       this.cachedEvents.engine_exit = exitEvent;
       if (this.window && !this.window.isDestroyed()) {
