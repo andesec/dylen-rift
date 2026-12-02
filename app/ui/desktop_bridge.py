@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import sys
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Coroutine, Sequence
@@ -162,8 +163,12 @@ class DesktopUI(UI):
         self._session_tasks: set[asyncio.Task[Any]] = set()
         self._requested_session_id: str | None = None
         self._replaying_transcript = False
+        # Structured commands render as GFM in this UI. The Textual UI leaves this unset.
+        self.markdown_tables = True
         self._active_thinking: list[str] | None = None
         self._completed_thinking: str | None = None
+        self._thinking_dirty = False
+        self._thinking_last_emit = 0.0
         self._runtime_suspended = False
         self._command_ids: deque[str] = deque(maxlen=512)
         self._command_id_set: set[str] = set()
@@ -251,61 +256,14 @@ class DesktopUI(UI):
         # 1. Models catalog
         models_list = [
             {
-                "id": "deepseek-v4.1-flash",
-                "name": "DeepSeek V4.1 Flash",
-                "family": "deepseek",
-                "reasoning_levels": ["minimal", "low", "medium", "high", "xhigh"],
-                "default_reasoning": "medium",
-                "description": "Fast DeepSeek chat model (Default). High reasoning capability.",
-            },
-            {
-                "id": "glm-5.3",
-                "name": "GLM 5.3",
-                "family": "glm",
-                "reasoning_levels": ["low", "high", "max"],
-                "default_reasoning": "max",
-                "description": "General Language Model v5.3 for reasoning & complex tool use.",
-            },
-            {
-                "id": "glm-5.2",
-                "name": "GLM 5.2",
-                "family": "glm",
-                "reasoning_levels": ["off", "on"],
-                "default_reasoning": "on",
-                "description": "Stable GLM 5.2 chat model.",
-            },
-            {
-                "id": "kimi-k2.7-code",
-                "name": "Kimi K2.7 Code",
-                "family": "kimi",
-                "reasoning_levels": ["off", "on"],
-                "default_reasoning": "on",
-                "description": "Specialized coding and payload analysis model.",
-            },
-            {
-                "id": "mimo-v2.6-pro",
-                "name": "MiMo V2.6 Pro",
-                "family": "mimo",
-                "reasoning_levels": ["low", "medium", "high"],
-                "default_reasoning": "medium",
-                "description": "Pro-tier multi-modal reasoning engine.",
-            },
-            {
-                "id": "qwen4-max",
-                "name": "Qwen 4 Max",
-                "family": "qwen",
-                "reasoning_levels": ["low", "medium", "high"],
-                "default_reasoning": "medium",
-                "description": "Anthropic-wire compatible Qwen 4 Max high-capacity model.",
-            },
-            {
-                "id": "muse-spark-1.3-contributor",
-                "name": "Muse Spark 1.3",
-                "family": "muse-spark",
-                "reasoning_levels": ["low", "medium", "high"],
-                "default_reasoning": "medium",
-                "description": "OpenAI Responses wire model with structured outputs.",
-            },
+                "id": info.id,
+                "name": info.display_name,
+                "family": info.family,
+                "reasoning_levels": list(info.reasoning_levels),
+                "default_reasoning": info.default_reasoning,
+                "description": info.description,
+            }
+            for info in MODEL_CATALOG.values()
         ]
         self.emit(
             "models_catalog",
@@ -531,20 +489,40 @@ class DesktopUI(UI):
         """Start reasoning block."""
         self._active_thinking = []
         self._completed_thinking = None
+        self._thinking_dirty = False
+        self._thinking_last_emit = 0.0
         self.emit("thinking_start", {})
 
     def append_thinking(self, text: str) -> None:
-        """Stream a redacted reasoning snapshot so split secrets cannot leak."""
-        if self._active_thinking is not None:
-            self._active_thinking.append(text)
-            self.emit("thinking_chunk", {"text": redact("".join(self._active_thinking)), "replace": True})
+        """Accumulate reasoning and emit a redacted snapshot at most every 100ms.
+
+        The snapshot is the full buffer so a secret split across deltas cannot
+        leak, without joining and redacting on every token.
+        """
+        if self._active_thinking is None:
+            return
+        self._active_thinking.append(text)
+        self._thinking_dirty = True
+        if time.monotonic() - self._thinking_last_emit < 0.1:
+            return
+        self._emit_thinking_snapshot()
+
+    def _emit_thinking_snapshot(self) -> None:
+        """Send the pending redacted reasoning buffer and mark it emitted."""
+        if not self._thinking_dirty or self._active_thinking is None:
+            return
+        self.emit("thinking_chunk", {"text": redact("".join(self._active_thinking)), "replace": True})
+        self._thinking_dirty = False
+        self._thinking_last_emit = time.monotonic()
 
     def end_thinking(self) -> None:
-        """Close reasoning block."""
+        """Close reasoning block, flushing any snapshot still inside the throttle window."""
         if self._active_thinking is not None:
+            self._emit_thinking_snapshot()
             completed = "".join(self._active_thinking)
             self._completed_thinking = redact(completed) if completed.strip() else None
         self._active_thinking = None
+        self._thinking_dirty = False
         self.emit("thinking_end", {})
 
     def activity(self, message: str | None) -> None:

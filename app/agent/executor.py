@@ -493,8 +493,8 @@ async def drive_terminal_job(*, agent: Agent, deps: AgentDeps, settings: ModelSe
         cursor = latest.cursor or cursor
         try:
             result = await run_agent_streamed(agent, json.dumps({"terminal_job": {"job_id": job.job_id, "generation": job.generation, "owner_revision": job.owner_revision, "cursor": cursor}, "observation": latest.to_prompt(), "allowed_action_kind": "terminal"}), deps=deps, settings=settings, message_history=history, thinking=ui)
-            history = result.messages
-            await record_usage(deps, agent="executor", usage=result.usage, messages=history)
+            history = sanitize_history(result.all_messages()) or []
+            await record_usage(deps.repositories, deps.session_id, result.usage)
             if usage_tracker is not None and hasattr(usage_tracker, "record"):
                 usage_tracker.record(result.usage)
             continuations += 1

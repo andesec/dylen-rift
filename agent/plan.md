@@ -14,7 +14,7 @@
 
 ## Goal
 
-A locally running, console-based pentesting suite that **performs a full penetration test in front of the learner** and **teaches through guidance and discussion as it works** — with monetization as a deliberate ~month-3 checkpoint.
+A locally running **Desktop application** (Electron + React frontend over a Python backend) that **performs a full penetration test in front of the learner** and **teaches through guidance and discussion as it works** — with monetization as a deliberate ~month-3 checkpoint. `make dev` launches the Desktop app. `make cli` launches the legacy Textual terminal UI.
 
 ## Product priority (corrected)
 
@@ -41,7 +41,7 @@ Everything below exists to serve that order.
 
 | Decision | Choice |
 |---|---|
-| Stack | Python 3.12+, `uv`, **PydanticAI**, Rich + Textual, **SQLAlchemy async + Postgres**, **Playwright** |
+| Stack | Python 3.12+, `uv`, **PydanticAI**, **Electron + React** (primary UI), Rich + Textual (legacy TUI), **SQLAlchemy async + Postgres**, **Playwright** |
 | Runtime | **Docker-first** (dev + use); no per-OS installers early |
 | Autonomy | `interactive` (default) + `auto`; both **plan-first** |
 | Permissions | `ask` / `auto` / `configured` rules engine, separate from autonomy |
@@ -60,7 +60,7 @@ Everything below exists to serve that order.
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│ Frontends: terminal (now) · web app (later)          │
+│ Desktop (Electron + React) · Textual TUI (legacy)    │
 ├──────────────────────────────────────────────────────┤
 │ Event bus (typed events → console · transcript · DB) │
 ├──────────────────────────────────────────────────────┤
@@ -139,7 +139,7 @@ Everything below exists to serve that order.
 
 - **Database (Postgres via SQLAlchemy async):** sessions, plans, findings, coverage, evidence metadata, audit events, permission decisions, model usage/cost, cache stats, mentor Q&A.
 - **Filesystem (content-addressed sha256):** raw HTTP captures, tool stdout/stderr, screenshots, payloads, wordlists, replay bundles. DB stores hashes/paths.
-- **Docker-first:** `docker-compose` runs three services — `app` (console + security tooling), `browser` (watchable Chromium exposing noVNC + CDP for Playwright), and `postgres`; sessions and blobs on mounted volumes. VS Code debug/run configs target the compose stack. No per-OS installer work early.
+- **Docker-first:** `docker-compose` runs three services — `app` (Python backend, security tooling, and the legacy console), `browser` (watchable Chromium exposing noVNC + CDP for Playwright), and `postgres`; sessions and blobs on mounted volumes. The primary operator surface is the Desktop app (`make dev`); `make cli` starts the legacy Textual UI. VS Code debug/run configs target the compose stack. No per-OS installer work early.
 
 ## 7. Methodology & frameworks
 

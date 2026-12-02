@@ -48,7 +48,6 @@ interface PolicyChatEntry {
 export const App: React.FC = () => {
   // Sol-owned capability controller. Terra should consume this instance and must not create another global engine subscription.
   const terminalWorkspace = useTerminalWorkspace();
-  const announcedTerminalJobs = useRef(new Set<string>());
   const announcedTerminalHandoffs = useRef(new Set<string>());
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
@@ -86,64 +85,7 @@ export const App: React.FC = () => {
 
   const [sessions, setSessions] = useState<SessionThread[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>('');
-  const [models, setModels] = useState<ModelItem[]>([
-    {
-      id: 'deepseek-v4.1-flash',
-      name: 'DeepSeek V4.1 Flash',
-      family: 'deepseek',
-      reasoningLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-      defaultReasoning: 'medium',
-      description: 'Fast DeepSeek chat model (Default). High reasoning capability.',
-    },
-    {
-      id: 'glm-5.3',
-      name: 'GLM 5.3',
-      family: 'glm',
-      reasoningLevels: ['low', 'high', 'max'],
-      defaultReasoning: 'max',
-      description: 'General Language Model v5.3 for reasoning & complex tool use.',
-    },
-    {
-      id: 'glm-5.2',
-      name: 'GLM 5.2',
-      family: 'glm',
-      reasoningLevels: ['off', 'on'],
-      defaultReasoning: 'on',
-      description: 'Stable GLM 5.2 chat model.',
-    },
-    {
-      id: 'kimi-k2.7-code',
-      name: 'Kimi K2.7 Code',
-      family: 'kimi',
-      reasoningLevels: ['off', 'on'],
-      defaultReasoning: 'on',
-      description: 'Specialized coding and payload analysis model.',
-    },
-    {
-      id: 'mimo-v2.6-pro',
-      name: 'MiMo V2.6 Pro',
-      family: 'mimo',
-      reasoningLevels: ['low', 'medium', 'high'],
-      defaultReasoning: 'medium',
-      description: 'Pro-tier multi-modal reasoning engine.',
-    },
-    {
-      id: 'qwen4-max',
-      name: 'Qwen 4 Max',
-      family: 'qwen',
-      reasoningLevels: ['low', 'medium', 'high'],
-      defaultReasoning: 'medium',
-      description: 'Anthropic-wire compatible Qwen 4 Max high-capacity model.',
-    },
-    {
-      id: 'muse-spark-1.3-contributor',
-      name: 'Muse Spark 1.3',
-      family: 'muse-spark',
-      reasoningLevels: ['low', 'medium', 'high'],
-      defaultReasoning: 'medium',
-      description: 'OpenAI Responses wire model with structured outputs.',
-    },
-  ]);
+  const [models, setModels] = useState<ModelItem[]>([]);
 
   const [pendingPrompt, setPendingPrompt] = useState<PendingPrompt | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PendingChoice | null>(null);
@@ -255,7 +197,6 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let handoffJobId: string | null = null;
-    let openForLiveJob = false;
     for (const job of terminalJobs) {
       /* The Tests tab is a live view, not a shell job that should open the dock. */
       if (job.jobId.startsWith('tests-')) continue;
@@ -263,9 +204,6 @@ export const App: React.FC = () => {
         announcedTerminalHandoffs.current.add(job.jobId);
         handoffJobId = job.jobId;
       }
-      if (announcedTerminalJobs.current.has(job.jobId)) continue;
-      announcedTerminalJobs.current.add(job.jobId);
-      if (job.state === 'preparing' || job.state === 'running' || job.state === 'stopping') openForLiveJob = true;
     }
     if (handoffJobId) {
       setSelectedTerminalJobId(handoffJobId);
@@ -273,7 +211,6 @@ export const App: React.FC = () => {
       setTerminalOpen(true);
       return;
     }
-    if (openForLiveJob) setTerminalOpen(true);
     setSelectedTerminalJobId((current) => {
       if (current && terminalJobs.some((job) => job.jobId === current)) return current;
       const live = terminalJobs.find((job) => job.jobId.startsWith('shell-') || job.state === 'running');

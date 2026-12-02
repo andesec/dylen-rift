@@ -23,6 +23,9 @@ class ModelInfo:
     api_name: str
     wire: str  # "chat" (/chat/completions) or "responses" (/responses)
     family: str  # thinking-registry family key (see thinking.py)
+    display_name: str
+    reasoning_levels: tuple[str, ...]  # wire-supported effort ladder shown in the desktop picker
+    default_reasoning: str
     structured_output: str  # "native" (JSON-schema response_format) or "prompted"
     retention: str
     trains_on_prompts: bool
@@ -36,6 +39,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         api_name="deepseek-v4.1-flash",
         wire="chat",
         family="deepseek",
+        display_name="DeepSeek V4.1 Flash",
+        reasoning_levels=("minimal", "low", "medium", "high", "xhigh"),
+        default_reasoning="medium",
         structured_output="prompted",
         retention="0-day",
         trains_on_prompts=False,
@@ -47,6 +53,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         api_name="muse-spark-1.3-contributor",
         wire="responses",
         family="muse-spark",
+        display_name="Muse Spark 1.3",
+        reasoning_levels=("low", "medium", "high"),
+        default_reasoning="medium",
         structured_output="native",
         retention="Trains on prompts",
         trains_on_prompts=True,
@@ -58,6 +67,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         api_name="glm-5.3",
         wire="chat",
         family="glm",
+        display_name="GLM 5.3",
+        reasoning_levels=("low", "high", "max"),
+        default_reasoning="max",
         structured_output="prompted",
         retention="0-day",
         trains_on_prompts=False,
@@ -69,6 +81,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         api_name="glm-5.2",
         wire="chat",
         family="glm",
+        display_name="GLM 5.2",
+        reasoning_levels=("off", "on"),
+        default_reasoning="on",
         structured_output="prompted",
         retention="0-day",
         trains_on_prompts=False,
@@ -80,6 +95,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         api_name="kimi-k2.7-code",
         wire="chat",
         family="kimi",
+        display_name="Kimi K2.7 Code",
+        reasoning_levels=("off", "on"),
+        default_reasoning="on",
         structured_output="native",
         retention="0-day",
         trains_on_prompts=False,
@@ -91,6 +109,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         api_name="mimo-v2.6-pro",
         wire="chat",
         family="mimo",
+        display_name="MiMo V2.6 Pro",
+        reasoning_levels=("low", "medium", "high"),
+        default_reasoning="medium",
         structured_output="prompted",
         retention="0-day",
         trains_on_prompts=False,
@@ -102,6 +123,9 @@ MODEL_CATALOG: dict[str, ModelInfo] = {
         api_name="qwen4-max",
         wire="chat",
         family="qwen",
+        display_name="Qwen 4 Max",
+        reasoning_levels=("low", "medium", "high"),
+        default_reasoning="medium",
         structured_output="native",
         retention="0-day",
         trains_on_prompts=False,

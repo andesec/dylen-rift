@@ -2,7 +2,7 @@
 
 This is the M1 logic, deliberately independent of any presentation. It talks to
 the :class:`~app.ui.base.UI` boundary for output and interaction, so the same
-flow drives the Textual UI (and could drive a future web front end).
+flow drives the Desktop app and the legacy Textual UI.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import difflib
 import logging
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -371,7 +372,7 @@ class EngagementFlow:
         self.scope_gate: ScopeGate | None = None
         self.permission_engine = PermissionEngine("auto")
         self.mode = "interactive"
-        self.experience = "professional"
+        self.experience = "learning"
         self._experience_selected: str | None = None
         self.investigation_state: dict = {}
         self.discovery_policy: DiscoveryPolicy | None = None
@@ -682,7 +683,7 @@ class EngagementFlow:
 
         # 3a. Target Scope & Authorization
         if not replayed_events and self.scope_document is not None:
-            self.ui.write(_scope_panel(self.scope_document), target="discuss")
+            self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document), target="discuss")
 
         # 3b. Reconnaissance History
         if not replayed_events and research:
@@ -1446,7 +1447,7 @@ class EngagementFlow:
         document = await self._gather_scope()
         document.name = await self._resolve_unique_engagement_name(document.name)
         if not self._scope_shown:
-            self.ui.write(_scope_panel(document))
+            self._present_structured(_scope_panel(document), _scope_markdown(document))
         authorization = await confirm_authorization(self._choose, document, write=self.ui.write)
         saved = await offer_save(self._read_input, document)
         scope_file_path = str(saved) if saved is not None else None
@@ -1548,7 +1549,7 @@ class EngagementFlow:
                     self.ui.write(Text(str(exc), style=palette.ERROR))
                 else:
                     document = await clarify_wildcard_scope(document, self._choose)
-                    self.ui.write(_scope_panel(document))
+                    self._present_structured(_scope_panel(document), _scope_markdown(document))
                     self._scope_shown = True
                     choice = await self._choose(
                         "Does this scope look right?",
@@ -2031,12 +2032,12 @@ class EngagementFlow:
                     if self.scope_document is None:
                         self.ui.write(Text("No engagement is loaded.", style="dim"), target="discuss")
                     else:
-                        self.ui.write(_scope_panel(self.scope_document), target="discuss")
+                        self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document), target="discuss")
                     continue
 
                 # 6. Help
                 if cleaned_lower in {"help", "commands", "options", "?"}:
-                    self.ui.write(_help_table(), target="discuss")
+                    self._present_structured(_help_table(), _help_markdown(), target="discuss")
                     continue
 
                 # Helpful guidance instead of a dead-end message
@@ -2194,7 +2195,7 @@ class EngagementFlow:
         elif turn.action_trigger == "status":
             await self.render_status()
         elif turn.action_trigger == "scope":
-            self.ui.write(_scope_panel(self.scope_document), target="discuss")
+            self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document), target="discuss")
 
     async def handle_live_message(self, text: str) -> None:
         """Handle a live message from the user during execution."""
@@ -2311,7 +2312,7 @@ class EngagementFlow:
                 await self._handle_resume(arg)
             return True
         if command == "/help":
-            self.ui.write(_help_table())
+            self._present_structured(_help_table(), _help_markdown())
             return True
         if command == "/research":
             if self.scope_document is None:
@@ -2372,7 +2373,7 @@ class EngagementFlow:
             await self._handle_report(arg)
             return True
         if command == "/usage":
-            self.ui.write(_usage_table(self.usage))
+            self._present_structured(_usage_table(self.usage), _usage_markdown(self.usage))
             return True
         if command == "/calls":
             await self._handle_calls(arg)
@@ -2387,7 +2388,7 @@ class EngagementFlow:
             if self.scope_document is None:
                 self.ui.write(Text("No engagement is loaded.", style="dim"))
             else:
-                self.ui.write(_scope_panel(self.scope_document))
+                self._present_structured(_scope_panel(self.scope_document), _scope_markdown(self.scope_document))
             return True
         if command in ("/permissions", "/whitelist", "/rules"):
             await self._handle_permissions(arg)
@@ -2813,18 +2814,9 @@ class EngagementFlow:
         if not rows:
             self.ui.write(Text("No LLM calls recorded for this session yet.", style=palette.DIM))
             return
-        table = Table(title=f"LLM calls (last {len(rows)})", box=box.SIMPLE, expand=True)
-        table.add_column("Time")
-        table.add_column("Agent")
-        table.add_column("Purpose")
-        table.add_column("Model")
-        table.add_column("Status")
-        table.add_column("In", justify="right")
-        table.add_column("Out", justify="right")
-        table.add_column("Cache", justify="right")
-        table.add_column("ms", justify="right")
-        for row in rows:
-            table.add_row(
+        headers = ["Time", "Agent", "Purpose", "Model", "Status", "In", "Out", "Cache", "ms"]
+        call_rows = [
+            [
                 row.started_at.strftime("%H:%M:%S"),
                 row.agent,
                 row.purpose or "-",
@@ -2834,8 +2826,18 @@ class EngagementFlow:
                 str(row.output_tokens or 0),
                 str(row.cache_read_tokens or 0),
                 str(row.duration_ms or 0),
-            )
-        self.ui.write(table)
+            ]
+            for row in rows
+        ]
+        table = Table(title=f"LLM calls (last {len(rows)})", box=box.SIMPLE, expand=True)
+        for header, index in zip(headers, range(len(headers)), strict=True):
+            table.add_column(header, justify="right" if index >= 5 else "left")
+        for call_row in call_rows:
+            table.add_row(*call_row)
+        self._present_structured(
+            table,
+            f"### LLM calls (last {len(rows)})\n\n" + _md_table(headers, call_rows, right=frozenset(range(5, 9))),
+        )
 
     async def _handle_sessions(self, arg: str) -> None:
         """List recent sessions, newest first."""
@@ -2973,6 +2975,17 @@ class EngagementFlow:
             logger.exception("Failed to persist config")
             self.ui.write(Text("Saved for this run, but config.toml could not be written.", style=palette.WARNING))
 
+    def _uses_markdown_tables(self) -> bool:
+        """Return whether this UI renders structured commands as GFM tables."""
+        return bool(getattr(self.ui, "markdown_tables", False))
+
+    def _present_structured(self, renderable: object, markdown: str, *, target: str = "discuss") -> None:
+        """Write a Rich renderable, or GFM when the Desktop UI is attached."""
+        if self._uses_markdown_tables():
+            self.ui.write_markdown(markdown, target=target)
+            return
+        self.ui.write(renderable, target=target)
+
     async def render_status(self) -> None:
         """Show coverage, scope counts, findings, and phase."""
         coverage = await self.repositories.coverage.list_for_session(self.session_id)
@@ -2981,30 +2994,31 @@ class EngagementFlow:
         findings = await self.repositories.findings.list_for_session(self.session_id)
 
         await self._render_matrix()
+        headers = ["Status", "Target", "Phase", "Reason"]
+        coverage_rows = [
+            [record.status, record.target, record.phase, record.reason[:80]]
+            for record in coverage
+        ] or [["(none)", "-", "-", "-"]]
         table = Table(title="Coverage", box=box.SIMPLE, expand=True)
-        table.add_column("Status")
-        table.add_column("Target")
-        table.add_column("Phase")
-        table.add_column("Reason")
-        if coverage:
-            for record in coverage:
-                table.add_row(record.status, record.target, record.phase, record.reason[:80])
-        else:
-            table.add_row("(none)", "-", "-", "-")
-        self.ui.write(table)
-        self.ui.write(
-            Text(
-                f"phase {self.phase} · findings {len(findings)} · scope allow/deny "
-                f"{scope.get('allow', 0)}/{scope.get('deny', 0)} · actions "
-                f"{', '.join(f'{key}={value}' for key, value in sorted(actions.items())) or 'none'}",
-                style="dim",
-            )
+        for header in headers:
+            table.add_column(header)
+        for coverage_row in coverage_rows:
+            table.add_row(*(str(cell) for cell in coverage_row))
+        self._present_structured(table, "### Coverage\n\n" + _md_table(headers, coverage_rows))
+        summary = (
+            f"phase {self.phase} · findings {len(findings)} · scope allow/deny "
+            f"{scope.get('allow', 0)}/{scope.get('deny', 0)} · actions "
+            f"{', '.join(f'{key}={value}' for key, value in sorted(actions.items())) or 'none'}"
         )
+        if self._uses_markdown_tables():
+            self.ui.write_markdown(_md_cell(summary))
+        else:
+            self.ui.write(Text(summary, style="dim"))
         self._refresh_status(len(findings))
 
     async def _render_matrix(self) -> None:
         """Render the framework test matrix: per-section pass/fail/N-A status."""
-        _, _, catalog = await self._testing_framework_catalog()
+        framework, version, catalog = await self._testing_framework_catalog()
         if not catalog:
             return
         outcomes = {
@@ -3025,6 +3039,12 @@ class EngagementFlow:
             bucket = counts.setdefault(sec_key, {name: 0 for name in statuses})
             bucket[outcomes.get(test.test_ref, "pending")] += 1
 
+        headers = ["Section", *[name.capitalize() for name in statuses]]
+        matrix_rows = [
+            [section_labels[sec], *[counts[sec][name] for name in statuses]]
+            for sec in sections
+        ]
+        matrix_rows.append(["Total", *[sum(counts[sec][name] for sec in sections) for name in statuses]])
         table = Table(
             title=f"Framework matrix — {framework} v{version}",
             box=box.SIMPLE,
@@ -3035,10 +3055,17 @@ class EngagementFlow:
         table.add_column("Section", style=palette.FOREGROUND)
         for name in statuses:
             table.add_column(name.capitalize(), justify="right")
-        for sec in sections:
-            table.add_row(section_labels[sec], *(str(counts[sec][name]) for name in statuses))
-        table.add_row("Total", *(str(sum(counts[s][name] for s in sections)) for name in statuses), style=palette.FOREGROUND)
-        self.ui.write(table)
+        for index, matrix_row in enumerate(matrix_rows):
+            cells = [str(cell) for cell in matrix_row]
+            if index == len(matrix_rows) - 1:
+                table.add_row(*cells, style=palette.FOREGROUND)
+            else:
+                table.add_row(*cells)
+        self._present_structured(
+            table,
+            f"### Framework matrix — {_md_cell(framework)} v{_md_cell(version)}\n\n"
+            + _md_table(headers, matrix_rows, right=frozenset(range(1, len(headers)))),
+        )
 
     # -- helpers -------------------------------------------------------------
 
@@ -3566,12 +3593,36 @@ def _resume_panel(session, engagement, research_row, research_steps, testing_pro
     return Panel(body, title="Resumed Session", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
 
 
+def _md_cell(value: object) -> str:
+    """Redact a dynamic value and escape pipes and newlines so a GFM row stays intact."""
+    text = redact("" if value is None else str(value))
+    text = text.replace("\\", "\\\\").replace("|", "\\|")
+    return text.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+
+
+def _md_table(headers: Sequence[str], rows: Sequence[Sequence[object]], *, right: frozenset[int] = frozenset()) -> str:
+    """Render a GFM table. Every body cell is redacted and escaped."""
+    head = "| " + " | ".join(headers) + " |"
+    separators = ["---:" if index in right else "---" for index in range(len(headers))]
+    body = ["| " + " | ".join(_md_cell(cell) for cell in row) + " |" for row in rows]
+    return "\n".join([head, "| " + " | ".join(separators) + " |", *body])
+
+
+def _scope_kind_label(kind: str) -> str:
+    """Return the scope-panel label for a target kind."""
+    if kind == "wildcard":
+        return "Subdomains"
+    if kind == "domain":
+        return "Domain"
+    return kind
+
+
 def _scope_panel(document: ScopeDocument) -> Panel:
     body = Text()
     body.append(f"engagement {document.name}\n", style=palette.FOREGROUND)
     body.append(f"default criticality {document.default_criticality}\n", style="dim")
     for target in document.targets:
-        label = "Subdomains" if target.kind == "wildcard" else "Domain" if target.kind == "domain" else target.kind
+        label = _scope_kind_label(target.kind)
         body.append(f"  + {label}: {target.value}", style="")
         if target.criticality != "medium":
             body.append(f" ({target.criticality})", style="dim")
@@ -3581,42 +3632,81 @@ def _scope_panel(document: ScopeDocument) -> Panel:
     return Panel(body, title="Target Scope", box=box.SIMPLE, border_style=palette.BORDER_SUBTLE)
 
 
+def _scope_markdown(document: ScopeDocument) -> str:
+    """Render authorized and excluded targets as a GFM table."""
+    rows: list[list[object]] = [
+        ["+", _scope_kind_label(target.kind), target.value, target.criticality if target.criticality != "medium" else ""]
+        for target in document.targets
+    ]
+    rows.extend(["-", target.kind, target.value, "excluded"] for target in document.excluded)
+    if not rows:
+        rows.append(["", "", "(none)", ""])
+    intro = (
+        f"engagement {_md_cell(document.name)} · default criticality {_md_cell(document.default_criticality)}"
+    )
+    return f"### Target scope\n\n{intro}\n\n" + _md_table(["", "Kind", "Target", "Note"], rows)
+
+
+def _usage_rows(usage: UsageTracker) -> list[tuple[str, str]]:
+    """Return the usage metrics shown by both the Rich table and the Markdown table."""
+    return [
+        ("Requests", str(usage.requests)),
+        ("Input tokens", str(usage.input_tokens)),
+        ("Output tokens", str(usage.output_tokens)),
+        ("Cache-read tokens", str(usage.cache_read_tokens)),
+        ("Cache-write tokens", str(usage.cache_write_tokens)),
+        ("Cache-hit ratio", f"{usage.cache_hit_ratio:.1%}"),
+    ]
+
+
 def _usage_table(usage: UsageTracker) -> Table:
     table = Table(title="Usage (this run)", box=box.SIMPLE, expand=True, border_style=palette.BORDER_SUBTLE)
     table.add_column("Metric", style=palette.FOREGROUND)
     table.add_column("Value", justify="right")
-    table.add_row("Requests", str(usage.requests))
-    table.add_row("Input tokens", str(usage.input_tokens))
-    table.add_row("Output tokens", str(usage.output_tokens))
-    table.add_row("Cache-read tokens", str(usage.cache_read_tokens))
-    table.add_row("Cache-write tokens", str(usage.cache_write_tokens))
-    table.add_row("Cache-hit ratio", f"{usage.cache_hit_ratio:.1%}")
+    for metric, value in _usage_rows(usage):
+        table.add_row(metric, value)
     return table
+
+
+def _usage_markdown(usage: UsageTracker) -> str:
+    """Render this run's token and cache totals as a GFM table."""
+    return "### Usage (this run)\n\n" + _md_table(["Metric", "Value"], _usage_rows(usage), right=frozenset({1}))
+
+
+_HELP_ROWS: tuple[tuple[str, str], ...] = (
+    ("/research", "Plan and execute target reconnaissance"),
+    ("/test", "Plan and run the framework testing matrix"),
+    ("/report [path]", "Save penetration testing report to disk"),
+    ("/compact", "Compact history when context grows large (500k+ tokens)"),
+    ("/stop", "Call off the active testing or research pass"),
+    ("/rerun", "Rerun research and testing from the beginning"),
+    ("/status", "Coverage, scope, action/denial counts, phase"),
+    ("/scope", "Show authorized targets"),
+    ("/permissions [ask|auto|configured]", "Show or set the permission preset"),
+    ("/mode [interactive|auto]", "Show or set the autonomy mode"),
+    ("/model [id]", "Pick a model (and thinking level), or set one directly"),
+    ("/thinking [level]", "Pick or set the thinking level"),
+    ("/usage", "Tokens and cache-hit ratio for this run"),
+    ("/calls [n]", "Recent LLM calls from the audit log (default 20)"),
+    ("/sessions [n]", "List past sessions"),
+    ("/resume <#|id>", "Resume a prior session and offer to continue its run"),
+    ("/help", "Show this help"),
+    ("/exit", "Exit"),
+)
 
 
 def _help_table() -> Table:
     table = Table(title="Commands", box=box.SIMPLE, expand=True, border_style=palette.BORDER_SUBTLE)
     table.add_column("Command", style=palette.ACCENT)
     table.add_column("Purpose")
-    table.add_row("/research", "Plan and execute target reconnaissance")
-    table.add_row("/test", "Plan and run the framework testing matrix")
-    table.add_row("/report [path]", "Save penetration testing report to disk")
-    table.add_row("/compact", "Compact history when context grows large (500k+ tokens)")
-    table.add_row("/stop", "Call off the active testing or research pass")
-    table.add_row("/rerun", "Rerun research and testing from the beginning")
-    table.add_row("/status", "Coverage, scope, action/denial counts, phase")
-    table.add_row("/scope", "Show authorized targets")
-    table.add_row("/permissions [ask|auto|configured]", "Show or set the permission preset")
-    table.add_row("/mode [interactive|auto]", "Show or set the autonomy mode")
-    table.add_row("/model [id]", "Pick a model (and thinking level), or set one directly")
-    table.add_row("/thinking [level]", "Pick or set the thinking level")
-    table.add_row("/usage", "Tokens and cache-hit ratio for this run")
-    table.add_row("/calls [n]", "Recent LLM calls from the audit log (default 20)")
-    table.add_row("/sessions [n]", "List past sessions")
-    table.add_row("/resume <#|id>", "Resume a prior session and offer to continue its run")
-    table.add_row("/help", "Show this help")
-    table.add_row("/exit", "Exit")
+    for command, purpose in _HELP_ROWS:
+        table.add_row(command, purpose)
     return table
+
+
+def _help_markdown() -> str:
+    """Render the command list as a GFM table."""
+    return "### Commands\n\n" + _md_table(["Command", "Purpose"], _HELP_ROWS)
 
 
 def _extract_user_message_from_audit(request_payload: str, *, agent: str) -> str | None:

@@ -1,8 +1,8 @@
 # Dylen Rift
 
-A locally running, console-based pentesting suite that performs a full penetration test in front of the learner — and teaches the techniques as it works.
+A locally running Desktop pentesting app that performs a full penetration test in front of the learner — and teaches the techniques as it works.
 
-It is a **terminal app**, in the same class as Claude Code or Gemini CLI: the console (Rich + Textual) is the interface, and there is nothing to open in a browser. A web dashboard is planned for a later milestone (M4).
+Dylen Rift is a **Desktop application**: an Electron + React frontend over a Python backend. `make dev` launches that Desktop app. `make cli` launches the legacy Textual terminal UI.
 
 ---
 
@@ -60,9 +60,9 @@ setting `COMPOSE_PROFILES=` (empty) in `.env`. Directly:
 Stop with `Ctrl-C`, or `make dev-stop` from another shell.
 
 - **Watch the browser:** open <http://localhost:6080/vnc.html> (noVNC). Chromium exposes CDP on `9222` for the Playwright tool.
-- **OrbStack (macOS, supported):** Dylen Rift is a console app, so there is no web UI for it — `make up` attaches the console to your terminal. OrbStack additionally exposes Juice Shop at <http://juice-shop.dylen-pt.orb.local> and noVNC at <http://browser.dylen-pt.orb.local>. Full guidance in [`HOWTO.md`](HOWTO.md).
+- **OrbStack (macOS, supported):** `make up` attaches the container console to your terminal. The primary UI is the Desktop app (`make dev`). OrbStack additionally exposes Juice Shop at <http://juice-shop.dylen-pt.orb.local> and noVNC at <http://browser.dylen-pt.orb.local>. Full guidance in [`HOWTO.md`](HOWTO.md).
 
-### Local console
+### Desktop app
 
 ```bash
 make install
@@ -70,11 +70,17 @@ docker compose up -d postgres   # database only
 make dev
 ```
 
+### Legacy terminal UI
+
+```bash
+make cli
+```
+
 ### Debug (VS Code)
 
 Use the provided `.vscode` launch configs:
 
-- **Python: Local CLI** — debug the console app against the local `uv` environment.
+- **Python: Local CLI** — debug the legacy Textual UI against the local `uv` environment.
 - **Docker: attach (debugpy)** — builds `docker-compose.debug.yml`, waits for the debugger, then attaches on `5678`.
 - **Docker: production (no debug)** — starts the Compose stack and opens noVNC.
 
@@ -129,8 +135,9 @@ Skill content is guidance only — ScopeGate, permissions, and the destructive-a
 | Command | Purpose |
 |---|---|
 | `make install` | Sync dependencies (`uv sync --all-extras`) |
-| `make dev` | Run the console app locally |
-| `make run` | Install then run |
+| `make dev` | Run the Desktop app locally |
+| `make cli` | Run the legacy Textual terminal UI |
+| `make run` | Install dependencies, then run the Desktop app |
 | `make dev-stop` | Stop Compose services |
 | `make fix` | Ruff fix + format + lint |
 | `make lint` | `ruff check .` |

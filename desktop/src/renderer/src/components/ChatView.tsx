@@ -221,7 +221,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ draft, onDraftConsumed, inpu
               return <article key={message.id} className="transcript-message message-agent step-result-message"><div className="message-meta"><div className="message-avatar" aria-hidden="true"><img src={dylenLogo} alt="" /></div><time>{message.timestamp}</time></div>{message.actionId != null ? <button type="button" className="message-bubble step-result-button" onClick={() => onOpenActivity(message.actionId!)} title="Show this step in Activity" aria-label={`Show step ${message.ordinal}: ${message.title} in Activity`}>{content}</button> : <div className="message-bubble step-result-button">{content}</div>}</article>;
             }
             // Thinking remains open until its response arrives, then defaults closed.
-            const thinkingOpen = openThinkingMap[message.id] ?? true;
+            const thinkingOpen = openThinkingMap[message.id] ?? !message.text;
             const speaker = message.sender === 'user' ? 'You' : message.sender === 'coach' ? 'Mentor' : message.sender === 'system' ? 'System' : 'Dylen Rift';
             return (
             <article key={message.id} className={`transcript-message message-${message.sender}`} aria-label={`Message from ${speaker}`}>

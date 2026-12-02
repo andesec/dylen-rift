@@ -18,11 +18,11 @@ Make **Dylen Rift** immediately reliable and pleasant to use as a **Desktop pent
 | # | Decision | Status | Implemented | Verified |
 |---|---|---|---|---|
 | D1 | Keep native OS approval dialogs (`trusted_decision_request`) untouched as the main-process security boundary | Agreed | — | — |
-| D2 | Fix `_render_matrix()` `NameError`, `drive_terminal_job()` crash, thinking stream O(n²) IPC flood, and expanded-by-default `Thoughts` blocks | Proposed | No | Not yet |
-| D3 | Declare Desktop (Electron + React) as the primary surface in `README.md`, `AGENTS.md`, and `agent/plan.md`; mark Textual TUI as legacy/secondary | Proposed | No | Not yet |
-| D4 | Make `app/providers/catalog.py` the single source of truth for model metadata and reasoning ladders; remove duplicate catalogs in `desktop_bridge.py` and `App.tsx` | Proposed | No | Not yet |
-| D5 | Render `/status`, `/usage`, `/scope`, and `/help` as clean Markdown in Desktop mode instead of 120-column Rich ASCII tables | Proposed | No | Not yet |
-| D6 | Stop auto-opening `TerminalDock` on routine live jobs (auto-open only on genuine `manualHandoff`); group `Policy`, `Terminal`, and `Files` under a compact TitleBar menu; default new sessions to `experience = "learning"` | Proposed | No | Not yet |
+| D2 | Fix `_render_matrix()` `NameError`, `drive_terminal_job()` crash, thinking stream O(n²) IPC flood, and expanded-by-default `Thoughts` blocks | Implemented in code; live behavior unverified | Yes | Not yet |
+| D3 | Declare Desktop (Electron + React) as the primary surface in `README.md`, `AGENTS.md`, and `agent/plan.md`; mark Textual TUI as legacy/secondary | Implemented in code; live behavior unverified | Yes | Not yet |
+| D4 | Make `app/providers/catalog.py` the single source of truth for model metadata and reasoning ladders; remove duplicate catalogs in `desktop_bridge.py` and `App.tsx` | Implemented in code; live behavior unverified | Yes | Not yet |
+| D5 | Render `/status`, `/usage`, `/scope`, `/help`, and `/calls` as clean Markdown in Desktop mode instead of 120-column Rich ASCII tables | Implemented in code; live behavior unverified | Yes | Not yet |
+| D6 | Stop auto-opening `TerminalDock` on routine live jobs (auto-open only on genuine `manualHandoff`); group `Policy`, `Terminal`, and `Files` under a compact TitleBar menu; default new sessions to `experience = "learning"` | Implemented in code; live behavior unverified | Yes | Not yet |
 
 ---
 
