@@ -23,10 +23,10 @@ Dylen Rift is being built as a lightweight cross-platform desktop application ta
 
 ### Five synchronized workbench surfaces
 - **Chat Composer:** Multi-thread strategy chat with thread branching, file/artifact uploads, `/` product skill invocation, `@` live workbench mentions, model/mode controls, and live prompt cache-hit telemetry.
-- **Shared Human + AI Terminal:** Visible built-in terminal with structured command cards, inline flag explanations, and instant 1-keystroke human preemption (`Esc` or typing).
-- **Live Interactive Browser Pane:** Containerized Playwright/Chromium live view with seamless **Take Browser Control / Hand Back** for MFA and complex login flows.
-- **HTTP Inspector & Request Repeater:** Embedded MITM HTTP/WebSocket proxy with per-engagement ephemeral CA, request editing/diffing, and optional upstream forwarding to Burp Suite or Caido.
-- **Live Attack & Pivot Graph:** Interactive map of discovered hosts, endpoints, credentials, sessions, and active pivot routes (`ligolo-ng` / `chisel`).
+- **Shared Terminal:** Visible built-in terminal shared by human and agent, with structured Command Cards, inline Flag Dissector explanations, and instant 1-keystroke human preemption (`Esc` or typing).
+- **Live Browser Pane:** Containerized Playwright/Chromium live view with seamless **Take Browser Control / Hand Back** for MFA and complex login flows.
+- **HTTP Inspector & Repeater:** Embedded MITM HTTP/WebSocket proxy with per-engagement ephemeral CA, request editing/diffing, and optional upstream forwarding to Burp Suite or Caido.
+- **Attack & Pivot Graph:** Interactive map of discovered hosts, endpoints, credentials, sessions, and active pivot routes (`ligolo-ng` / `chisel`).
 
 ---
 

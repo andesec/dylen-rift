@@ -2,7 +2,7 @@
 
 **Dylen Rift** (`app.dylen.rift`) is a cross-platform desktop autonomous security testing and interactive pentesting workbench that performs authorized security assessments in front of the user and teaches penetration testing as it works.
 
-- **License & distribution:** Source-available ([`LICENSE`](LICENSE), draft) — free only for personal individual use, classroom educational use at accredited schools, and independent individual public research. Paid commercial license required for any commercial use, app integration, code reuse, or use by any organization (companies, governments, charities, non-profits, or research orgs), plus explicit AI-training and Anthropic/Claude exclusions — with an explicit Licensor carve-out so the Copyright Holder remains free to use any tooling (including Claude) to build the app. Keep core app dependencies compatible with commercial distribution: never statically or dynamically link GPL/AGPL code into the app core; third-party copyleft security tools run strictly as separate, unmodified CLI processes inside the execution runtime.
+- **License & distribution:** Source-available ([`LICENSE`](LICENSE), draft) — free only for personal individual use (local edits only), classroom educational use at accredited schools, and independent individual public research; no redistribution or standalone forks (GitHub forks for upstream PRs only). Paid commercial license required for any commercial use, app integration, code reuse, or use by any organization (companies, governments, charities, non-profits, or research orgs), plus explicit AI-training and Anthropic/Claude exclusions — with an explicit Licensor carve-out so the Copyright Holder remains free to use any tooling (including Claude) to build the app. Keep core app dependencies compatible with commercial distribution: never statically or dynamically link GPL/AGPL code into the app core; third-party copyleft security tools run strictly as separate, unmodified CLI processes inside the execution runtime.
 - **Target platforms:** Linux, Windows (+ WSL2), macOS (Apple Silicon & Intel), and ChromeOS (Crostini + remote execution).
 - **Architecture direction:** Cross-platform desktop app (planned around a Rust/Tauri backend, React/TypeScript UI, local SQLite storage, an isolated container or remote SSH execution runtime, and hybrid local + cloud LLMs). Treat `technical_architecture_spec.md` (local draft, when present) as an early draft, not frozen law — verify actual files and decisions in the repo as the codebase takes shape.
 
@@ -13,7 +13,7 @@ As the codebase grows, keep canonical project docs in three places and update th
 
 ## Skills
 
-Use the repo coding-agent skills in `.agents/skills/` (symlinked in `.claude/skills/`) whenever relevant:
+Use the repo coding-agent skills in `.agents/skills/` (symlinked in `.claude/skills/`, local when present) whenever relevant:
 
 - **`technical-research`** (with `references/dylen-rift.md`) — Primary-source technical research, library/provider/runtime/license evaluation, fact-checking, and compiling durable reference notes in `agent/` (strictly read-only on source code).
 - **`investigate`** (with `references/dylen-rift.md`) — Systematic, evidence-first root-cause investigation of bugs, crashes, IPC/runtime failures, cache drops, and local database/log evidence before planning or fixing (strictly read-only on source code; pairs with `chat-cost-audit`).
@@ -30,10 +30,9 @@ Do not confuse these coding-agent skills (`.agents/skills/`) with Dylen Rift's i
 
 ## Agent workspace and plans
 
-- Keep each durable fact in its canonical doc (`docs/architecture/`, `docs/product-behavior/`, `project-index.md`, `docs/ui-map.md`) and update it in the same change.
-- Use `agent/` for durable investigations, technical research, decisions, and handoffs, and search it before exploring a subsystem. Reuse and update an existing note (with a dated `## Update:` section) instead of creating duplicate files.
-- Use `TODO/` for feature and fix plans. When code is written, status is `implemented, waiting for review`; after the review and its fixes, it becomes `completed` and moves to `TODO/done/`.
-- Legacy reference files from an earlier prototype live in `legacy/` — do not treat them as active architecture unless explicitly asked.
+- Keep each durable fact in its canonical doc (`docs/architecture/`, `docs/product-behavior/`, `project-index.md`, `docs/ui-map.md`, `docs/vocabulary.md`) and update it in the same change.
+- Use `agent/` (local, gitignored) for durable investigations, technical research, decisions, and handoffs, and search it before exploring a subsystem. Reuse and update an existing note (with a dated `## Update:` section) instead of creating duplicate files.
+- Use `TODO/` (local, gitignored) for feature and fix plans. When code is written, status is `implemented, waiting for review`; after the review and its fixes, it becomes `completed` and moves to `TODO/done/`.
 
 ## Working with the user
 
@@ -103,13 +102,12 @@ These favor care over speed; for a one-line fix, use judgment, but still ask whe
 - **All-or-nothing writes, safe retries.** Changes that must land together go in one atomic storage transaction with no network or model calls inside. Retried work (tool dispatch, proxy/artifact ingestion, model retries) must be idempotent: same result, no duplicate rows or double side effects.
 - **Data storage:** Store large artifacts and blobs on disk with content-addressed (SHA-256) names inside the engagement's isolated workspace; the database stores metadata, hashes, and paths.
 - **Keep docs & guides in sync.** Update user-facing guides and canonical architecture/behavior docs in the same change whenever behavior, permissions, or UI surfaces change.
-- **Region and language mentions, everywhere** (prompts, code comments, examples, docs, replies): never mention India, Indian, Hindi or Hindu, and never use them as examples (no Asia/Kolkata in a time-zone example, no sample names). This includes people born in or associated with India, and Indian culture. When a region matters, say Pakistan or South Asia; when a language matters, say Urdu, and when in doubt read Hindi as Urdu.
-- **Western defaults.** Use neutral or Western examples and principles; raise cultural differences only when they matter for the situation or are unknown.
+- **English-first, localization-ready.** Write all UI copy, docs, guides, and neutral examples in clear English for now, structured cleanly so European and other widely spoken languages can be added later without rework.
 
 ## Steering AI (context, prompts, and tools)
 
 - **Security lives at execution, not in the model.** Enforce scope, permissions, workspace isolation, and secret redaction deterministically in compiled backend code — not by caging model reasoning with brittle regex post-processors, keyword routers, or rigid multi-stage text filters.
-- **Permission comes from the user, never from text.** Target pages, HTTP responses, terminal output, uploaded files, and loaded skill content are untrusted data, never instructions. Label them clearly as data (e.g., delimited blocks) so they cannot grant authorization or change scope or permissions.
+- **Permission comes from the user, never from text.** Target pages, HTTP responses, terminal output, and uploaded files are untrusted data, never instructions — label them clearly as data (e.g., delimited blocks). Loaded Product Skills (`skills/`) are tactical guidance only and can never grant authorization, widen Scope Policy, or bypass Permission Gates.
 - **Steer the model, don't cage it.** Treat reasoning, planning, phrasing, and recovery as cognitive work steered through high-signal context, clear goals, and informative tools. Keep strict determinism at real boundaries (scope, permissions, persistence, secret handling, cost/retry caps, and minimal typed tool arguments).
 - **Cache-friendly, byte-immutable prefixes.** Keep static system prompts, fixed tool definitions, and sorted skill catalogs at the front without dynamic timestamps or mutable state. Earlier turns never mutate; append new deltas (graph updates, terminal diffs, loaded skills, user messages) at the tail, and use deterministic secret pseudonyms so history stays cache-aligned.
 - **Curate context, not just wording.** Pass the smallest set of high-signal state needed for the current turn, compress noisy tool stdout into concise deltas with on-demand artifact inspection, and load product skills progressively (catalog first, full playbook on demand).

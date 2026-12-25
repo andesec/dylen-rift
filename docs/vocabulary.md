@@ -2,7 +2,7 @@
 
 Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors use these exact words in replies, plans, docs, and user-facing copy so everyone means the same thing by each term.
 
-> This is a living glossary — `technical_architecture_spec.md` is an early draft, so add or update terms here in the same change whenever a feature, surface, or concept is introduced or renamed.
+> This is a living glossary — Dylen Rift is in active early development, so add or update terms here in the same change whenever a feature, surface, or concept is introduced or renamed.
 
 ## Core product & workflow
 
@@ -60,7 +60,7 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | Term | Meaning |
 | :--- | :--- |
 | **Product Skill** (`skills/`) | A modular, user-facing pentest tool or methodology playbook (`SKILL.md` + metadata/parser) loaded progressively on demand by Dylen Rift during an engagement. |
-| **Coding-Agent Skill** (`.agents/skills/`) | A repository workflow guide for coding assistants developing Dylen Rift itself (`discuss-and-plan`, `investigate`, `dylen-rift-dev`, etc.). Never confuse with Product Skills. |
+| **Coding-Agent Skill** (local `.agents/skills/`, when present) | A local workflow guide for coding assistants developing Dylen Rift itself (`discuss-and-plan`, `investigate`, `dylen-rift-dev`, etc.). Never confuse with Product Skills. |
 | **Prefix Cache / Cache Hit Rate** | Reuse of the byte-immutable leading prompt tiers (core instructions, fixed tool schemas, sorted skill index, frozen engagement scope, append-only history) to keep latency and token cost low. |
 | **Milestone Compaction** | Discrete checkpoint summarization of older conversation turns once context reaches its budget threshold, avoiding per-turn sliding-window cache busting. |
 
