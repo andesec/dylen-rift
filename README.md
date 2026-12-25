@@ -1,175 +1,75 @@
 # Dylen Rift
 
-A locally running Desktop pentesting app that performs a full penetration test in front of the learner — and teaches the techniques as it works.
-
-Dylen Rift is a **Desktop application**: an Electron + React frontend over a Python backend. `make dev` launches that Desktop app.
+**Dylen Rift** (`app.dylen.rift`) is a local-first, cross-platform desktop autonomous security testing and interactive pentesting workbench that runs authorized security assessments transparently in front of you — and teaches penetration testing as it works.
 
 ---
 
-## What it is
+## Dual mission
 
-Dylen Rift runs a real pentest against an **authorized** target and narrates every step, so the learner watches the methodology happen instead of reading about it afterward. The pentest comes first; teaching is how the learner participates in the run.
-
-- **Plan-first, always.** Every run starts with a research plan, then a testing plan, presented before execution. Interactive plans can be approved or edited; auto plans are narrated.
-- **Mentor channel `/coach`.** Ask "why did you do that?" mid-run without stopping it, or inject direction ("also check X") that is promoted into the plan.
-- **Deterministic ScopeGate.** Scope decisions are fail-closed and live outside the model — no tool call runs against an out-of-scope target.
-- **Evidence & coverage.** Findings link to concrete observations (`EvidenceRecord`); tested/clean/skipped/blocked coverage drives `/status`.
-- **Frameworks.** OWASP WSTG (v5 dev + v4.2), OWASP Top 10/ASVS/API Top 10, and MITRE ATT&CK + ATLAS.
-- **Skills.** Reusable pentest playbooks in the industry-standard Agent Skills format (`SKILL.md` + YAML frontmatter).
-- **Provider choice.** OpenCode Go is primary; Zen, PydanticAI-native, and local models are secondary. Prefix caching is first-class and cache-hit rate surfaces in `/usage`. The user selects the model.
-- **Docker-first runtime.** The app, a watchable browser, and Postgres run together via Compose.
-
-The full design lives in [`agent/plan.md`](agent/plan.md).
+1. **Glass-Box Autonomous Pentesting Workbench:** Run real end-to-end security assessments — reconnaissance, enumeration, web/API and browser UI testing, network/AD exploitation, multi-subnet pivoting, deterministic proof-of-concept verification, and reporting — with every terminal command, browser click, and HTTP request visible and interruptible.
+2. **Learn Penetration Testing As You Go:** Built-in learning tools right inside the production workbench, including a live **3-Mode Autonomy Slider (`Learn` / `Co-Pilot` / `Autonomous`)**, inline command & flag explanations, **Reasoning Cards** mapped to OWASP WSTG and MITRE ATT&CK, and local **Practice Labs** (OWASP Juice Shop, OWASP crAPI, and a multi-subnet Pivot Mini-Lab).
 
 ---
 
-## Requirements
+## Workbench & architecture overview
 
-- Python 3.12+ and [`uv`](https://docs.astral.sh/uv/)
-- [Docker](https://docs.docker.com/get-docker/) with Compose — on macOS, [OrbStack](https://orbstack.dev/) is the supported runtime
-- [Make](https://www.gnu.org/software/make/)
+Dylen Rift is being built as a lightweight cross-platform desktop application targeting **Linux, Windows (+ WSL2), macOS (Apple Silicon & Intel), and ChromeOS (Crostini + Remote Runner)**.
 
----
+### Core stack direction
+- **Desktop shell & trusted control core:** Tauri v2 (Rust backend) + React / TypeScript UI
+- **Local storage & knowledge graph:** Embedded SQLite + content-addressed (SHA-256) workspace artifacts
+- **Unified execution runtime:** One persistent, OS-isolated runtime supporting **Local Persistent Container** (Docker / Podman / OrbStack / WSL2), **Remote Container Host**, or **Direct Remote SSH Server**
+- **Hybrid AI plane:** On-device local models (`llama.cpp`, Ollama, MLX) and cloud frontier APIs with 4-tier byte-immutable prefix caching and outbound secret scrubbing
 
-## Setup
-
-```bash
-cp .env.example .env   # then set OPENCODE_API_KEY
-make install
-```
-
-`.env` is gitignored; only `.env.example` is tracked. `.env` is loaded by `make dev` and mounted into the app container.
-
----
-
-## Running
-
-### Docker (Postgres + watchable browser + Juice Shop + app)
-
-One command builds and starts everything (including the OWASP Juice Shop practice
-target on <http://localhost:3000>) and attaches the app console:
-
-```bash
-make up
-```
-
-Juice Shop is on by default via the `juice-shop` Compose profile; disable it by
-setting `COMPOSE_PROFILES=` (empty) in `.env`. Directly:
-`docker compose up --build --attach app`.
-
-Stop with `Ctrl-C`, or `make dev-stop` from another shell.
-
-- **Watch the browser:** open <http://localhost:6080/vnc.html> (noVNC). Chromium exposes CDP on `9222` for the Playwright tool.
-- **OrbStack (macOS, supported):** `make up` attaches the container console to your terminal. The primary UI is the Desktop app (`make dev`). OrbStack additionally exposes Juice Shop at <http://juice-shop.dylen-pt.orb.local> and noVNC at <http://browser.dylen-pt.orb.local>. Full guidance in [`HOWTO.md`](HOWTO.md).
-
-### Desktop app
-
-```bash
-make install
-docker compose up -d postgres   # database only
-make dev
-```
-
-### Debug (VS Code)
-
-Use the provided `.vscode` launch configs:
-
-- **Python: Local CLI** — debug the Python backend against the local `uv` environment.
-- **Docker: attach (debugpy)** — builds `docker-compose.debug.yml`, waits for the debugger, then attaches on `5678`.
-- **Docker: production (no debug)** — starts the Compose stack and opens noVNC.
+### Five synchronized workbench surfaces
+- **Chat Composer:** Multi-thread strategy chat with thread branching, file/artifact uploads, `/` product skill invocation, `@` live workbench mentions, model/mode controls, and live prompt cache-hit telemetry.
+- **Shared Human + AI Terminal:** Visible built-in terminal with structured command cards, inline flag explanations, and instant 1-keystroke human preemption (`Esc` or typing).
+- **Live Interactive Browser Pane:** Containerized Playwright/Chromium live view with seamless **Take Browser Control / Hand Back** for MFA and complex login flows.
+- **HTTP Inspector & Request Repeater:** Embedded MITM HTTP/WebSocket proxy with per-engagement ephemeral CA, request editing/diffing, and optional upstream forwarding to Burp Suite or Caido.
+- **Live Attack & Pivot Graph:** Interactive map of discovered hosts, endpoints, credentials, sessions, and active pivot routes (`ligolo-ng` / `chisel`).
 
 ---
 
-## Live terminal and request rate
+## Security-first design
 
-Approved commands run in an isolated terminal dock under Discuss and Activity;
-hiding it never stops the job. Take control stages your input (text or a
-secret reference), Return to agent gives input back — a separate confirmation
-is always asked before anything is sent.
+Security boundaries are enforced deterministically in compiled backend code — never delegated solely to LLM prompts:
 
-Every target request shares the engagement's rate (e.g. `1 request/second`),
-shown in the header with a live queue and confirmed/reserved/uncertain budget
-counts. The total budget (`max_auto_requests`, default 50) is configurable
-per engagement in `engagement.yaml`. Tools that cannot be paced pause with a
-native dialog: use the supported alternative, skip, or run once without the
-rate cap where scope still allows it.
-
-Limits worth knowing: the controlled browser does not relay WebSocket traffic
-(connections close with recorded blocked coverage; ping/pong/close frames are
-never counted), and target execution needs the native Desktop app —
-the Dockerized app container cannot own the host Docker socket.
-
----
-
-## Skills
-
-Skill packs follow the Agent Skills standard: a directory containing `SKILL.md` with YAML frontmatter, plus optional bundled resources (references, scripts, assets).
-
-```markdown
----
-name: sql-injection
-description: Detect and confirm SQL injection in authorized web targets ...
-license: MIT
-metadata:
-  framework: OWASP-WSTG
-  refs: [WSTG-INPV-05]
----
-```
-
-- **Bundled packs:** `skills/`
-- **User packs:** `~/.dylen-pt/skills/` (take precedence on name clash)
-- **Progressive disclosure:** only name + description enter the prompt catalog; the body and resources are read on demand.
-
-Skill content is guidance only — ScopeGate, permissions, and the destructive-action ceiling still gate every action a skill suggests.
-
----
-
-## Commands
-
-| Command | Purpose |
-|---|---|
-| `make install` | Sync dependencies (`uv sync --all-extras`) |
-| `make dev` | Run the Desktop app locally |
-| `make run` | Install dependencies, then run the Desktop app |
-| `make dev-stop` | Stop Compose services |
-| `make fix` | Ruff fix + format + lint |
-| `make lint` | `ruff check .` |
-| `make format` / `make format-check` | Format / check formatting |
-| `make typecheck` | `mypy .` |
-| `make test` | `pytest` (skips when no tests are collected) |
-| `make cl` / `make clean` | Clean logs / caches and build artifacts |
-| `make up` | Build and run everything in Docker (Postgres + browser + app console) |
-| `make docker-build` / `make docker-up` | Build the image / start browser + Postgres in the background |
-| `make docker-run` / `make docker-shell` | Run the console app in Docker / shell into the image |
-| `make security-sca` | Snyk SCA scan |
-| `make security-sast` | Bandit + Semgrep SAST scans |
-| `make gp` | Git add + commit + push (`m="message"`) |
-
----
-
-## Environment variables
-
-| Variable | Purpose |
-|---|---|
-| `OPENCODE_API_KEY` | OpenCode Go provider key (primary model provider) |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `POSTGRES_PORT` | Postgres credentials and port |
-| `VNC_PORT` | noVNC port for the watchable browser (default `6080`) |
-| `CDP_PORT` | DevTools Protocol port (default `9222`) |
-| `CDP_HOST` | Browser host for the app (`browser` under Compose, `127.0.0.1` locally) |
-| `HEADLESS` | Run the browser headless (default `false`) |
-| `COMPOSE_PROFILES` | Compose profiles to start; defaults to `juice-shop`. Set empty to skip Juice Shop. |
-| `JUICE_SHOP_PORT` | Host port for Juice Shop (default `3000`) |
-
-Compose sets `DYLEN_PT_DATABASE_URL` on the app service to reach Postgres.
+- **Fail-closed Scope Policy:** Default-deny target validation with DNS-rebinding protection; out-of-scope requests are blocked automatically.
+- **Progressive Permission Gate:** Risk-tiered approvals (`Allow Once`, `Allow in This Engagement`, `Allow Always (In-Scope)`, `Edit / Deny`) with instant revocation.
+- **Strict Per-Engagement Isolation:** OS-level workspace, UID, browser profile, and memory isolation prevent cross-engagement leakage.
+- **Keychain Vault & Secret Scrubber:** API keys, SSH keys, and target credentials stay in the OS keychain (never plaintext on disk) and are deterministically redacted before logs or cloud LLM calls, with a per-engagement **Strict On-Device AI Only** lock.
+- **Stateless Deterministic PoC Verifier:** Separates confirmed findings (backed by reproducible oracles and SHA-256 evidence artifacts) from unverified hypotheses.
 
 ---
 
 ## Authorized use only
 
-Dylen Rift is an offensive security tool. Only run it against systems you **own or have explicit written authorization to test**. ScopeGate is fail-closed and default-deny; do not weaken or bypass it. Prefer non-destructive, evidence-preserving testing, and never exfiltrate data beyond the minimum needed to evidence a finding.
+Dylen Rift is an offensive security workbench. Use it **only against systems you own or have explicit written authorization to test** (or inside the bundled local Practice Labs). Never weaken or bypass scope enforcement, permission gates, or engagement isolation.
 
 ---
 
-## Status
+## Licensing
 
-Under active development. The plan, container stack, VS Code configs, Makefile, and the Agent Skills loader are in place; the provider layer, agent core, ScopeGate, storage, and tool layer are built out per the milestones in [`agent/plan.md`](agent/plan.md).
+Dylen Rift is **source-available** (not OSI open source) — see [`LICENSE`](LICENSE):
+- **Free uses (strictly limited):** Personal individual use (local edits only), classroom educational use at accredited schools, and independent individual public research (not on behalf of any organization).
+- **No redistribution or standalone forks:** Redistributing, mirroring, or publishing modified versions/builds is prohibited (GitHub forks are permitted solely to submit Pull Requests upstream).
+- **Paid commercial license required:** Commercial use, app integration, code reuse, and any use by organizations — including companies, governments, charities, non-profits, and research organizations.
+- **AI training & Anthropic exclusion:** AI training/scraping and third-party Anthropic/Claude use are prohibited (with an explicit Copyright Holder carve-out so the author remains free to use any development tooling to build Dylen Rift).
+
+*(The current `LICENSE` file is a working draft to be finalized with legal counsel before public commercial release.)*
+
+---
+
+## Contributing
+
+Pull requests for bug fixes, improvements, and new features are welcome, provided they fit the project's direction and are clearly described (what the change does, why it makes sense, and how you verified it). Before contributing, check [`AGENTS.md`](AGENTS.md) and [`docs/vocabulary.md`](docs/vocabulary.md) for project conventions and safety boundaries.
+
+---
+
+## Project status & documentation
+
+Dylen Rift is in active early development.
+
+- **Domain & UI vocabulary:** [`docs/vocabulary.md`](docs/vocabulary.md)
+- **Agent & contributor rules:** [`AGENTS.md`](AGENTS.md)
+- **License:** [`LICENSE`](LICENSE)

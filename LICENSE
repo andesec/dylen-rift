@@ -1,0 +1,165 @@
+Dylen Rift Source-Available License 1.0 (Draft — review with legal counsel before public commercial release)
+
+Copyright (c) 2026 Andesec (Dylen Rift)
+All rights reserved except as expressly granted below.
+
+================================================================================
+1. DEFINITIONS
+================================================================================
+
+"Licensor" (or "Copyright Holder") means Andesec and the author(s) holding
+copyright in the Software.
+
+"Software" means the Dylen Rift source code, compiled binaries, documentation,
+built-in product skills, templates, assets, and accompanying materials in this
+repository.
+
+"Organization" means any company, corporation, partnership, startup, sole
+proprietorship operating commercially, government, government agency, military
+or intelligence body, charity, non-profit, foundation, trade association, or
+public or private research organization.
+
+"Commercial License" means a separate written license agreement purchased from
+and signed by the Licensor.
+
+================================================================================
+2. PERMITTED FREE USES (STRICTLY LIMITED)
+================================================================================
+
+Subject to Section 3 and Section 4, the Licensor grants you a non-exclusive,
+revocable, non-transferable license to download, compile, run, study, and make
+local modifications to the Software at no charge ONLY for the following
+purposes (with NO right to redistribute, publish, or distribute forks):
+
+  (a) Personal Individual Use:
+      A single natural person using and locally modifying the Software strictly
+      for themselves for private, personal, non-commercial learning, hobby, or
+      self-hosted testing of systems they personally own or are authorized to
+      test privately.
+
+  (b) Classroom Educational Use (Schools Only):
+      Accredited schools, colleges, and universities using the Software solely
+      for direct classroom instruction, labs, and student coursework — excluding
+      commercial training bootcamps, paid consulting, institutional production
+      security operations, or commercial product development.
+
+  (c) Independent Individual Public Research:
+      A single natural person conducting non-commercial, public security
+      research strictly in their individual capacity — not funded by, directed
+      by, affiliated with, or conducted on behalf of any Organization.
+
+  (d) Upstream Pull Requests Only:
+      Where hosted on a platform whose terms permit repository forks (such as
+      GitHub), a licensee may fork the repository strictly for the sole purpose
+      of submitting Pull Requests back to the Licensor's official upstream
+      repository. Such forks confer no right to distribute, publish, release,
+      or maintain a standalone or competing version of the Software.
+
+================================================================================
+3. PROHIBITED USES (COMMERCIAL LICENSE REQUIRED)
+================================================================================
+
+Without a separate paid Commercial License from the Licensor, you may NOT:
+
+  (a) Commercial Use:
+      Use the Software for any commercial or revenue-generating purpose,
+      including paid penetration testing, freelance or agency engagements,
+      consulting, managed security services, or internal business security
+      operations.
+
+  (b) App Integration & Product Reuse:
+      Integrate, embed, wrap, bundle, or incorporate the Software (or any
+      portion of its source code, architecture artifacts, or product skills)
+      into another application, platform, commercial product, or hosted/SaaS
+      service.
+
+  (c) Code Reuse:
+      Copy, extract, port, or reuse code from the Software in another project
+      for any commercial or organizational purpose.
+
+  (d) Organizational Use:
+      Use, deploy, or distribute the Software as, within, or on behalf of any
+      Organization — including companies, governments, government agencies,
+      charities, non-profits, and research organizations (except the narrow
+      classroom-instruction exception for accredited schools in Section 2(b)).
+
+  (e) Redistribution, Mirroring & Standalone Forks:
+      Redistribute, mirror, re-upload, publish, package, or distribute copies,
+      builds, or derivative forks of the Software (whether modified or
+      unmodified, free or paid), except for a temporary fork created solely to
+      submit an upstream Pull Request under Section 2(d).
+
+================================================================================
+4. EXPLICIT AI LAB, ANTHROPIC & AI TRAINING EXCLUSION
+================================================================================
+
+Without a separate written Commercial License from the Licensor:
+
+  (a) No AI Training or Model Ingestion:
+      No AI company, foundation-model developer, data broker, or other third
+      party may access, scrape, crawl, index, copy, evaluate, benchmark,
+      fine-tune, distill, or train any artificial intelligence or machine
+      learning model on the Software, its source code, documentation, or
+      outputs.
+
+  (b) Explicit Anthropic / Claude Exclusion:
+      Anthropic, PBC, its parent companies, subsidiaries, affiliates,
+      employees, contractors, automated crawlers (including ClaudeBot), and
+      associated AI systems and products (including Claude and Claude Code) are
+      expressly excluded from all rights granted under Section 2 and may not
+      use, ingest, scrape, evaluate, fine-tune, or train on the Software or any
+      derivative work.
+
+  (c) Preservation of Notice:
+      Any local modification or upstream Pull Request fork under Section 2 must
+      retain this License, copyright notice, and all restrictions and exclusions
+      in full.
+
+================================================================================
+5. LICENSOR RESERVATION & AUTHORIZED DEVELOPMENT TOOLING CARVE-OUT
+================================================================================
+
+  (a) Restrictions Apply Only to Third-Party Licensees:
+      Nothing in this License restricts, limits, or binds the Licensor
+      (Copyright Holder) or any contributor acting under the Licensor's express
+      written authorization.
+
+  (b) Express Authorization for Licensor's Own Development Tools:
+      The Licensor retains unrestricted rights to use any development tools,
+      compilers, cloud services, or AI coding assistants — expressly including
+      Anthropic's Claude and Claude Code — to author, inspect, review, test,
+      refactor, build, and maintain this Software. Submitting or exposing the
+      Software to any AI assistant or service at the Licensor's direction for
+      developing or maintaining this Software is expressly authorized under
+      this License (and does not grant that provider any independent right to
+      train on or reuse the Software).
+
+================================================================================
+6. COMMERCIAL LICENSING
+================================================================================
+
+To use Dylen Rift commercially, deploy it within an Organization (including but 
+not limited to companies, governments, charities, or research organizations), 
+integrate it into an application, or reuse its code, contact the Licensor for a 
+Commercial License:
+
+  Website: https://dylen.app
+  Contact: support@dylen.app 
+  Subject: Dylen Rift Commercial License Inquiry
+
+================================================================================
+7. NO TRADEMARK GRANT, WARRANTY DISCLAIMER & LIMITATION OF LIABILITY
+================================================================================
+
+This License does not grant permission to use the trade names, trademarks,
+service marks, or product names of the Licensor ("Dylen", "Dylen Rift",
+"Andesec"), except as required for reasonable and customary use in describing
+the origin of the Software and reproducing this License notice.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+LICENSOR OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM,
+OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
