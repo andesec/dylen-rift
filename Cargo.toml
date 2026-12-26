@@ -1,0 +1,57 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-domain",
+    "crates/core-storage",
+    "crates/core-security",
+    "crates/core-skills",
+    "crates/rift-runner",
+    "crates/app-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-Dylen-Rift-Source-Available-1.0"
+
+[workspace.dependencies]
+core-domain = { path = "crates/core-domain" }
+core-storage = { path = "crates/core-storage" }
+core-security = { path = "crates/core-security" }
+core-skills = { path = "crates/core-skills" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net", "process", "signal"] }
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ipnet = { version = "2", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+regex = "1"
+aho-corasick = "1"
+zeroize = { version = "1", features = ["derive"] }
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+bollard = "0.18"
+bytes = "1"
+tar = "0.4"
+flate2 = "1"
+dirs = "5"
+portable-pty = "0.8"
+alacritty_terminal = "0.26"
+libc = "0.2"
+toml = "0.8"
+quick-xml = "0.37"
+openapiv3 = "2"
+serde_yml = "0.0.12"
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }

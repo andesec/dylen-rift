@@ -1,0 +1,12 @@
+id = "nmap"
+name = "Nmap"
+binary = "nmap"
+version_args = ["--version"]
+category = "Discovery"
+default_risk_tier = "tier1_discovery"
+output_format = "nmap_xml"
+target_kind = "host_or_cidr"
+summary = "Port & service inventory"
+description = "Enumerates open TCP services and basic version banners for an authorized host or CIDR and outputs XML."
+supports_auth_env = false
+command_args = ["-sT", "-sV", "--top-ports", "100", "--max-rate", "{rate}", "-oX", "-", "{target}"]

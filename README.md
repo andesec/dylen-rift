@@ -13,7 +13,7 @@
 
 ## Workbench & architecture overview
 
-Dylen Rift is being built as a lightweight cross-platform desktop application targeting **Linux, Windows (+ WSL2), macOS (Apple Silicon & Intel), and ChromeOS (Crostini + Remote Runner)**.
+Dylen Rift is built as an efficiency-first cross-platform desktop application targeting **Linux, Windows (+ WSL2), macOS (Apple Silicon & Intel), and ChromeOS (Crostini + Remote Runner)** — prioritizing fast streaming, cache efficiency, and responsive multi-pane ergonomics over minimizing disk footprint.
 
 ### Core stack direction
 - **Desktop shell & trusted control core:** Tauri v2 (Rust backend) + React / TypeScript UI
@@ -23,7 +23,8 @@ Dylen Rift is being built as a lightweight cross-platform desktop application ta
 
 ### Five synchronized workbench surfaces
 - **Chat Composer:** Multi-thread strategy chat with thread branching, file/artifact uploads, `/` product skill invocation, `@` live workbench mentions, model/mode controls, and live prompt cache-hit telemetry.
-- **Shared Terminal:** Visible built-in terminal shared by human and agent, with structured Command Cards, inline Flag Dissector explanations, and instant 1-keystroke human preemption (`Esc` or typing).
+- **Shared Terminal:** Visible built-in multi-tab terminal with raw binary streaming, structured Command Cards (secret-scrubbed in saved history), interactive stream detection, and instant takeover via `Ctrl+C` or **Pause**.
+- **Plan & Checklist, Files & Logins, Scope & Rules, Tools & Practice Labs:** Live engagement checklist with real derived progress, isolated `0600` workspace uploads with OpenAPI 3.0/3.1 import, individual tool playbooks and parsers (`subfinder`, `httpx`, `dnsx`, `ffuf`, `nuclei`, `nmap`), and dedicated isolated **OWASP Juice Shop** Practice Lab launching.
 - **Live Browser Pane:** Containerized Playwright/Chromium live view with seamless **Take Browser Control / Hand Back** for MFA and complex login flows.
 - **HTTP Inspector & Repeater:** Embedded MITM HTTP/WebSocket proxy with per-engagement ephemeral CA, request editing/diffing, and optional upstream forwarding to Burp Suite or Caido.
 - **Attack & Pivot Graph:** Interactive map of discovered hosts, endpoints, credentials, sessions, and active pivot routes (`ligolo-ng` / `chisel`).
@@ -39,6 +40,52 @@ Security boundaries are enforced deterministically in compiled backend code — 
 - **Strict Per-Engagement Isolation:** OS-level workspace, UID, browser profile, and memory isolation prevent cross-engagement leakage.
 - **Keychain Vault & Secret Scrubber:** API keys, SSH keys, and target credentials stay in the OS keychain (never plaintext on disk) and are deterministically redacted before logs or cloud LLM calls, with a per-engagement **Strict On-Device AI Only** lock.
 - **Stateless Deterministic PoC Verifier:** Separates confirmed findings (backed by reproducible oracles and SHA-256 evidence artifacts) from unverified hypotheses.
+
+---
+
+## Running Dylen Rift locally
+
+### Prerequisites
+
+- **Rust toolchain** (`rustup` / `cargo` 1.85+)
+- **Node.js & npm** (Node 20+)
+- **Local container engine** (for running isolated workspaces, scoped terminals, tools, and Practice Labs): **Docker Desktop**, **OrbStack** (macOS), **Podman**, or **Docker Engine / WSL2**
+- **Linux desktop packages** (Linux / ChromeOS Crostini only): Tauri v2 WebKitGTK system libraries (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`, `pkg-config`)
+
+### Quick start
+
+```bash
+# 1. Install frontend packages and fetch Rust crates (one-time)
+make setup
+
+# 2. Launch Dylen Rift in hot-reload dev mode (Vite HMR + native desktop window)
+make dev
+```
+
+Or run the standalone native app directly without a dev server:
+
+```bash
+make run
+```
+
+### Common `make` targets
+
+| Command | What it does |
+| :--- | :--- |
+| `make setup` | Installs UI packages (`ui/`) and fetches Rust workspace crates |
+| `make dev` | Launches Dylen Rift with live UI hot reload (Vite + native desktop window) |
+| `make run` | Builds `ui/dist` and launches the native desktop binary directly |
+| `make check` | Runs TypeScript check, Rust workspace check, and UI/doc hygiene checks |
+| `make test` | Runs focused security, storage, skills, and runner unit tests |
+| `make build` | Builds the production UI bundle and release Rust workspace binaries |
+| `make bundle` | Packages native installers via `cargo-tauri` (`.app`/`.dmg`, `.deb`/`.AppImage`, `.msi`/`.exe`) |
+| `make toolbox-image` | Optionally pre-builds the local `dylen-rift-toolbox:phase1` container image (also built automatically on first engagement or lab start) |
+
+### First-run walkthrough
+
+1. Start Docker Desktop, OrbStack, or Podman before launching.
+2. Open **Practice labs** and click **Launch lab** on **OWASP Juice Shop** for a safe, isolated local target (or click **New engagement** to configure your own authorized scope).
+3. On first start, Dylen Rift builds its local multi-arch container toolbox image natively on your machine (one-time build), runs a fail-closed firewall self-test, and opens **Plan & checklist** alongside the built-in **Shared Terminal**.
 
 ---
 
@@ -71,5 +118,8 @@ Pull requests for bug fixes, improvements, and new features are welcome, provide
 Dylen Rift is in active early development.
 
 - **Domain & UI vocabulary:** [`docs/vocabulary.md`](docs/vocabulary.md)
+- **Project index:** [`project-index.md`](project-index.md)
+- **System architecture:** [`docs/architecture.md`](docs/architecture.md)
+- **UI map:** [`docs/ui-map.md`](docs/ui-map.md)
 - **Agent & contributor rules:** [`AGENTS.md`](AGENTS.md)
 - **License:** [`LICENSE`](LICENSE)

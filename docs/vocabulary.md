@@ -9,11 +9,11 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | Term | Meaning |
 | :--- | :--- |
 | **Engagement** | One authorized security assessment against a defined target scope, with its own isolated workspace, permissions, threads, knowledge graph, and findings. Never shares data or learning with another engagement. |
-| **Scope Policy** (Hard Scope Wall) | The deterministic, fail-closed boundary enforced in the backend defining allowed domains/CIDRs, excluded paths, rate limits, and testing hours. Out-of-scope actions are blocked automatically. |
+| **Scope & Rules** (`Scope Policy`) | The deterministic, fail-closed boundary enforced in the backend defining allowed domains/CIDRs, excluded paths, rate limits, and testing hours. Out-of-scope actions are blocked automatically. |
 | **Workspace** | The OS-isolated per-engagement directory holding uploaded artifacts, browser profiles, tool outputs, and temporary files. Other engagements cannot list or access it. |
 | **Target** | An authorized host, subnet, domain, web app, API, or repository inside the active Engagement's Scope Policy. |
 | **Hypothesis** | A candidate security weakness or attack path being investigated. Stays distinct from a confirmed finding until verified. |
-| **Finding** | A security issue discovered during an engagement. Clearly labeled by verification status: **Verified Finding** (confirmed by an independent deterministic PoC check) vs. **Unverified Hypothesis**. |
+| **Finding** | A security issue discovered during an engagement. Clearly labeled by verification status in the UI: **Confirmed** (verified by an independent deterministic PoC check) vs. **Needs check** (unverified hypothesis). |
 | **PoC Verifier** | The stateless, isolated verification check that replays a candidate proof-of-concept (HTTP replay, browser execution, canary/OOB callback) to confirm a finding without inheriting the executor's reasoning bias. |
 | **Evidence Artifact** | An immutable, content-addressed (SHA-256) proof file (HTTP request/response pair, terminal transcript, browser screenshot/DOM capture, or code trace) linked to a Finding. Use "evidence" only for actual proof records, not routine execution logs. |
 | **Knowledge Graph** | The structured, queryable map of discovered assets (hosts, subnets, ports, endpoints, credentials, sessions, tunnels, source files), relationships, hypotheses, and findings for an engagement. |
@@ -35,7 +35,10 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | :--- | :--- |
 | **Workbench** | The main desktop window uniting the five synchronized testing surfaces. |
 | **Chat Composer** | Primary conversational control surface supporting multi-thread engagements, **Fork Thread**, file/artifact uploads, `/` product skill invocation, `@` live workbench mentions (`@terminal`, `@browser`, `@http:<id>`, `@finding:<id>`), model/mode selectors, and the live **Cache Hit** indicator. |
-| **Shared Terminal** | Built-in visible terminal shared between the user and the agent, showing structured **Command Cards** (`Human` or `Agent`), live ownership state (**Human-Owned**, **AI-Driving**, **Co-Pilot Staged**), and instant 1-keystroke human preemption (`Esc` or typing). |
+| **Shared Terminal** | Built-in visible multi-tab terminal shared between the user and the agent, showing structured **Command Cards** (`Human` or `Tool`), live ownership state (**Human-owned**, **Interactive stream**, **Paused**), and instant takeover via `Ctrl+C` or **Pause**. |
+| **Files & Logins** | Engagement workspace view uniting live asset counters (**Hosts**, **Endpoints**, **Services**, **Saved logins**, **Files**), local-only Vault credential reveal, isolated `0600` uploads, and OpenAPI 3.0/3.1 route import. |
+| **Plan & Checklist** | Living engagement methodology checklist with real derived progress, manual status overrides (`Done`, `Skip`, `Dead end`), notes, and 1-click scoped tool execution linked to saved terminal output. |
+| **Tools** | Per-tool registry listing installed CLI binaries, live container versions, individual permission tiers, optional saved-login injection, 1-click **Run**, and slide-over methodology playbooks. |
 | **Flag Dissector** | Inline command and flag explainer showing what each CLI flag does, its noise/OPSEC impact, and stealthier alternatives. |
 | **Reasoning Card** | Structured "Why this step?" explanation linking an action to its observed signal, hypothesis, ruled-out dead ends, and framework references (OWASP WSTG, MITRE ATT&CK). |
 | **Live Browser Pane** | Embedded interactive Chromium view driven via Playwright/CDP for UI and client-side testing, with **Take Browser Control** / **Hand Back to Agent** for MFA or manual login. |
@@ -53,7 +56,7 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Keychain Vault** | OS-native credential store (with encrypted fallback on headless Linux/Crostini) holding API keys, SSH keys, and target credentials — never plaintext on disk. |
 | **Opaque Vault Handle** | A non-secret reference (such as `vault://...`) the AI uses instead of raw credentials; the backend injects the real secret just-in-time at execution. |
 | **Secret Scrubber** | Streaming backend redactor that replaces secrets, tokens, cookies, and credentials with deterministic engagement-scoped pseudonyms before writing logs or calling cloud LLMs. |
-| **Strict On-Device AI Only** | Per-engagement privacy lock ensuring zero outbound calls to cloud LLM providers. |
+| **Local AI only** (`Strict On-Device AI Only`) | Per-engagement privacy lock ensuring zero outbound calls to cloud LLM providers. |
 
 ## Skills & AI context
 

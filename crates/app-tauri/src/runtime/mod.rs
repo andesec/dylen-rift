@@ -1,0 +1,89 @@
+pub mod discovery;
+pub mod labs;
+pub mod local_container;
+
+use core_domain::{
+    ContainerIsolationMode, Engagement, FirewallSelfTestReport, RunnerRequest, RunnerResponse,
+    ScopePolicy,
+};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub use discovery::{discover_container_runtime, RuntimeDiscoveryStatus};
+pub use local_container::LocalContainerBackend;
+
+#[derive(Debug, Error)]
+pub enum RuntimeError {
+    #[error("container engine unavailable: {0}")]
+    Unavailable(String),
+    #[error("container operation failed: {0}")]
+    Container(String),
+    #[error("runner communication error: {0}")]
+    Rpc(String),
+    #[error("image build error: {0}")]
+    Build(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerProvisionStatus {
+    pub engagement_id: String,
+    pub container_name: String,
+    pub mode: ContainerIsolationMode,
+    pub running: bool,
+    pub runner_reachable: bool,
+    pub self_test: Option<FirewallSelfTestReport>,
+    pub message: String,
+}
+
+/// Execution plane abstraction implemented by LocalContainerBackend (Phase 1A)
+/// and extended by RemoteContainerBackend & DirectSshBackend in Phase 3.
+#[allow(async_fn_in_trait)]
+pub trait ExecutionBackend: Send + Sync {
+    async fn provision_for_engagement(
+        &self,
+        engagement: &Engagement,
+        socket_override: Option<&str>,
+        on_progress: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<ContainerProvisionStatus, RuntimeError>;
+
+    async fn status_for_engagement(
+        &self,
+        engagement: &Engagement,
+        socket_override: Option<&str>,
+    ) -> Result<ContainerProvisionStatus, RuntimeError>;
+
+    async fn apply_scope(
+        &self,
+        engagement: &Engagement,
+        scope: &ScopePolicy,
+        socket_override: Option<&str>,
+    ) -> Result<(), RuntimeError>;
+
+    async fn remove_scope(
+        &self,
+        engagement: &Engagement,
+        socket_override: Option<&str>,
+    ) -> Result<(), RuntimeError>;
+
+    async fn run_firewall_self_test(
+        &self,
+        engagement: &Engagement,
+        socket_override: Option<&str>,
+    ) -> Result<FirewallSelfTestReport, RuntimeError>;
+
+    async fn cleanup_engagement(
+        &self,
+        engagement: &Engagement,
+        socket_override: Option<&str>,
+    ) -> Result<(), RuntimeError>;
+
+    async fn send_rpc(
+        &self,
+        engagement: &Engagement,
+        request: RunnerRequest,
+        socket_override: Option<&str>,
+    ) -> Result<RunnerResponse, RuntimeError>;
+}

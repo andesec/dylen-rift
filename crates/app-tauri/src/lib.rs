@@ -1,0 +1,224 @@
+pub mod commands;
+pub mod ipc_stream;
+pub mod runtime;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use core_domain::{AuditEntry, AuditOutcome};
+use core_security::{
+    Argon2PassphraseProvider, BaseSecretScrubber, EncryptedVault, FileFallbackKeyProvider,
+    OsKeychainProvider, PermissionGate,
+};
+use core_skills::SkillRegistry;
+use core_storage::Storage;
+use uuid::Uuid;
+
+use crate::commands::terminal::PtyManager;
+use crate::commands::tools::QueuedToolDispatch;
+use crate::runtime::LocalContainerBackend;
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub storage: Arc<Storage>,
+    pub vault: Arc<EncryptedVault>,
+    pub permission_gate: Arc<PermissionGate>,
+    pub runtime: Arc<LocalContainerBackend>,
+    pub skills: Arc<SkillRegistry>,
+    pub pty_manager: Arc<PtyManager>,
+    pub queued_dispatches: Mutex<HashMap<String, QueuedToolDispatch>>,
+}
+
+impl AppState {
+    pub fn init() -> Result<Self, String> {
+        let data_dir = app_data_dir();
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|e| format!("could not initialize app data directory: {e}"))?;
+
+        let db_path = data_dir.join("dylen-rift.sqlite3");
+        let storage = Arc::new(
+            Storage::open(&db_path).map_err(|e| format!("could not open local database: {e}"))?,
+        );
+
+        let vault_path = data_dir.join("vault.enc");
+        let vault = match EncryptedVault::open(vault_path.clone(), Box::new(OsKeychainProvider)) {
+            Ok(v) => Arc::new(v),
+            Err(err) => {
+                tracing::warn!(
+                    "OS keychain unavailable ({err}); initializing encrypted fallback vault"
+                );
+                let fallback_provider: Box<dyn core_security::MasterKeyProvider> =
+                    match std::env::var("DYLEN_RIFT_VAULT_PASSPHRASE") {
+                        Ok(pass) if !pass.is_empty() => {
+                            Box::new(Argon2PassphraseProvider::new(pass))
+                        }
+                        _ => Box::new(FileFallbackKeyProvider::new(
+                            data_dir.join(".vault_fallback.key"),
+                        )),
+                    };
+                Arc::new(
+                    EncryptedVault::open(vault_path, fallback_provider)
+                        .map_err(|e| format!("could not initialize encrypted vault fallback: {e}"))?,
+                )
+            }
+        };
+
+        let repo_root = resolve_repo_root();
+        let runtime = Arc::new(LocalContainerBackend::new(repo_root.clone()));
+        let skills = Arc::new(
+            SkillRegistry::load_from_dir(&repo_root.join("skills")).unwrap_or_else(|err| {
+                tracing::warn!("could not load skills registry: {err}");
+                SkillRegistry::load_from_dir(std::path::Path::new("/nonexistent"))
+                    .expect("empty registry")
+            }),
+        );
+
+        Ok(Self {
+            data_dir,
+            storage,
+            vault,
+            permission_gate: Arc::new(PermissionGate::new()),
+            runtime,
+            skills,
+            pty_manager: Arc::new(PtyManager::new()),
+            queued_dispatches: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn scrub_text(&self, engagement_id: &str, text: &str) -> String {
+        let known = self
+            .vault
+            .list_secret_values_for_scrubber(Some(engagement_id))
+            .unwrap_or_default();
+        BaseSecretScrubber::new(&known).scrub(text)
+    }
+
+    pub fn record_scrubbed_audit(
+        &self,
+        engagement_id: &str,
+        outcome: AuditOutcome,
+        tool_id: Option<String>,
+        target: Option<String>,
+        detail: &str,
+    ) {
+        let clean_detail = self.scrub_text(engagement_id, detail);
+        let clean_target = target.map(|t| self.scrub_text(engagement_id, &t));
+        let entry = AuditEntry {
+            id: Uuid::new_v4().to_string(),
+            engagement_id: engagement_id.to_string(),
+            outcome,
+            tool_id,
+            target: clean_target,
+            detail: clean_detail,
+            created_at: Utc::now(),
+        };
+        if let Err(err) = self.storage.append_audit_entry(&entry) {
+            tracing::error!("failed writing audit entry: {err}");
+        }
+    }
+
+    pub fn sync_dmabuf_marker(&self, disabled: bool) {
+        let marker = self.data_dir.join("disable_webkit_dmabuf");
+        if disabled {
+            let _ = std::fs::write(marker, b"1");
+        } else {
+            let _ = std::fs::remove_file(marker);
+        }
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("app.dylen.rift")
+}
+
+fn resolve_repo_root() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("containers/toolbox-base/Dockerfile").exists() {
+            return cwd;
+        }
+        if let Some(parent) = cwd.parent().and_then(|p| p.parent()) {
+            if parent.join("containers/toolbox-base/Dockerfile").exists() {
+                return parent.to_path_buf();
+            }
+        }
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(PathBuf::from)
+        .unwrap_or(manifest_dir)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let state = AppState::init().expect("failed to initialize Dylen Rift core state");
+
+    tauri::Builder::default()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            commands::settings::get_settings,
+            commands::settings::save_settings,
+            commands::settings::get_vault_status,
+            commands::settings::discover_runtime,
+            commands::engagements::list_engagements,
+            commands::engagements::create_engagement,
+            commands::engagements::update_engagement_scope,
+            commands::engagements::delete_engagement,
+            commands::security::check_target_scope,
+            commands::security::list_vault_secrets,
+            commands::security::add_vault_secret,
+            commands::security::reveal_vault_secret,
+            commands::security::delete_vault_secret,
+            commands::security::list_grants,
+            commands::security::revoke_grant,
+            commands::security::revoke_all_engagement_grants,
+            commands::security::list_pending_approvals,
+            commands::security::request_tool_approval,
+            commands::security::resolve_approval,
+            commands::security::list_audit_entries,
+            commands::runtime::provision_engagement_container,
+            commands::runtime::get_container_status,
+            commands::runtime::run_firewall_self_test,
+            commands::terminal::open_terminal_session,
+            commands::terminal::send_terminal_input,
+            commands::terminal::resize_terminal,
+            commands::terminal::interrupt_terminal,
+            commands::terminal::pause_terminal,
+            commands::terminal::resume_terminal,
+            commands::terminal::close_terminal_session,
+            commands::terminal::run_dispatch_in_terminal,
+            commands::terminal::list_terminal_sessions,
+            commands::terminal::list_terminal_blocks,
+            commands::terminal::get_terminal_block,
+            commands::labs::launch_practice_lab,
+            commands::labs::reset_practice_lab,
+            commands::labs::get_practice_lab,
+            commands::labs::list_practice_labs,
+            commands::labs::open_lab_in_browser,
+            commands::tools::list_tools,
+            commands::tools::get_tool_playbook,
+            commands::tools::prepare_tool_run,
+            commands::plan::list_plan_checks,
+            commands::plan::add_plan_check,
+            commands::plan::update_plan_check_status,
+            commands::plan::update_plan_check_notes,
+            commands::plan::run_plan_check,
+            commands::assets::list_assets,
+            commands::assets::get_asset_counts,
+            commands::assets::upload_workspace_file,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Dylen Rift");
+}

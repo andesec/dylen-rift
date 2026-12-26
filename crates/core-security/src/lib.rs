@@ -1,0 +1,16 @@
+pub mod permissions;
+pub mod scope;
+pub mod scrubber;
+pub mod vault;
+
+pub use permissions::{GateEvaluation, PermissionGate, SecurityError};
+pub use scope::{
+    ScopeDecision, ScopeEnforcer, is_restricted_ip, normalize_path, validate_scope_policy,
+};
+pub use scrubber::BaseSecretScrubber;
+#[cfg(feature = "os-keychain")]
+pub use vault::OsKeychainProvider;
+pub use vault::{
+    Argon2PassphraseProvider, EncryptedVault, FileFallbackKeyProvider, InMemoryMasterKeyProvider,
+    MasterKeyProvider, VaultError,
+};

@@ -71,6 +71,7 @@ target/
 **/target/
 **/*.rs.bk
 src-tauri/gen/schemas/
+crates/app-tauri/gen/schemas/
 *.dmg
 *.AppImage
 *.deb

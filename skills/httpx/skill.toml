@@ -1,0 +1,14 @@
+id = "httpx"
+name = "httpx"
+binary = "httpx"
+version_args = ["-version"]
+category = "Discovery"
+default_risk_tier = "tier1_discovery"
+output_format = "httpx_jsonl"
+target_kind = "host_or_url"
+summary = "Live HTTP service & technology fingerprint"
+description = "Probes an authorized host or URL to record status codes, page titles, web server headers, and detected technologies."
+default_rate_flag = "-rl"
+supports_auth_env = true
+auth_header_flag = "-H"
+command_args = ["-u", "{target}", "-json", "-silent", "-title", "-tech-detect", "-status-code", "-rl", "{rate}"]

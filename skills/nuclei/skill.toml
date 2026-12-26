@@ -1,0 +1,14 @@
+id = "nuclei"
+name = "Nuclei"
+binary = "nuclei"
+version_args = ["-version"]
+category = "Active Checks"
+default_risk_tier = "tier2_active_scan"
+output_format = "nuclei_jsonl"
+target_kind = "host_or_url"
+summary = "Template configuration & exposure checks"
+description = "Runs user-approved exposure and configuration checks against an authorized target and streams JSONL output."
+default_rate_flag = "-rl"
+supports_auth_env = true
+auth_header_flag = "-H"
+command_args = ["-u", "{target}", "-jsonl", "-silent", "-rl", "{rate}", "-severity", "info,low,medium"]

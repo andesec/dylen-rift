@@ -1,0 +1,10 @@
+{
+  "identifier": "main-capability",
+  "description": "Strict least-privilege capability for the Dylen Rift main workbench window",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:default"
+  ]
+}

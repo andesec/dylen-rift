@@ -1,0 +1,14 @@
+id = "ffuf"
+name = "ffuf"
+binary = "ffuf"
+version_args = ["-V"]
+category = "Active Checks"
+default_risk_tier = "tier2_active_scan"
+output_format = "ffuf_json"
+target_kind = "url_with_fuzz_marker"
+summary = "Rate-limited endpoint & path discovery"
+description = "Checks candidate paths against an authorized target URL using a user-supplied wordlist stored in the isolated workspace."
+default_rate_flag = "-rate"
+supports_auth_env = true
+auth_header_flag = "-H"
+command_args = ["-u", "{target}", "-w", "uploads/wordlist.txt", "-rate", "{rate}", "-mc", "200,204,301,302,307,401,403", "-of", "json", "-o", "/dev/stdout", "-s"]

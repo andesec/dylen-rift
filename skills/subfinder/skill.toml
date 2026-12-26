@@ -1,0 +1,13 @@
+id = "subfinder"
+name = "Subfinder"
+binary = "subfinder"
+version_args = ["-version"]
+category = "Discovery"
+default_risk_tier = "tier1_discovery"
+output_format = "subfinder_jsonl"
+target_kind = "domain"
+summary = "Passive subdomain discovery"
+description = "Collects publicly observed subdomains for an authorized root domain and outputs JSON lines for host inventory."
+default_rate_flag = "-rl"
+supports_auth_env = false
+command_args = ["-d", "{target}", "-json", "-silent", "-rl", "{rate}"]
