@@ -1,0 +1,2940 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dylen Rift — Desktop Workbench (v9)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Dylen Orbit Palette — Light (AA-verified contrast) */
+:root{
+  color-scheme:light;
+  --stage:rgb(234,237,241);
+  --stage-ink:rgb(15,17,20);
+  --stage-muted:rgb(82,88,96);
+
+  --bg-0:rgb(246,247,249);
+  --bg-1:rgb(255,255,255);
+  --bg-2:rgb(249,250,251);
+  --bg-3:rgb(238,241,245);
+  --bg-hover:rgb(232,236,241);
+  --bg-active:rgb(222,232,250);
+
+  --line-1:rgb(226,230,235);
+  --line-2:rgb(202,207,214);
+  --frame-edge:rgb(186,192,200);
+
+  --ink-1:rgb(15,17,20);
+  --ink-2:rgb(54,60,68);
+  --ink-3:rgb(86,92,100);
+  --ink-4:rgb(98,104,112);
+
+  --accent:rgb(29,78,216);
+  --accent-hi:rgb(3,105,161);
+  --accent-bg:rgb(230,238,254);
+  --accent-line:rgb(180,204,248);
+  --accent-ink:rgb(255,255,255);
+
+  --ok:rgb(21,128,61);
+  --ok-bg:rgb(230,252,238);
+  --ok-line:rgb(162,230,188);
+
+  --warn:rgb(154,82,8);
+  --warn-bg:rgb(254,246,224);
+  --warn-line:rgb(236,204,132);
+
+  --red:rgb(185,28,28);
+  --red-bg:rgb(254,234,234);
+  --red-line:rgb(242,180,180);
+
+
+  --dot-grid:rgb(214,218,224);
+  --graph-edge:rgb(132,138,148);
+  --scroll-track:rgb(242,244,247);
+  --scroll-thumb:rgb(198,203,210);
+  --field-line:rgb(138,144,151);
+  --primary:rgb(13,13,13);
+  --primary-hi:rgb(52,52,52);
+  --primary-ink:rgb(255,255,255);
+}
+
+/* Dylen Orbit Palette — Dark (AA-verified contrast + dark native controls) */
+.theme-dark{
+  color-scheme:dark;
+  --stage:rgb(11,12,14);
+  --stage-ink:rgb(238,240,242);
+  --stage-muted:rgb(150,156,164);
+
+  --bg-0:rgb(21,22,25);
+  --bg-1:rgb(29,30,34);
+  --bg-2:rgb(36,38,42);
+  --bg-3:rgb(44,47,52);
+  --bg-hover:rgb(42,45,50);
+  --bg-active:rgb(38,54,78);
+
+  --line-1:rgb(43,46,51);
+  --line-2:rgb(60,64,70);
+  --frame-edge:rgb(64,68,75);
+
+  --ink-1:rgb(240,242,245);
+  --ink-2:rgb(194,198,205);
+  --ink-3:rgb(154,160,168);
+  --ink-4:rgb(134,140,148);
+
+  --accent:rgb(104,172,252);
+  --accent-hi:rgb(68,196,248);
+  --accent-bg:rgb(26,44,68);
+  --accent-line:rgb(52,82,122);
+  --accent-ink:rgb(12,18,28);
+
+  --ok:rgb(62,216,120);
+  --ok-bg:rgb(18,48,30);
+  --ok-line:rgb(36,88,54);
+
+  --warn:rgb(252,182,72);
+  --warn-bg:rgb(50,36,14);
+  --warn-line:rgb(96,70,28);
+
+  --red:rgb(252,132,132);
+  --red-bg:rgb(58,22,22);
+  --red-line:rgb(108,42,42);
+
+
+  --dot-grid:rgb(48,51,58);
+  --graph-edge:rgb(118,124,134);
+  --scroll-track:rgb(21,22,25);
+  --scroll-thumb:rgb(56,60,68);
+  --field-line:rgb(100,105,112);
+  --primary:rgb(236,236,236);
+  --primary-hi:rgb(208,208,208);
+  --primary-ink:rgb(13,13,13);
+}
+
+/* Dylen Orbit Palettes (Focus, Forest, Ocean, Cliff, Library, Aurora — Dark & Light) */
+[data-orbit="focus"].theme-dark{
+  --stage:rgb(10,11,13);--bg-0:rgb(22,22,26);--bg-1:rgb(16,17,20);--bg-2:rgb(26,26,30);--bg-3:rgb(34,35,40);
+  --bg-hover:rgb(32,33,38);--bg-active:rgb(32,47,66);--line-1:rgb(38,40,46);--line-2:rgb(54,56,64);
+  --accent:rgb(96,165,250);--accent-bg:rgb(32,47,66);--scroll-track:rgb(22,22,26);--scroll-thumb:rgb(52,54,62);
+  --field-line:rgb(96,100,108);
+  --primary:rgb(37,99,235);
+  --primary-hi:rgb(32,85,202);
+  --primary-ink:rgb(255,255,255);
+}
+[data-orbit="focus"]:not(.theme-dark){
+  --bg-0:rgb(246,248,250);--bg-1:rgb(255,255,255);--bg-2:rgb(250,251,252);--bg-active:rgb(221,234,250);
+  --ink-1:rgb(31,35,40);--accent:rgb(9,101,209);--accent-bg:rgb(221,234,250);
+  --field-line:rgb(138,144,151);
+  --primary:rgb(9,105,218);
+  --primary-hi:rgb(8,90,187);
+  --primary-ink:rgb(255,255,255);
+}
+
+[data-orbit="forest"].theme-dark{
+  --stage:rgb(11,18,13);--bg-0:rgb(30,45,35);--bg-1:rgb(18,28,20);--bg-2:rgb(38,56,44);--bg-3:rgb(46,66,52);
+  --bg-hover:rgb(42,60,48);--bg-active:rgb(47,54,38);--line-1:rgb(46,66,52);--line-2:rgb(64,88,70);
+  --ink-1:rgb(240,250,240);--ink-2:rgb(196,214,198);--ink-3:rgb(154,176,158);--ink-4:rgb(134,158,138);
+  --accent:rgb(196,156,108);--accent-hi:rgb(112,208,148);--accent-bg:rgb(47,48,34);--accent-line:rgb(88,82,56);--accent-ink:rgb(18,24,18);
+  --scroll-track:rgb(30,45,35);--scroll-thumb:rgb(64,88,70);
+  --field-line:rgb(96,120,102);
+  --primary:rgb(149,110,74);
+  --primary-hi:rgb(128,95,64);
+  --primary-ink:rgb(255,255,255);
+}
+[data-orbit="forest"]:not(.theme-dark){
+  --stage:rgb(226,238,226);--bg-0:rgb(233,244,233);--bg-1:rgb(247,252,247);--bg-2:rgb(255,255,254);--bg-3:rgb(224,238,224);
+  --bg-hover:rgb(222,236,222);--bg-active:rgb(230,229,220);--line-1:rgb(208,226,208);--line-2:rgb(184,208,184);
+  --ink-1:rgb(35,60,40);--ink-2:rgb(56,82,60);--ink-3:rgb(76,104,80);--ink-4:rgb(90,116,94);
+  --accent:rgb(124,88,52);--accent-hi:rgb(28,118,68);--accent-bg:rgb(236,232,222);--accent-line:rgb(202,192,174);
+  --scroll-track:rgb(233,244,233);--scroll-thumb:rgb(182,204,182);
+  --field-line:rgb(119,146,122);
+  --primary:rgb(124,88,52);
+  --primary-hi:rgb(107,76,45);
+  --primary-ink:rgb(255,255,255);
+}
+
+[data-orbit="ocean"].theme-dark{
+  --stage:rgb(6,16,28);--bg-0:rgb(20,40,60);--bg-1:rgb(10,25,40);--bg-2:rgb(28,50,72);--bg-3:rgb(36,60,84);
+  --bg-hover:rgb(32,56,78);--bg-active:rgb(19,54,76);--line-1:rgb(34,58,82);--line-2:rgb(52,82,110);
+  --ink-1:rgb(240,248,255);--ink-2:rgb(188,210,228);--ink-3:rgb(144,174,198);--ink-4:rgb(124,156,182);
+  --accent:rgb(68,184,236);--accent-hi:rgb(210,170,55);--accent-bg:rgb(19,54,76);--accent-line:rgb(42,96,128);--accent-ink:rgb(8,20,32);
+  --scroll-track:rgb(20,40,60);--scroll-thumb:rgb(52,82,110);
+  --field-line:rgb(85,115,142);
+  --primary:rgb(190,148,28);
+  --primary-hi:rgb(199,163,60);
+  --primary-ink:rgb(6,16,26);
+}
+[data-orbit="ocean"]:not(.theme-dark){
+  --stage:rgb(222,236,246);--bg-0:rgb(232,242,246);--bg-1:rgb(246,251,255);--bg-2:rgb(255,255,255);--bg-3:rgb(222,236,244);
+  --bg-hover:rgb(218,234,242);--bg-active:rgb(214,232,239);--line-1:rgb(204,224,234);--line-2:rgb(178,204,218);
+  --ink-1:rgb(25,55,82);--ink-2:rgb(46,78,104);--ink-3:rgb(68,98,122);--ink-4:rgb(82,110,132);
+  --accent:rgb(13,111,138);--accent-hi:rgb(130,105,34);--accent-bg:rgb(214,232,239);--accent-line:rgb(168,208,224);
+  --scroll-track:rgb(232,242,246);--scroll-thumb:rgb(174,202,216);
+  --field-line:rgb(113,141,161);
+  --primary:rgb(210,170,55);
+  --primary-hi:rgb(216,182,83);
+  --primary-ink:rgb(16,36,53);
+}
+
+[data-orbit="cliff"].theme-dark{
+  --stage:rgb(20,15,15);--bg-0:rgb(46,36,34);--bg-1:rgb(32,24,24);--bg-2:rgb(58,44,42);--bg-3:rgb(68,52,50);
+  --bg-hover:rgb(62,48,46);--bg-active:rgb(34,54,56);--line-1:rgb(66,52,50);--line-2:rgb(88,70,66);
+  --ink-1:rgb(250,242,230);--ink-2:rgb(212,198,184);--ink-3:rgb(174,158,144);--ink-4:rgb(152,138,126);
+  --accent:rgb(62,196,202);--accent-hi:rgb(96,214,218);--accent-bg:rgb(34,54,56);--accent-line:rgb(56,94,96);--accent-ink:rgb(16,26,26);
+  --scroll-track:rgb(46,36,34);--scroll-thumb:rgb(88,70,66);
+  --field-line:rgb(125,108,100);
+  --primary:rgb(246,90,68);
+  --primary-hi:rgb(247,113,94);
+  --primary-ink:rgb(21,16,16);
+}
+[data-orbit="cliff"]:not(.theme-dark){
+  --stage:rgb(234,226,214);--bg-0:rgb(240,233,220);--bg-1:rgb(252,248,242);--bg-2:rgb(255,253,248);--bg-3:rgb(234,226,212);
+  --bg-hover:rgb(230,222,208);--bg-active:rgb(220,230,225);--line-1:rgb(220,210,196);--line-2:rgb(196,184,168);
+  --ink-1:rgb(74,48,42);--ink-2:rgb(96,68,60);--ink-3:rgb(112,86,76);--ink-4:rgb(122,98,88);
+  --accent:rgb(20,112,116);--accent-hi:rgb(18,108,112);--accent-bg:rgb(220,234,232);--accent-line:rgb(172,206,204);
+  --scroll-track:rgb(240,233,220);--scroll-thumb:rgb(196,184,168);
+  --field-line:rgb(150,130,117);
+  --primary:rgb(196,62,40);
+  --primary-hi:rgb(169,53,34);
+  --primary-ink:rgb(255,255,255);
+}
+
+[data-orbit="library"].theme-dark{
+  --stage:rgb(20,18,14);--bg-0:rgb(44,40,32);--bg-1:rgb(30,27,22);--bg-2:rgb(54,48,40);--bg-3:rgb(64,58,48);
+  --bg-hover:rgb(58,52,44);--bg-active:rgb(45,49,62);--line-1:rgb(58,52,44);--line-2:rgb(84,76,64);
+  --ink-1:rgb(245,238,225);--ink-2:rgb(204,194,178);--ink-3:rgb(168,158,140);--ink-4:rgb(151,142,126);
+  --accent:rgb(124,154,236);--accent-hi:rgb(217,168,78);--accent-bg:rgb(45,49,62);--accent-line:rgb(74,84,114);--accent-ink:rgb(18,20,28);
+  --scroll-track:rgb(44,40,32);--scroll-thumb:rgb(84,76,64);
+  --field-line:rgb(121,112,97);
+  --primary:rgb(217,158,63);
+  --primary-hi:rgb(222,172,90);
+  --primary-ink:rgb(20,18,14);
+}
+[data-orbit="library"]:not(.theme-dark){
+  --stage:rgb(232,226,212);--bg-0:rgb(238,233,218);--bg-1:rgb(250,247,240);--bg-2:rgb(255,253,248);--bg-3:rgb(232,226,210);
+  --bg-hover:rgb(228,222,206);--bg-active:rgb(222,224,234);--line-1:rgb(216,210,194);--line-2:rgb(190,182,164);
+  --ink-1:rgb(62,50,35);--ink-2:rgb(86,72,54);--ink-3:rgb(104,90,70);--ink-4:rgb(116,102,82);
+  --accent:rgb(52,70,128);--warn:rgb(150,79,8);--accent-hi:rgb(142,96,22);--accent-bg:rgb(222,226,240);--accent-line:rgb(182,190,218);
+  --scroll-track:rgb(238,233,218);--scroll-thumb:rgb(190,182,164);
+  --field-line:rgb(144,132,113);
+  --primary:rgb(133,77,14);
+  --primary-hi:rgb(114,66,12);
+  --primary-ink:rgb(255,255,255);
+}
+
+[data-orbit="aurora"].theme-dark{
+  --stage:rgb(11,8,18);--bg-0:rgb(26,20,42);--bg-1:rgb(18,14,28);--bg-2:rgb(32,25,52);--bg-3:rgb(42,34,66);
+  --bg-hover:rgb(38,30,60);--bg-active:rgb(34,44,72);--line-1:rgb(44,36,68);--line-2:rgb(66,54,96);
+  --ink-1:rgb(245,243,255);--ink-2:rgb(198,194,220);--ink-3:rgb(158,152,186);--ink-4:rgb(138,132,168);
+  --accent:rgb(108,174,252);--accent-hi:rgb(168,142,252);--accent-bg:rgb(34,44,72);--accent-line:rgb(64,82,128);--accent-ink:rgb(14,16,28);
+  --scroll-track:rgb(26,20,42);--scroll-thumb:rgb(66,54,96);
+  --field-line:rgb(105,95,134);
+  --primary:rgb(112,88,186);
+  --primary-hi:rgb(96,76,160);
+  --primary-ink:rgb(255,255,255);
+}
+[data-orbit="aurora"]:not(.theme-dark){
+  --stage:rgb(236,237,248);--bg-0:rgb(243,244,252);--bg-1:rgb(250,250,254);--bg-2:rgb(255,255,255);--bg-3:rgb(234,236,248);
+  --bg-hover:rgb(230,232,246);--bg-active:rgb(220,229,251);--line-1:rgb(220,222,238);--line-2:rgb(196,200,222);
+  --ink-1:rgb(18,14,28);--ink-2:rgb(60,54,78);--ink-3:rgb(90,84,110);--ink-4:rgb(102,96,122);
+  --accent:rgb(35,93,221);--accent-hi:rgb(109,40,217);--accent-bg:rgb(220,229,251);--accent-line:rgb(178,198,246);
+  --scroll-track:rgb(243,244,252);--scroll-thumb:rgb(196,200,222);
+  --field-line:rgb(140,139,163);
+  --primary:rgb(102,88,190);
+  --primary-hi:rgb(88,76,163);
+  --primary-ink:rgb(255,255,255);
+}
+
+/* Monochrome: sits on top of any theme. Keeps its background tint, drops accent and status hues.
+   Red (danger) and amber (needs you) stay. */
+body[data-mono][data-mono="on"]{
+  --accent:var(--ink-1);--accent-hi:var(--ink-2);--accent-bg:var(--bg-3);--accent-line:var(--line-2);--accent-ink:var(--bg-1);
+  --primary:var(--ink-1);--primary-hi:var(--ink-2);--primary-ink:var(--bg-1);
+  --bg-active:var(--line-1);--ok:var(--ink-3);--ok-bg:var(--bg-3);--ok-line:var(--line-2);
+}
+
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--scroll-thumb) var(--scroll-track)}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-track{background:var(--scroll-track)}
+*::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:4px}
+
+html,body{height:100%}
+body{
+  --term-0:var(--bg-1);--term-1:var(--bg-0);--term-line:var(--line-1);
+  --term-ink:var(--ink-1);--term-dim:var(--ink-3);--term-blue:var(--accent);
+  --term-cyan:var(--accent-hi);--term-green:var(--ok);--term-amber:var(--warn);
+}
+body{
+  margin:0;
+  background:var(--stage);
+  color:var(--stage-ink);
+  font:13px/1.5 "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+button:focus-visible,
+textarea:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[role="switch"]:focus-visible,
+summary:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:1px;
+}
+
+.shell{
+  height:100vh;
+  max-width:1440px;
+  margin:0 auto;
+  padding:8px 14px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+
+/* Compact Preview Switcher */
+.demo-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex:none;
+  flex-wrap:wrap;
+}
+.demo-brand{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--stage-muted)}
+.demo-brand strong{color:var(--stage-ink);font-weight:600}
+.demo-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.seg{
+  display:inline-flex;
+  background:var(--bg-0);
+  border:1px solid var(--line-1);
+  border-radius:8px;
+  padding:2px;
+  gap:2px;
+}
+.seg-b{
+  border:0;
+  background:var(--bg-0);
+  color:var(--ink-3);
+  font:inherit;
+  font-size:11.5px;
+  font-weight:500;
+  padding:4px 9px;
+  border-radius:6px;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.seg-b:hover{color:var(--ink-1)}
+.seg-b.active{background:var(--bg-3);color:var(--ink-1)}
+
+/* Icons */
+.ic{width:15px;height:15px;display:inline-block;flex:none;vertical-align:middle}
+.ic-sm{width:13px;height:13px}
+.ic-brand{width:18px;height:18px;display:inline-block;flex:none}
+.ic-ok{color:var(--ok)}
+.ic-blue{color:var(--accent)}
+.ic-amber{color:var(--warn)}
+.ic-red{color:var(--red)}
+.ic-muted{color:var(--ink-3)}
+
+/* Fluid Desktop Window (fills viewport cleanly at 1280x720 / 1280x800 / 1440x900) */
+.app{
+  flex:1;
+  min-height:0;
+  width:100%;
+  border:1px solid var(--frame-edge);
+  border-radius:12px;
+  background:var(--bg-1);
+  color:var(--ink-1);
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
+}
+
+/* Unified 38px Titlebar */
+.titlebar{
+  height:38px;
+  background:var(--bg-0);
+  border-bottom:1px solid var(--line-1);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:0 12px;
+  flex:none;
+  user-select:none;
+}
+.tb-left,.tb-right{display:flex;align-items:center;gap:8px;min-width:0}
+.traffic{display:flex;gap:6px;margin-right:4px}
+.tdot{width:10px;height:10px;border-radius:50%;background:var(--line-2)}
+
+.icon-btn{
+  position:relative;
+  width:26px;
+  height:26px;
+  border:0;
+  background:var(--bg-0);
+  color:var(--ink-3);
+  border-radius:6px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+}
+.icon-btn:hover{background:var(--bg-hover);color:var(--ink-1)}
+.icon-btn.active{background:var(--bg-active);color:var(--accent)}
+.live-pip{
+  position:absolute;
+  top:3px;
+  right:3px;
+  width:5px;
+  height:5px;
+  border-radius:50%;
+  background:var(--ok);
+}
+
+.brand-lockup{display:inline-flex;align-items:center;gap:6px;padding-right:8px;border-right:1px solid var(--line-1)}
+.brand-name{font-size:12.5px;font-weight:600;letter-spacing:-.01em}
+.brand-sub{font-size:10.5px;font-weight:600;color:var(--accent-hi);text-transform:uppercase;letter-spacing:.07em}
+
+.crumb{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumb strong{color:var(--ink-1);font-weight:500}
+.crumb-sep{color:var(--ink-4)}
+
+.scope-btn{
+  border:1px solid var(--ok-line);
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  font:inherit;
+  font-size:11.5px;
+  font-weight:500;
+  color:var(--ok);
+  padding:2px 8px;
+  border-radius:6px;
+  background:var(--ok-bg);
+  white-space:nowrap;
+  cursor:pointer;
+}
+.scope-btn:hover{background:var(--accent-bg);border-color:var(--accent-line);color:var(--accent)}
+
+.surface-icons{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:0 6px;
+  border-left:1px solid var(--line-1);
+  border-right:1px solid var(--line-1);
+}
+
+/* Main Body */
+.body-row{flex:1;display:flex;min-height:0}
+
+/* Left Sidebar */
+.sidebar{
+  width:214px;
+  flex:none;
+  background:var(--bg-0);
+  border-right:1px solid var(--line-1);
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+  padding:8px;
+  overflow:auto;
+}
+
+.sb-top{display:flex;flex-direction:column;gap:2px}
+.sb-head{
+  font-size:10.5px;
+  font-weight:600;
+  text-transform:uppercase;
+  letter-spacing:.06em;
+  color:var(--ink-4);
+  padding:10px 8px 4px;
+}
+.sb-row,
+.sb-sub{
+  width:100%;
+  border:0;
+  text-align:left;
+  font:inherit;
+  background:var(--bg-0);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  border-radius:7px;
+  cursor:pointer;
+}
+.sb-row{padding:6px 8px;font-size:12.5px;color:var(--ink-2)}
+.sb-row:hover{background:var(--bg-hover);color:var(--ink-1)}
+.sb-row.active{background:var(--bg-active);color:var(--ink-1);font-weight:500}
+.sb-row.muted{color:var(--ink-3)}
+.sb-left{display:flex;align-items:center;gap:8px;min-width:0}
+.sb-count{font-size:11px;color:var(--ink-2);background:var(--bg-2);padding:0 6px;border-radius:999px;font-weight:500}
+.sb-count-hot{background:var(--red-bg);color:var(--red)}
+.sb-count-warn{background:var(--warn-bg);color:var(--warn)}
+
+.sb-sub-list{display:flex;flex-direction:column;gap:1px;padding-left:10px;margin:2px 0 6px}
+.sb-sub{padding:5px 8px;border-radius:6px;font-size:12px;color:var(--ink-3)}
+.sb-sub:hover{background:var(--bg-hover);color:var(--ink-1)}
+.sb-sub.active{color:var(--accent);background:var(--bg-2);font-weight:500}
+
+.sb-foot{
+  border-top:1px solid var(--line-1);
+  padding-top:8px;
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.sdot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+.sdot-idle{background:var(--ink-4)}
+.sdot-run{background:var(--accent-hi)}
+
+/* Center Canvas */
+.center{
+  flex:1;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  background:var(--bg-1);
+  min-height:0;
+}
+
+/* Buttons (never wrap labels awkwardly) */
+.pbtn{
+  border:1px solid var(--line-2);
+  background:var(--bg-1);
+  color:var(--ink-1);
+  border-radius:6px;
+  padding:4px 10px;
+  font:inherit;
+  font-size:12px;
+  font-weight:500;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  white-space:nowrap;
+  flex:none;
+  cursor:pointer;
+}
+.pbtn:hover{background:var(--bg-hover)}
+.pbtn-primary{background:var(--primary);border-color:var(--primary);color:var(--primary-ink);font-weight:600}
+.pbtn-danger{color:var(--red);border-color:var(--red-line);background:var(--red-bg)}
+.pbtn-ghost{border-color:var(--bg-2);background:var(--bg-2);color:var(--ink-2)}
+.pbtn-ghost:hover{color:var(--ink-1);background:var(--bg-hover)}
+.kbd{font:10.5px/1 "JetBrains Mono",monospace;color:inherit;margin-left:3px}
+
+/* Shared Sheet Styles */
+.sheet{flex:1;overflow:auto;padding:22px 28px 32px}
+.sheet-inner{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+.sheet-head{
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  gap:14px;
+  flex-wrap:wrap;
+  padding-bottom:14px;
+  border-bottom:1px solid var(--line-1);
+}
+.sheet-title{font-size:17px;font-weight:600;margin:0;letter-spacing:-.01em}
+.sheet-sub{font-size:12.5px;color:var(--ink-3);margin:3px 0 0}
+
+.preset-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.preset{
+  border:1px solid var(--line-1);
+  background:var(--bg-0);
+  border-radius:9px;
+  padding:10px 12px;
+  text-align:left;
+  font:inherit;
+  cursor:pointer;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+}
+.preset:hover{background:var(--bg-hover);border-color:var(--line-2)}
+.preset.active{border-color:var(--accent-line);background:var(--accent-bg)}
+.preset-name{font-size:12.5px;font-weight:600;color:var(--ink-1);display:flex;align-items:center;gap:6px}
+.preset-sub{font-size:11.5px;color:var(--ink-3)}
+
+.sec-block{display:flex;flex-direction:column;gap:4px}
+.sec-label{
+  font-size:11px;
+  font-weight:600;
+  text-transform:uppercase;
+  letter-spacing:.06em;
+  color:var(--ink-3);
+}
+.setting-row{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:18px;
+  flex-wrap:wrap;
+  padding:11px 0;
+  border-bottom:1px solid var(--line-1);
+}
+.setting-row:last-child{border-bottom:0}
+.sr-info{display:flex;flex-direction:column;gap:2px;flex:1;min-width:220px}
+.sr-name{font-size:13px;font-weight:500;color:var(--ink-1)}
+.sr-desc{font-size:12px;color:var(--ink-3)}
+.sr-ctrl{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+
+.field-in,
+.field-sm,
+.field-select{
+  background:var(--bg-0);
+  border:1px solid var(--field-line);
+  border-radius:7px;
+  padding:5px 10px;
+  font:12.5px/1.4 "Inter",sans-serif;
+  color:var(--ink-1);
+}
+.field-in{width:300px;max-width:100%}
+.field-sm{width:130px;font-family:"JetBrains Mono",monospace;font-size:12px}
+.field-select{cursor:pointer}
+
+.tag-list{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;max-width:360px}
+.tag{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:3px 8px;
+  border-radius:6px;
+  background:var(--bg-2);
+  border:1px solid var(--line-2);
+  font:11.5px/1.3 "JetBrains Mono",monospace;
+  color:var(--ink-1);
+  white-space:nowrap;
+}
+.tag-allow{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
+.tag-deny{background:var(--red-bg);border-color:var(--red-line);color:var(--red)}
+.tag-blue{background:var(--accent-bg);border-color:var(--accent-line);color:var(--accent)}
+.tag-warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn)}
+.tag-x{
+  border:0;
+  background:none;
+  color:inherit;
+  padding:4px 7px;
+  margin:-4px -8px -4px -4px;
+  font:inherit;
+  cursor:pointer;
+}
+.tag-add{
+  border:1px dashed var(--line-2);
+  background:var(--bg-1);
+  color:var(--ink-2);
+  font:11.5px/1.3 "Inter",sans-serif;
+  padding:3px 8px;
+  border-radius:6px;
+  cursor:pointer;
+}
+.tag-add:hover{color:var(--ink-1);border-color:var(--accent)}
+
+.switch{
+  width:34px;
+  height:18px;
+  border:0;
+  padding:0;
+  border-radius:999px;
+  background:var(--line-2);
+  position:relative;
+  flex:none;
+  cursor:pointer;
+}
+.switch::after{
+  content:"";
+  position:absolute;
+  top:2px;
+  left:2px;
+  width:14px;
+  height:14px;
+  border-radius:50%;
+  background:var(--bg-1);
+}
+.switch[aria-checked="true"]{background:var(--accent)}
+.switch[aria-checked="true"]::after{left:18px}
+
+/* Plan & Checklist */
+.progress-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:16px;
+  padding:6px 0 12px;
+  border-bottom:1px solid var(--line-1);
+}
+.prog-bar{flex:1;height:6px;border-radius:999px;background:var(--bg-3);overflow:hidden}
+.prog-fill{width:50%;height:100%;background:var(--accent)}
+.prog-meta{font-size:12px;color:var(--ink-3);white-space:nowrap}
+
+.phase-group{display:flex;flex-direction:column;gap:2px}
+.phase-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:6px 0 4px;
+  font-size:11px;
+  font-weight:600;
+  text-transform:uppercase;
+  letter-spacing:.06em;
+  color:var(--ink-3);
+}
+.check-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:9px 10px;
+  margin:0 -10px;
+  border-radius:8px;
+  border-bottom:1px solid var(--line-1);
+}
+.check-row:hover{background:var(--bg-hover)}
+.check-left{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.check-title{font-size:13px;font-weight:500;color:var(--ink-1)}
+.check-sub{font-size:11.5px;color:var(--ink-3);margin-top:1px}
+.check-right{display:flex;align-items:center;gap:8px;flex:none}
+.st-done{color:var(--ok);font-size:11.5px;font-weight:500}
+.st-run{color:var(--accent-hi);font-size:11.5px;font-weight:500}
+
+/* Chat Header (Thread picker + Fork) */
+.chat-head{
+  height:36px;
+  padding:0 20px;
+  border-bottom:1px solid var(--line-1);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex:none;
+}
+.chat-head-left{display:flex;align-items:center;gap:8px}
+.thread-sel{
+  border:0;
+  background:var(--bg-1);
+  color:var(--ink-1);
+  font:inherit;
+  font-size:12.5px;
+  font-weight:500;
+  cursor:pointer;
+}
+.stream{flex:1;overflow:auto;padding:18px 24px 14px}
+.stream-inner{max-width:640px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.user-line{
+  align-self:flex-end;
+  max-width:82%;
+  background:var(--bg-3);
+  color:var(--ink-1);
+  border-radius:14px;
+  padding:8px 13px;
+  font-size:13.5px;
+}
+.agent-turn{display:flex;flex-direction:column;gap:12px}
+.agent-turn p{margin:0;font-size:13.5px;line-height:1.6;color:var(--ink-1)}
+.agent-turn code{
+  font:12px/1.4 "JetBrains Mono",monospace;
+  background:var(--bg-3);
+  color:var(--ink-1);
+  padding:1px 5px;
+  border-radius:4px;
+}
+.timeline{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.tl-item{
+  width:calc(100% + 16px);
+  border:0;
+  background:var(--bg-1);
+  text-align:left;
+  font:inherit;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:5px 8px;
+  margin-left:-8px;
+  border-radius:6px;
+  font-size:12.5px;
+  color:var(--ink-2);
+  cursor:pointer;
+}
+.tl-item:hover{background:var(--bg-hover);color:var(--ink-1)}
+.tl-left{display:flex;align-items:center;gap:8px;min-width:0}
+.tl-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-open{font-size:11.5px;color:var(--ink-3);white-space:nowrap}
+.tl-item:hover .tl-open{color:var(--accent)}
+
+.learn-rail{
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+}
+.learn-head{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--accent-hi)}
+.learn-rail p{font-size:13px;color:var(--ink-2)}
+.learn-actions{display:flex;gap:12px;margin-top:2px}
+.learn-act{
+  border:0;
+  background:var(--bg-1);
+  padding:0;
+  font:inherit;
+  font-size:12px;
+  color:var(--accent);
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  cursor:pointer;
+}
+
+.scope-line{
+  font-size:12.5px;
+  color:var(--ink-2);
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.scope-line-title{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--warn)}
+
+.perm-dock{
+  max-width:640px;
+  width:100%;
+  margin:0 auto 8px;
+  background:var(--bg-2);
+  border:1px solid var(--warn-line);
+  border-radius:10px;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.perm-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px}
+.perm-label{display:flex;align-items:center;gap:7px;font-weight:600;color:var(--warn)}
+.perm-tier{font-size:11.5px;color:var(--ink-3)}
+.perm-code{
+  font:12px/1.4 "JetBrains Mono",monospace;
+  color:var(--ink-1);
+  background:var(--bg-0);
+  border-radius:6px;
+  padding:6px 9px;
+  overflow:auto;
+}
+.perm-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.perm-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+/* Real Editable Composer + Popover Model Telemetry + Clean Dictation Chip */
+.composer-dock{padding:6px 24px 14px;flex:none;position:relative}
+.composer{
+  max-width:640px;
+  margin:0 auto;
+  background:var(--bg-2);
+  border:1px solid var(--field-line);
+  border-radius:12px;
+  padding:9px 12px 8px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.comp-textarea{
+  width:100%;
+  min-height:36px;
+  max-height:96px;
+  border:0;
+  resize:none;
+  background:var(--bg-2);
+  color:var(--ink-1);
+  font:13.5px/1.45 "Inter",sans-serif;
+  padding:0;
+}
+.comp-textarea::placeholder{color:var(--ink-3)}
+.comp-textarea:focus{outline:none}
+.comp-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.comp-left,.comp-right{display:flex;align-items:center;gap:4px;position:relative}
+.c-icon{
+  width:26px;height:26px;border:0;background:var(--bg-2);color:var(--ink-2);
+  border-radius:6px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+}
+.c-icon:hover{background:var(--bg-hover);color:var(--ink-1)}
+.c-icon.recording{background:var(--red-bg);color:var(--red)}
+.c-meta{
+  border:0;background:var(--bg-2);color:var(--ink-2);border-radius:6px;
+  padding:3px 7px;font:inherit;font-size:11.5px;font-weight:500;
+  display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;
+}
+.c-meta:hover{background:var(--bg-hover);color:var(--ink-1)}
+.mic-status{
+  font-size:11.5px;
+  color:var(--red);
+  background:var(--red-bg);
+  padding:2px 8px;
+  border-radius:6px;
+  white-space:nowrap;
+}
+.send-btn{
+  width:26px;height:26px;border-radius:7px;border:0;background:var(--primary);
+  color:var(--primary-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+}
+
+.model-pop{
+  position:absolute;
+  bottom:34px;
+  right:60px;
+  width:240px;
+  background:var(--bg-1);
+  border:1px solid var(--line-2);
+  border-radius:10px;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  z-index:10;
+}
+.pop-row{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--ink-2)}
+.pop-row strong{color:var(--ink-1);font-weight:500}
+.pop-sep{height:1px;background:var(--line-1);margin:2px 0}
+
+/* Findings Split (collapses left list cleanly when right live pane is open) */
+.split-view{flex:1;display:flex;min-height:0}
+.list-col{width:290px;flex:none;border-right:1px solid var(--line-1);overflow:auto;display:flex;flex-direction:column}
+.list-col.compact{display:none}
+.detail-col{flex:1;min-width:0;overflow:auto;padding:20px 24px;display:flex;flex-direction:column;gap:16px}
+.f-row{
+  width:100%;
+  border:0;
+  text-align:left;
+  font:inherit;
+  background:var(--bg-1);
+  padding:11px 14px;
+  border-bottom:1px solid var(--line-1);
+  cursor:pointer;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.f-row:hover{background:var(--bg-hover)}
+.f-row.active{background:var(--bg-2)}
+.f-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.f-name{font-size:13px;font-weight:500;color:var(--ink-1)}
+.f-meta{font-size:11.5px;color:var(--ink-3)}
+.proof-code{
+  background:var(--term-0);
+  color:var(--term-ink);
+  border-radius:8px;
+  padding:12px 14px;
+  font:11.5px/1.6 "JetBrains Mono",monospace;
+  white-space:pre-wrap;
+  overflow:auto;
+  margin:0;
+}
+.artifact-link{
+  border:0;
+  background:none;
+  padding:0;
+  color:var(--accent);
+  font:11.5px/1.3 "JetBrains Mono",monospace;
+  cursor:pointer;
+  text-decoration:underline;
+}
+
+/* Assets, Tools & Practice Labs */
+.stat-strip{
+  display:grid;
+  grid-template-columns:repeat(4,1fr);
+  gap:14px;
+  padding:2px 0 12px;
+  border-bottom:1px solid var(--line-1);
+}
+.stat-val{font-size:18px;font-weight:600;color:var(--ink-1);letter-spacing:-.02em}
+.stat-k{font-size:11.5px;color:var(--ink-3);margin-top:2px}
+.data-tabs{display:flex;gap:18px;border-bottom:1px solid var(--line-1)}
+.dtab{
+  border:0;border-bottom:2px solid var(--bg-1);background:var(--bg-1);color:var(--ink-3);
+  font:inherit;font-size:12.5px;font-weight:500;padding:0 2px 9px;cursor:pointer;
+}
+.dtab:hover{color:var(--ink-1)}
+.dtab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.data-list{display:flex;flex-direction:column}
+.drow{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:10px 0;border-bottom:1px solid var(--line-1);
+}
+.drow:last-child{border-bottom:0}
+.drow-left{display:flex;align-items:center;gap:10px;min-width:0}
+.drow-name{font-size:13px;font-weight:500;color:var(--ink-1)}
+.drow-sub{font-size:11.5px;color:var(--ink-3)}
+.mono{font:11.5px/1.3 "JetBrains Mono",monospace;color:var(--ink-2)}
+
+/* Right Live Pane (Responsive Width, Zero Duplicate Tabs) */
+.side{
+  width:clamp(360px,35vw,476px);
+  flex:none;
+  border-left:1px solid var(--line-1);
+  background:var(--bg-0);
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+}
+.side.closed{display:none}
+.pane-bar{
+  height:34px;
+  padding:0 12px;
+  border-bottom:1px solid var(--line-1);
+  background:var(--bg-0);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  font-size:12px;
+  color:var(--ink-3);
+  flex:none;
+}
+.pane-bar strong{color:var(--ink-1);font-weight:500}
+.side-body{flex:1;display:flex;flex-direction:column;min-height:0;overflow:auto}
+.pane-v{display:none;flex:1;flex-direction:column;min-height:0}
+.pane-v.active{display:flex}
+
+/* Terminal with Tabs + Working Pause */
+.term-surface{flex:1;background:var(--term-0);color:var(--term-ink);display:flex;flex-direction:column;min-height:0}
+.term-tabs{
+  height:34px;
+  padding:0 10px;
+  background:var(--term-1);
+  border-bottom:1px solid var(--term-line);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex:none;
+}
+.term-tab-row{display:flex;align-items:center;gap:4px}
+.ttab{
+  border:0;
+  background:var(--term-1);
+  color:var(--term-dim);
+  font:11.5px/1.3 "JetBrains Mono",monospace;
+  padding:4px 8px;
+  border-radius:5px;
+  cursor:pointer;
+}
+.ttab.active{background:var(--term-0);color:var(--term-ink)}
+.term-ctrl{display:flex;align-items:center;gap:8px;font-size:11.5px}
+.term-state{display:inline-flex;align-items:center;gap:5px;color:var(--term-cyan)}
+.term-state.paused{color:var(--term-amber)}
+.term-btn{
+  border:1px solid var(--term-line);
+  background:var(--term-0);
+  color:var(--term-ink);
+  border-radius:5px;
+  padding:2px 8px;
+  font:11.5px/1.3 "Inter",sans-serif;
+  cursor:pointer;
+}
+.term-pre{
+  flex:1;
+  padding:12px 14px;
+  margin:0;
+  font:12px/1.65 "JetBrains Mono",monospace;
+  white-space:pre-wrap;
+  overflow:auto;
+}
+.tp{color:var(--term-cyan)}
+.tb{color:var(--term-blue)}
+.td{color:var(--term-dim)}
+.ta{color:var(--term-amber)}
+
+/* Browser with Nav, Editable URL, Profile & Working Takeover */
+.browser-top{
+  height:38px;padding:0 10px;border-bottom:1px solid var(--line-1);
+  background:var(--bg-0);display:flex;align-items:center;gap:6px;flex:none;
+}
+.url-input{
+  flex:1;min-width:0;background:var(--bg-1);border:1px solid var(--line-1);
+  border-radius:6px;padding:4px 8px;font:11.5px/1.3 "JetBrains Mono",monospace;color:var(--ink-1);
+}
+.browser-sub{
+  padding:5px 10px;border-bottom:1px solid var(--line-1);background:var(--bg-1);
+  display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--ink-3);
+}
+.browser-canvas{flex:1;background:var(--bg-1);padding:24px 20px;display:flex;align-items:flex-start;justify-content:center}
+.site-sheet{
+  width:100%;max-width:340px;border:1px solid var(--line-1);background:var(--bg-2);
+  border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:10px;
+}
+.site-title{font-size:14px;font-weight:600}
+.site-field{background:var(--bg-0);border:1px solid var(--line-1);border-radius:6px;padding:7px 10px;font-size:12.5px;color:var(--ink-2)}
+
+/* HTTP Inspector + Filter + Repeater Columns */
+.http-filter{
+  padding:6px 10px;border-bottom:1px solid var(--line-1);background:var(--bg-1);
+  display:flex;align-items:center;gap:6px;flex:none;
+}
+.http-filter-in{
+  flex:1;border:1px solid var(--line-1);background:var(--bg-0);border-radius:6px;
+  padding:4px 8px;font:11.5px/1.3 "JetBrains Mono",monospace;color:var(--ink-1);
+}
+.http-table{display:flex;flex-direction:column;border-bottom:1px solid var(--line-1);flex:none}
+.hrow{
+  width:100%;
+  border:0;
+  text-align:left;
+  background:var(--bg-0);
+  display:grid;
+  grid-template-columns:42px 92px 1fr 34px 44px;
+  gap:6px;
+  padding:6px 10px;
+  border-bottom:1px solid var(--line-1);
+  font:11px/1.4 "JetBrains Mono",monospace;
+  color:var(--ink-2);
+  cursor:pointer;
+}
+.hrow:last-child{border-bottom:0}
+.hrow-head{background:var(--bg-1);color:var(--ink-3);font-weight:600;cursor:default}
+.hrow.sel{background:var(--bg-active);color:var(--ink-1)}
+.h-clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m-get{color:var(--ok);font-weight:600}
+.m-post{color:var(--accent);font-weight:600}
+.http-raw{
+  flex:1;padding:12px 14px;margin:0;background:var(--bg-1);
+  font:11.5px/1.6 "JetBrains Mono",monospace;color:var(--ink-1);white-space:pre-wrap;overflow:auto;
+}
+
+/* Attack Map (Full Hostname + Higher-Contrast Edges) */
+.graph-canvas{
+  flex:1;background-color:var(--bg-1);
+  background-image:radial-gradient(var(--dot-grid) 1px,var(--bg-1) 1px);
+  background-size:18px 18px;display:flex;flex-direction:column;justify-content:center;padding:16px;
+}
+.graph-svg{width:100%;height:100%;min-height:340px}
+.g-edge{stroke:var(--graph-edge);stroke-width:1.6;fill:none}
+.g-edge-hot{stroke:var(--accent-hi);stroke-width:2;fill:none}
+.g-box{fill:var(--bg-2);stroke:var(--line-2);stroke-width:1.2}
+.g-box-hot{fill:var(--red-bg);stroke:var(--red-line);stroke-width:1.4}
+.g-k{fill:var(--ink-3);font:10px "Inter",sans-serif;text-transform:uppercase;letter-spacing:.05em}
+.g-k-hot{fill:var(--red);font:10px "Inter",sans-serif;font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+.g-v{fill:var(--ink-1);font:11.5px "JetBrains Mono",monospace;font-weight:500}
+
+/* ===== Components added after v6 ===== */
+.svg-defs{position:absolute;width:0;height:0;overflow:hidden}
+.composer:focus-within{border-color:var(--accent)}
+.pbtn:disabled{color:var(--ink-3);background:var(--bg-0);border-color:var(--line-1);cursor:default}
+.perm-code{white-space:nowrap}
+.perm-edit{width:100%;border:1px solid var(--accent);background:var(--bg-0);color:var(--ink-1);border-radius:6px;padding:5px 8px;font:12px/1.4 "JetBrains Mono",monospace}
+.body-row{position:relative}
+
+/* Sidebar icon rail */
+.sidebar.rail{width:46px;padding-left:5px;padding-right:5px}
+.rail .sb-t{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.rail .sb-head{display:none}
+.rail .sb-sub-list{padding-left:0}
+.rail .sb-row,.rail .sb-sub{position:relative;justify-content:center;padding-left:0;padding-right:0}
+.rail .sb-eng .sdot{display:none}
+.rail .sb-eng::before{content:attr(data-initial);font-size:12px;font-weight:500}
+.rail .sb-count{display:none}
+.rail .sb-count-hot:not(.hide),.rail .sb-count-warn:not(.hide){display:block;position:absolute;top:3px;right:5px;width:6px;height:6px;padding:0;font-size:0;background:currentColor}
+
+/* Popovers */
+.pop-wrap{position:relative;display:inline-flex}
+.pop{position:absolute;background:var(--bg-1);border:1px solid var(--line-2);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:5px;z-index:20;color:var(--ink-1)}
+.pop.hide{display:none}
+.scope-pop{top:calc(100% + 6px);right:0;width:250px}
+.scope-pop .tag-list{justify-content:flex-start}
+.scope-more{font-weight:500;padding-left:5px;border-left:1px solid var(--ok-line)}
+.scope-btn.none{color:var(--red);background:var(--red-bg);border-color:var(--red-line)}
+.mode-pop{bottom:34px;right:30px;width:290px;padding:5px;gap:1px}
+.pop-opt{border:0;background:var(--bg-1);color:var(--ink-1);font:inherit;text-align:left;border-radius:6px;padding:5px 8px;cursor:pointer;display:flex;flex-direction:column}
+.pop-opt:hover{background:var(--bg-hover)}
+.pop-opt[aria-pressed="true"]{background:var(--accent-bg)}
+.pop-opt span{font-size:12px;color:var(--ink-2)}
+.pop-opt strong{font-size:12.5px;font-weight:500}
+
+/* Pinned action bar (New Engagement) */
+.action-bar{flex:none;border-top:1px solid var(--line-1);background:var(--bg-0);padding:9px 28px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--ink-3)}
+.action-bar .warn{color:var(--warn)}
+
+/* Plan: quiet done rows; running and waiting speak through their status text */
+.check-row.is-done .check-title{color:var(--ink-3);font-weight:400}
+.check-left>.sdot{margin:6px 4px 0 5px}
+.is-run .sdot-run{background:var(--accent)}
+
+/* Severity and status are text, not boxes */
+.f-tags{display:inline-flex;align-items:center;gap:10px;flex:none;font-size:12px;color:var(--ink-2)}
+.sev{display:inline-flex;align-items:center;gap:5px;font-weight:500}
+.sev::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.sev-high{color:var(--red)}
+.sev-low{color:var(--ink-3)}
+.st-wait{color:var(--warn);font-size:12px;font-weight:500}
+.st-idle{color:var(--ink-3);font-size:12px}
+
+.run-in{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-3)}
+.guide{border-bottom:1px solid var(--line-1)}
+.guide summary{padding:8px 0;cursor:pointer;font-weight:500}
+.guide p{margin:0 0 10px 16px;color:var(--ink-2);max-width:75ch}
+
+/* Empty / loading / error states */
+.state-box{display:none;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 0;flex:1}
+.split-view>.state-box{padding:20px 24px}
+.state-box strong{font-weight:500}
+.state-box span{color:var(--ink-3)}
+.state-box .pbtn{margin-top:4px}
+.skel{height:26px;width:100%;border-radius:6px;background:var(--bg-2)}
+body:not([data-state="normal"]) [data-stateful]>.state-box{display:flex}
+body:not([data-state="normal"]) [data-stateful]>:not(.state-box):not(.sheet-head){display:none}
+body:not([data-state="normal"]) [data-stateful]>.sheet-head .demo-controls,
+body:not([data-state="normal"]) [data-stateful]>.sheet-head .pbtn{display:none}
+
+/* Small windows: the live pane takes the whole page area, so it never half-covers an approval */
+@media (max-width:900px){
+  .pane-open .center{display:none}
+  .side{width:auto;flex:1;border-left:0}
+}
+
+/* ===== Sizes: 12px minimum text, 26-28px controls ===== */
+.icon-btn,.c-icon,.send-btn{width:28px;height:28px}
+.brand-sub,.sb-head,.sb-count,
+.sec-label,.phase-head,.preset-sub,
+.check-sub,.drow-sub,.f-meta,
+.stat-k,.perm-tier,.tl-open,
+.st-done,.st-run,.browser-sub,
+.scope-btn,.c-meta,.mic-status,
+.seg-b,.tag,.tag-add,
+.mono,.artifact-link,.proof-code,
+.hrow,.http-raw,.http-filter-in,
+.url-input,.ttab,.term-btn,
+.term-ctrl,.kbd,
+.g-k,.g-k-hot{font-size:12px}
+.scope-btn,.c-meta,.tag-add,
+.ttab,.term-btn,.seg-b{min-height:26px}
+.ttab{min-width:26px}
+.pbtn{min-height:28px}
+.pane-bar,.term-tabs{height:38px}
+.switch{width:40px;height:22px}
+.switch::after{width:18px;height:18px}
+.switch[aria-checked="true"]::after{left:20px}
+.hrow{grid-template-columns:42px 86px 1fr 34px 44px}
+
+/* ===== Fewer boxes =====
+   Outline = you can type here. Solid fill = the main action. Soft fill = secondary action or current item.
+   Everything else is text and spacing. */
+.sheet-title{font-size:16px;font-weight:500}
+.sheet-head,.progress-row,.stat-strip{border-bottom:0;padding-bottom:0}
+.sheet-inner{gap:24px}
+.sec-block{gap:6px}
+.sec-label,.phase-head,.sb-head{text-transform:none;letter-spacing:0;font-weight:500;color:var(--ink-3)}
+.brand-sub{font-weight:500}
+
+/* Buttons */
+.pbtn:where(:not(.pbtn-primary,.pbtn-danger)){background:var(--bg-3);border-color:var(--bg-3)}
+:where(.check-right,.drow,.perm-btns,.chat-head) .pbtn:where(:not(.pbtn-primary)){background:none;border-color:transparent;color:var(--ink-2)}
+.pbtn-danger{background:none;border-color:transparent;color:var(--red)}
+.pbtn:hover{background:var(--bg-hover)}
+.pbtn-primary{font-weight:500}
+.pbtn-primary:hover{background:var(--primary-hi);border-color:var(--primary-hi)}
+.pbtn:disabled{background:none;border-color:transparent;color:var(--ink-3)}
+.term-btn{background:var(--bg-3);border-color:var(--bg-3)}
+.tag-add{border:0;background:none;color:var(--accent);padding:3px 4px}
+.tag-add:hover{text-decoration:underline}
+
+/* Pickers */
+.field-select{border-color:transparent;background-color:transparent}
+.field-select:hover{background-color:var(--bg-hover)}
+.seg,.seg-b{background:var(--bg-3);border-color:var(--bg-3)}
+.seg-b{color:var(--ink-2)}
+.seg-b.active{background:var(--bg-1)}
+.url-input,.http-filter-in{border-color:var(--field-line)}
+.preset{border-color:transparent;background:none}
+.preset:hover{border-color:transparent}
+.preset.active{border-color:transparent;background:var(--bg-active)}
+.preset .ic,.drow .ic{color:var(--ink-3)}
+
+/* Labels that used to be pills */
+.tag{border:0;background:none;padding:0;border-radius:0;font:12px/1.4 "Inter",sans-serif;color:var(--ink-2)}
+.tag-warn{color:var(--warn)}
+.drow .tag{color:var(--ink-2)}
+.tag-list{gap:4px 16px;max-width:430px;align-items:center}
+.tag-list .tag{font-family:"JetBrains Mono",monospace;color:var(--ink-1)}
+.tag-x{color:var(--ink-3)}
+.tag-x:hover{color:var(--red)}
+.scope-btn{border-color:transparent;background:none;color:var(--ink-2);font-weight:400}
+.scope-btn:hover{background:var(--bg-hover);border-color:transparent;color:var(--ink-1)}
+.scope-btn .ic{color:var(--ok)}
+.scope-btn.none,.scope-btn.none .ic{background:none;border-color:transparent;color:var(--red)}
+.scope-more{border-left:0;padding-left:0;color:var(--ink-3)}
+.surface-icons{border:0;padding:0}
+
+/* Sidebar: only the page you are on is highlighted */
+.sb-eng.active:not(:hover){background:var(--bg-0)}
+.sb-sub.active{background:var(--bg-active);color:var(--ink-1)}
+.sb-count,.sb-count-hot{background:none;color:var(--ink-3);padding:0 2px;font-weight:400}
+.sb-count-warn{background:none;color:var(--warn);font-weight:500}
+
+/* Rows: spacing instead of lines, with a hover band to follow across */
+.setting-row,.check-row,.drow{border-bottom:0;border-radius:8px;margin:0 -10px;padding:8px 10px}
+.setting-row{align-items:center}
+.setting-row:hover,.check-row:hover,.drow:hover{background:var(--bg-0)}
+.data-list{gap:2px}
+.check-right{display:grid;grid-template-columns:120px 84px}
+.check-right>*{justify-self:start}
+.check-right>.pbtn{grid-column:2}
+.check-row .ic-ok,.st-done{color:var(--ink-3)}
+.st-done{font-weight:400}
+.st-run{color:var(--accent)}
+.drow>.demo-controls{display:grid;grid-template-columns:110px 60px;justify-items:start}
+.drow>.lab-ctrl{display:grid;grid-template-columns:110px 150px;justify-items:start}
+.guide{border-bottom:0}
+
+/* Findings */
+.list-col{gap:2px}
+.f-row{border-bottom:0;border-radius:8px;width:calc(100% - 12px);margin:0 6px;padding:9px 10px;gap:3px;flex:none}
+.list-col>.pane-bar{margin-bottom:4px}
+.f-row.active{background:var(--bg-active)}
+.f-sub{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin-top:5px}
+.proof-code{background:var(--bg-0);color:var(--ink-1)}
+
+/* Chat */
+.stream-inner{gap:20px}
+.agent-turn{gap:14px}
+.agent-turn code{background:none;padding:0}
+.tl-item{margin:0 -8px}
+.scope-line-title,.learn-head{font-weight:500}
+.perm-dock{border-color:transparent;background:var(--warn-bg);padding:12px 14px;margin-bottom:12px}
+.perm-tier{color:var(--ink-2)}
+.perm-label{font-weight:500}
+.perm-code{background:none;padding:2px 0}
+.perm-edit{border-color:var(--field-line)}
+
+/* Live pane */
+.ttab.active{background:var(--bg-3)}
+.term-state{color:var(--ink-2)}
+.hrow{border-bottom:0}
+.hrow-head{font-weight:500}
+.m-get,.m-post{color:inherit;font-weight:500}
+.g-k,.g-k-hot{text-transform:none;letter-spacing:0}
+
+/* ===== Icons carry state: left icon = what it is, right icon = what you can do ===== */
+.st{display:inline-flex;align-items:center;height:20px;flex:none;color:var(--ink-3)}
+.st .ic{color:inherit}
+.st-quiet{color:var(--ink-3)}
+.st-accent{color:var(--accent)}
+.st-warn{color:var(--warn)}
+.st-red{color:var(--red)}
+.row-act{width:28px;padding:0;justify-content:center}
+.check-right>.row-act:last-child,.drow>.row-act:last-child{margin-right:-7px}
+.side .hrow:not(.sel){background:var(--bg-1)}
+.side .hrow:not(.sel):not(.hrow-head):hover{background:var(--bg-hover)}
+.guide summary{list-style:none;display:flex;align-items:center;gap:6px}
+.guide summary::-webkit-details-marker{display:none}
+.guide summary:hover .chev{color:var(--ink-1)}
+.guide .chev{color:var(--ink-3)}
+.drow .row-act .ic{color:inherit}
+.check-right{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+.sev::before{content:none}
+.f-tags .st{height:16px}
+.f-tags .st .ic{width:13px;height:13px}
+.sdot-idle{background:none;box-shadow:inset 0 0 0 1.5px var(--ink-4)}
+.rail .sb-eng .sdot{display:block;position:absolute;top:4px;right:5px}
+.rail .sb-count-hot:not(.hide){display:none}
+.prog-meta{display:inline-flex;align-items:center;gap:5px}
+.prog-meta .st+.st,.prog-meta .st:nth-of-type(2){margin-left:8px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:12px;color:var(--ink-3);margin-bottom:-12px}
+.legend span,.icon-key span{display:inline-flex;align-items:center;gap:6px}
+.icon-key{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px 18px;padding:4px 0 12px 16px;color:var(--ink-2)}
+.icon-key .ic{color:var(--ink-3)}
+
+/* Collapsible plan phases */
+summary.phase-head{cursor:pointer;list-style:none;border-radius:6px;padding:4px 0}
+summary.phase-head::-webkit-details-marker{display:none}
+summary.phase-head:hover{color:var(--ink-1)}
+.phase-name,.phase-count{display:inline-flex;align-items:center;gap:6px}
+.phase-name{margin-left:-2px}
+.chev{transition:transform .15s ease-out}
+details[open]>summary .chev{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.chev{transition:none}}
+details.phase-group{display:block}
+
+/* Title bar + live pane tabs */
+.titlebar .pbtn:where(:not(.wait-chip)){background:none;border-color:transparent;color:var(--ink-2)}
+.wait-chip{color:var(--warn)}
+.pane-tabs{height:38px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px;background:var(--bg-0);border-bottom:1px solid var(--line-1)}
+.pane-tab{position:relative;border:0;background:none;color:var(--ink-3);font:inherit;font-size:12px;min-height:28px;padding:0 9px;border-radius:6px;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.pane-tab:hover{background:var(--bg-hover);color:var(--ink-1)}
+.pane-tab.active{background:var(--bg-active);color:var(--ink-1)}
+.pane-tab .live-pip{position:static}
+.side .term-tabs{background:var(--bg-1);border-bottom:0}
+.side .ttab{background:none}
+.side .ttab.active{background:var(--bg-3)}
+.side .pane-bar{background:var(--bg-1);border-bottom:0}
+
+/* Permission Gate: neutral surface, amber label, full command always readable */
+.perm-dock{background:var(--bg-3)}
+.perm-code{white-space:pre-wrap;overflow-wrap:anywhere}
+.scope-line-title{color:var(--ink-1)}
+.ta{color:var(--term-ink)}
+.sr-ctrl .tag-warn{color:var(--ink-2)}
+.sr-ctrl{gap:6px 14px}
+
+.artifact-link{font:12px/1.4 "Inter",sans-serif;text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+.artifact-link:hover{text-decoration:underline}
+.sec-split{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.action-bar{display:block}
+.action-inner{max-width:760px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px}
+
+/* Tooltip: hover and keyboard focus */
+.tip{position:fixed;z-index:50;pointer-events:none;background:var(--ink-1);color:var(--bg-1);font:12px/1.4 "Inter",sans-serif;padding:3px 8px;border-radius:5px;max-width:260px}
+
+.hide{display:none}
+</style>
+</head>
+<body class="theme-dark" data-state="normal" data-mono="off">
+
+<svg class="svg-defs" aria-hidden="true">
+  <defs>
+    <linearGradient id="dylenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="rgb(56,189,248)"/>
+      <stop offset="100%" stop-color="rgb(37,99,235)"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-dylen-rift" viewBox="0 0 64 64">
+    <path d="M18 12H10V52H18" fill="none" stroke="url(#dylenGrad)" stroke-width="4" stroke-linecap="square"/>
+    <path d="M46 12H54V52H46" fill="none" stroke="url(#dylenGrad)" stroke-width="4" stroke-linecap="square"/>
+    <path d="M16 34C22 25 26 22 28 16C30 21 34 21 36 16C38 22 42 25 48 34C40 31 35 37 32 49C29 37 24 31 16 34Z" fill="url(#dylenGrad)"/>
+  </symbol>
+  <symbol id="i-sidebar" viewBox="0 0 256 256"><rect x="32" y="48" width="192" height="160" rx="16" fill="none" stroke="currentColor" stroke-width="16"/><line x1="92" y1="48" x2="92" y2="208" stroke="currentColor" stroke-width="16"/></symbol>
+  <symbol id="i-sidebar-right" viewBox="0 0 256 256"><rect x="32" y="48" width="192" height="160" rx="16" fill="none" stroke="currentColor" stroke-width="16"/><line x1="164" y1="48" x2="164" y2="208" stroke="currentColor" stroke-width="16"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 256 256"><line x1="48" y1="128" x2="208" y2="128" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><line x1="128" y1="48" x2="128" y2="208" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 256 256"><path d="M48 56h160v64c0 64-56 96-80 104-24-8-80-40-80-104V56Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/><polyline points="92 128 116 152 164 104" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 256 256"><path d="M48 64h160a16 16 0 0 1 16 16v96a16 16 0 0 1-16 16H96l-48 32V80a16 16 0 0 1 16-16Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-fork" viewBox="0 0 256 256"><circle cx="72" cy="64" r="20" fill="none" stroke="currentColor" stroke-width="16"/><circle cx="184" cy="64" r="20" fill="none" stroke="currentColor" stroke-width="16"/><circle cx="128" cy="192" r="20" fill="none" stroke="currentColor" stroke-width="16"/><path d="M72 84v20c0 20 56 20 56 68M184 84v20c0 20-56 20-56 68" fill="none" stroke="currentColor" stroke-width="16"/></symbol>
+  <symbol id="i-list" viewBox="0 0 256 256"><polyline points="40 76 56 92 84 64" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="112" y1="80" x2="216" y2="80" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><polyline points="40 132 56 148 84 120" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="112" y1="136" x2="216" y2="136" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><circle cx="60" cy="192" r="10" fill="none" stroke="currentColor" stroke-width="16"/><line x1="112" y1="192" x2="216" y2="192" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 256 256"><circle cx="128" cy="128" r="88" fill="none" stroke="currentColor" stroke-width="16"/><polyline points="88 128 116 156 168 104" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-circle" viewBox="0 0 256 256"><circle cx="128" cy="128" r="88" fill="none" stroke="currentColor" stroke-width="16"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 256 256"><line x1="40" y1="84" x2="216" y2="84" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><circle cx="96" cy="84" r="20" fill="var(--bg-0)" stroke="currentColor" stroke-width="16"/><line x1="40" y1="172" x2="216" y2="172" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><circle cx="164" cy="172" r="20" fill="var(--bg-0)" stroke="currentColor" stroke-width="16"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 256 256"><path d="M36 76a16 16 0 0 1 16-16h48l24 24h80a16 16 0 0 1 16 16v96a16 16 0 0 1-16 16H52a16 16 0 0 1-16-16Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 256 256"><path d="M214 90a56 56 0 0 1-74 53L72 211a18 18 0 0 1-26-26l68-68a56 56 0 0 1 53-74l-31 31 24 24 31-31a56 56 0 0 1 23 23Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-term" viewBox="0 0 256 256"><rect x="32" y="48" width="192" height="160" rx="16" fill="none" stroke="currentColor" stroke-width="16"/><polyline points="72 96 108 128 72 160" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="128" y1="160" x2="180" y2="160" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 256 256"><circle cx="128" cy="128" r="92" fill="none" stroke="currentColor" stroke-width="16"/><ellipse cx="128" cy="128" rx="44" ry="92" fill="none" stroke="currentColor" stroke-width="16"/><line x1="36" y1="128" x2="220" y2="128" stroke="currentColor" stroke-width="16"/></symbol>
+  <symbol id="i-http" viewBox="0 0 256 256"><polyline points="176 56 216 96 176 136" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="40" y1="96" x2="216" y2="96" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><polyline points="80 120 40 160 80 200" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="216" y1="160" x2="40" y2="160" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 256 256"><circle cx="64" cy="128" r="24" fill="none" stroke="currentColor" stroke-width="16"/><circle cx="188" cy="72" r="24" fill="none" stroke="currentColor" stroke-width="16"/><circle cx="188" cy="184" r="24" fill="none" stroke="currentColor" stroke-width="16"/><line x1="86" y1="118" x2="166" y2="82" stroke="currentColor" stroke-width="16"/><line x1="86" y1="138" x2="166" y2="174" stroke="currentColor" stroke-width="16"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 256 256"><line x1="56" y1="216" x2="56" y2="48" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><path d="M56 56c44-18 96 18 144 0v96c-48 18-100-18-144 0" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 256 256"><line x1="92" y1="40" x2="164" y2="40" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><path d="M108 40v56L48 196a16 16 0 0 0 14 24h132a16 16 0 0 0 14-24L148 96V40" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-book" viewBox="0 0 256 256"><path d="M48 48h64a24 24 0 0 1 24 24v136a20 20 0 0 0-20-20H48Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/><path d="M208 48h-64a24 24 0 0 0-24 24v136a20 20 0 0 1 20-20h68Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 256 256"><circle cx="128" cy="128" r="36" fill="none" stroke="currentColor" stroke-width="16"/><path d="M128 36v20M128 200v20M36 128h20M200 128h20M63 63l14 14M179 179l14 14M193 63l-14 14M77 179l-14 14" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 256 256"><path d="M196 116l-76 76a44 44 0 0 1-62-62l84-84a28 28 0 0 1 40 40l-82 82a12 12 0 0 1-17-17l74-74" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-slash" viewBox="0 0 256 256"><line x1="168" y1="48" x2="88" y2="208" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 256 256"><rect x="88" y="32" width="80" height="128" rx="40" fill="none" stroke="currentColor" stroke-width="16"/><path d="M56 128a72 72 0 0 0 144 0" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><line x1="128" y1="200" x2="128" y2="232" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><line x1="96" y1="232" x2="160" y2="232" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 256 256"><line x1="128" y1="204" x2="128" y2="52" stroke="currentColor" stroke-width="18" stroke-linecap="round"/><polyline points="72 108 128 52 184 108" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-back" viewBox="0 0 256 256"><polyline points="156 56 84 128 156 200" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-reload" viewBox="0 0 256 256"><path d="M200 128a72 72 0 1 1-22-52" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/><polyline points="178 44 178 80 142 80" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 256 256"><rect x="48" y="104" width="160" height="112" rx="14" fill="none" stroke="currentColor" stroke-width="16"/><path d="M88 104V76a40 40 0 0 1 80 0v28" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/></symbol>
+  <symbol id="i-key" viewBox="0 0 256 256"><circle cx="164" cy="92" r="44" fill="none" stroke="currentColor" stroke-width="16"/><path d="M132 124L44 212h36v-28h28v-28" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-file" viewBox="0 0 256 256"><path d="M64 32h92l44 44v148H64Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/><polyline points="156 32 156 76 200 76" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-grad" viewBox="0 0 256 256"><polygon points="128 48 232 100 128 152 24 100 128 48" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/><path d="M64 120v56c0 16 28 32 64 32s64-16 64-32v-56" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 256 256"><polygon points="80 56 204 128 80 200 80 56" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 256 256"><path d="M128 32l24 72 72 24-72 24-24 72-24-72-72-24 72-24Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/></symbol>
+  <symbol id="i-run" viewBox="0 0 256 256"><circle cx="128" cy="128" r="88" fill="none" stroke="currentColor" stroke-width="16" opacity=".3"/><path d="M128 40a88 88 0 0 1 88 88" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="22"/><circle cx="128" cy="128" r="26" fill="currentColor"/></symbol>
+  <symbol id="i-question" viewBox="0 0 256 256"><circle cx="128" cy="128" r="88" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><path d="M104 104a26 26 0 1 1 36 26c-8 4-12 9-12 18" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><circle cx="128" cy="176" r="10" fill="currentColor"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 256 256"><path d="M144 32 56 144h64l-8 80 88-112h-64Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-blocked" viewBox="0 0 256 256"><circle cx="128" cy="128" r="88" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="66" y1="66" x2="190" y2="190" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 256 256"><rect x="64" y="52" width="40" height="152" rx="8" fill="currentColor"/><rect x="152" y="52" width="40" height="152" rx="8" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 256 256"><rect x="64" y="64" width="128" height="128" rx="12" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-download" viewBox="0 0 256 256"><path d="M128 40v112M84 112l44 44 44-44M48 168v40h160v-40" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 256 256"><path d="M24 128s36-64 104-64 104 64 104 64-36 64-104 64S24 128 24 128Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><circle cx="128" cy="128" r="30" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-user" viewBox="0 0 256 256"><circle cx="128" cy="92" r="44" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><path d="M44 212c14-36 46-56 84-56s70 20 84 56" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 256 256"><polyline points="100 56 172 128 100 200" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bars-high" viewBox="0 0 256 256"><rect x="40" y="144" width="44" height="64" rx="6" fill="currentColor"/><rect x="106" y="96" width="44" height="112" rx="6" fill="currentColor"/><rect x="172" y="48" width="44" height="160" rx="6" fill="currentColor"/></symbol>
+  <symbol id="i-bars-low" viewBox="0 0 256 256"><rect x="40" y="144" width="44" height="64" rx="6" fill="currentColor"/><rect x="106" y="96" width="44" height="112" rx="6" fill="currentColor" opacity=".25"/><rect x="172" y="48" width="44" height="160" rx="6" fill="currentColor" opacity=".25"/></symbol>
+  <symbol id="i-export" viewBox="0 0 256 256"><path d="M128 40v116M88 80l40-40 40 40M48 156v48h160v-48" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<div class="shell">
+  <div class="demo-bar">
+    <div class="demo-brand">
+      <svg class="ic-brand"><use href="#i-dylen-rift"/></svg>
+      <strong>Dylen Rift</strong> · v9 preview
+    </div>
+    <div class="demo-controls">
+      <div class="seg">
+        <button type="button" class="seg-b" data-view="setup">New Engagement</button>
+        <button type="button" class="seg-b active" data-view="plan">Plan &amp; Checklist</button>
+        <button type="button" class="seg-b" data-view="chat">Chat</button>
+        <button type="button" class="seg-b" data-view="findings">Findings</button>
+        <button type="button" class="seg-b" data-view="assets">Files &amp; Logins</button>
+        <button type="button" class="seg-b" data-view="scope">Scope &amp; Rules</button>
+        <button type="button" class="seg-b" data-view="tools">Tools</button>
+        <button type="button" class="seg-b" data-view="labs">Labs</button>
+      </div>
+      <select class="field-select" id="stateSel" aria-label="Preview state">
+        <option value="normal">State: normal</option>
+        <option value="empty">State: empty</option>
+        <option value="loading">State: loading</option>
+        <option value="error">State: error</option>
+      </select>
+      <div class="seg">
+        <select class="field-select" id="orbitThemeSel" aria-label="Dylen Orbit theme">
+          <option value="classic" selected>Classic</option>
+          <option value="focus">Focus</option>
+          <option value="forest">Forest</option>
+          <option value="ocean">Ocean</option>
+          <option value="cliff">Cliff</option>
+          <option value="library">Library</option>
+          <option value="aurora">Aurora</option>
+        </select>
+        <button type="button" class="seg-b" id="monoBtn" aria-pressed="false" title="Remove accent colors from any theme">Monochrome</button>
+        <button type="button" class="seg-b" id="themeBtn">Light</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLUID DESKTOP APP -->
+  <div class="app">
+    <header class="titlebar">
+      <div class="tb-left">
+        <div class="traffic"><span class="tdot"></span><span class="tdot"></span><span class="tdot"></span></div>
+        <button type="button" class="icon-btn active" id="sbToggle" title="Collapse sidebar to icons" aria-label="Expand sidebar" aria-pressed="true"><svg class="ic"><use href="#i-sidebar"/></svg></button>
+        <div class="brand-lockup">
+          <svg class="ic-brand"><use href="#i-dylen-rift"/></svg>
+          <span class="brand-name">Dylen</span>
+          <span class="brand-sub">Rift</span>
+        </div>
+        <div class="crumb" id="tbCrumb">
+          <strong id="tbEngName">Acme Staging</strong>
+          <span class="crumb-sep" id="tbSep">/</span>
+          <span id="tbPageName">Plan &amp; checklist</span>
+        </div>
+      </div>
+
+      <div class="tb-right" id="tbRight">
+        <div class="pop-wrap" id="scopeWrap">
+          <button type="button" class="scope-btn" id="scopePillBtn" aria-expanded="false" title="Show everything in scope"><svg class="ic ic-sm"><use href="#i-shield"/></svg><span id="scopeFirst"></span><span class="scope-more" id="scopeMore"></span></button>
+          <div class="pop scope-pop hide" id="scopePop">
+            <div class="sec-label">Allowed</div><div class="tag-list" id="scopePopAllow"></div>
+            <div class="sec-label">Do not touch</div><div class="tag-list" id="scopePopDeny"></div>
+            <div><button type="button" class="pbtn" data-nav="scope">Edit scope</button></div>
+          </div>
+        </div>
+        <button type="button" class="pbtn wait-chip" id="waitChip" data-nav="chat" title="1 approval waiting. Open it in Chat."><svg class="ic ic-sm"><use href="#i-lock"/></svg>1 waiting</button>
+        <button type="button" class="pbtn" id="pauseBtn"><svg class="ic ic-sm"><use href="#i-pause"/></svg><span>Pause agent</span></button>
+        <button type="button" class="icon-btn active" id="sideToggle" title="Close live pane" aria-label="Live pane" aria-pressed="true"><svg class="ic"><use href="#i-sidebar-right"/></svg></button>
+      </div>
+    </header>
+
+    <div class="body-row">
+      <!-- Left Sidebar (Semantic Buttons) -->
+      <aside class="sidebar" id="sidebar">
+        <div class="sb-top">
+          <button type="button" class="sb-row" data-nav="setup">
+            <span class="sb-left"><svg class="ic"><use href="#i-plus"/></svg><span class="sb-t">New engagement</span></span>
+          </button>
+
+          <div class="sb-head">Engagements</div>
+          <button type="button" class="sb-row sb-eng active" data-initial="A" id="sbEngAcme" data-nav="plan">
+            <span class="sb-left"><span class="sdot" role="img" aria-label="Active"></span><span class="sb-t">Acme Staging</span></span>
+          </button>
+          <div class="sb-sub-list">
+            <button type="button" class="sb-sub active" data-nav="plan"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-list"/></svg><span class="sb-t">Plan &amp; checklist</span></span><span class="sb-count">4/8</span></button>
+            <button type="button" class="sb-sub" data-nav="chat"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-chat"/></svg><span class="sb-t">Chat</span></span><span class="sb-count sb-count-warn" id="chatApprovalBadge" title="1 command waiting for approval">1</span></button>
+            <button type="button" class="sb-sub" data-nav="findings"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-flag"/></svg><span class="sb-t">Findings</span></span><span class="sb-count sb-count-hot">2</span></button>
+            <button type="button" class="sb-sub" data-nav="assets"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-folder"/></svg><span class="sb-t">Files &amp; logins</span></span></button>
+            <button type="button" class="sb-sub" data-nav="scope"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-sliders"/></svg><span class="sb-t">Scope &amp; rules</span></span></button>
+          </div>
+
+          <button type="button" class="sb-row sb-eng muted" data-initial="J"><span class="sb-left"><span class="sdot sdot-idle" role="img" aria-label="Idle"></span><span class="sb-t">Juice Shop Lab</span></span></button>
+          <button type="button" class="sb-row sb-eng muted" data-initial="C"><span class="sb-left"><span class="sdot sdot-idle" role="img" aria-label="Idle"></span><span class="sb-t">OWASP crAPI</span></span></button>
+        </div>
+
+        <div class="sb-foot">
+          <button type="button" class="sb-row muted" data-nav="tools"><span class="sb-left"><svg class="ic"><use href="#i-wrench"/></svg><span class="sb-t">Tools</span></span><span class="sb-count">8</span></button>
+          <button type="button" class="sb-row muted" data-nav="labs"><span class="sb-left"><svg class="ic"><use href="#i-flask"/></svg><span class="sb-t">Practice Labs</span></span></button>
+          <button type="button" class="sb-row muted" data-nav="guides"><span class="sb-left"><svg class="ic"><use href="#i-book"/></svg><span class="sb-t">Guides</span></span></button>
+          <button type="button" class="sb-row muted" data-nav="settings"><span class="sb-left"><svg class="ic"><use href="#i-gear"/></svg><span class="sb-t">Settings</span></span></button>
+        </div>
+      </aside>
+
+      <!-- 1. NEW ENGAGEMENT SETUP -->
+      <div class="center hide" id="view-setup">
+        <div class="sheet">
+          <div class="sheet-inner">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">New Engagement</h2>
+                <p class="sheet-sub">Define scope, logins, privacy, and goals — Rift builds your starting recon plan automatically.</p>
+              </div>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">Engagement type</div>
+              <div class="preset-row">
+                <button type="button" class="preset active" data-preset>
+                  <div class="preset-name"><svg class="ic ic-sm ic-blue"><use href="#i-globe"/></svg>Web App &amp; API</div>
+                  <div class="preset-sub">OWASP WSTG checklist</div>
+                </button>
+                <button type="button" class="preset" data-preset>
+                  <div class="preset-name"><svg class="ic ic-sm ic-blue"><use href="#i-graph"/></svg>Internal / AD</div>
+                  <div class="preset-sub">Network, SMB &amp; pivoting</div>
+                </button>
+                <button type="button" class="preset" data-preset>
+                  <div class="preset-name"><svg class="ic ic-sm ic-blue"><use href="#i-http"/></svg>API Only</div>
+                  <div class="preset-sub">OpenAPI, BOLA &amp; JWTs</div>
+                </button>
+                <button type="button" class="preset" data-nav="labs">
+                  <div class="preset-name"><svg class="ic ic-sm ic-ok"><use href="#i-flask"/></svg>Practice Lab</div>
+                  <div class="preset-sub">Open 1-click labs</div>
+                </button>
+              </div>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">1 · Target &amp; Scope</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Engagement name</div><div class="sr-desc">Used to isolate workspace files, browser sessions, and reports.</div></div>
+                <div class="sr-ctrl"><input type="text" class="field-in" value="Acme Staging Q4" aria-label="Engagement name"></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Allowed targets</div><div class="sr-desc">Domains, URLs, or IP ranges you have permission to test.</div></div>
+                <div class="tag-list" data-chips="allow">
+                  <span class="tag tag-allow">*.staging.acme.test<button type="button" class="tag-x" aria-label="Remove target">×</button></span>
+                  <span class="tag tag-allow">10.10.14.0/24<button type="button" class="tag-x" aria-label="Remove target">×</button></span>
+                  <button type="button" class="tag-add">+ Add target</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Do not touch</div><div class="sr-desc">Blocked automatically even on redirects.</div></div>
+                <div class="tag-list" data-chips="deny">
+                  <span class="tag tag-deny">/admin/delete/*<button type="button" class="tag-x" aria-label="Remove exclusion">×</button></span>
+                  <span class="tag tag-deny">payments.acme.test<button type="button" class="tag-x" aria-label="Remove exclusion">×</button></span>
+                  <button type="button" class="tag-add">+ Exclude</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Focus &amp; goals</div><div class="sr-desc">Plain-English priorities for the recon plan.</div></div>
+                <div class="sr-ctrl"><input type="text" class="field-in" value="Multi-tenant isolation, checkout, and JWT auth" aria-label="Focus and goals"></div>
+              </div>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">2 · Accounts, VPN &amp; Context</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Test accounts (OS Keychain)</div><div class="sr-desc">Add two accounts (User A &amp; User B) to test access control right away.</div></div>
+                <div class="tag-list">
+                  <span class="tag tag-blue">user_a@acme.test</span>
+                  <span class="tag tag-blue">user_b@acme.test</span>
+                  <button type="button" class="tag-add">+ Add login</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Context files &amp; VPN</div><div class="sr-desc">OpenAPI specs, wordlists, or .ovpn profiles.</div></div>
+                <div class="sr-ctrl">
+                  <span class="tag">openapi.yaml</span>
+                  <span class="tag">staging.ovpn</span>
+                  <button type="button" class="pbtn" id="vpnCheckBtn">Check VPN</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">3 · Runtime, Privacy &amp; Mode</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Container isolation</div><div class="sr-desc">Shared container (fast default) or dedicated container for strict client VPN isolation.</div></div>
+                <div class="sr-ctrl">
+                  <div class="seg" data-seg-group>
+                    <button type="button" class="seg-b active">Shared</button>
+                    <button type="button" class="seg-b">Dedicated</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Local AI only</div><div class="sr-desc">Block cloud AI providers from the very first turn for confidential engagements.</div></div>
+                <div class="sr-ctrl"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Local AI only" data-switch></button></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Starting mode</div><div class="sr-desc">Learn explains, Co-Pilot asks before key actions, Autonomous runs within your rules.</div></div>
+                <div class="sr-ctrl">
+                  <div class="seg" data-seg-group>
+                    <button type="button" class="seg-b">Learn</button>
+                    <button type="button" class="seg-b active">Co-Pilot</button>
+                    <button type="button" class="seg-b">Autonomous</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="action-bar"><div class="action-inner">
+          <span id="setupSummary"></span>
+          <button type="button" class="pbtn pbtn-primary" data-nav="plan"><svg class="ic ic-sm"><use href="#i-play"/></svg>Build recon plan &amp; start</button>
+        </div></div>
+      </div>
+
+      <!-- 2. RECON PLAN & CHECKLIST (Synced 4/8 = 50%) -->
+      <div class="center" id="view-plan">
+        <div class="sheet">
+          <div class="sheet-inner" data-stateful="plan">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">Plan &amp; Checklist</h2>
+                <p class="sheet-sub">Run any check yourself or let the agent continue.</p>
+              </div>
+              <div class="demo-controls">
+                <button type="button" class="pbtn"><svg class="ic ic-sm"><use href="#i-plus"/></svg>Add step</button>
+                <button type="button" class="pbtn" id="continueBtn" data-nav="chat"><svg class="ic ic-sm"><use href="#i-play"/></svg>Continue next step</button>
+              </div>
+            </div>
+
+            <div class="progress-row">
+              <div class="prog-bar"><div class="prog-fill"></div></div>
+              <span class="prog-meta"><span class="st " role="img" aria-label="Checks complete" data-tip="Checks complete"><svg class="ic"><use href="#i-check"/></svg></span>4/8 <span class="st " role="img" aria-label="Findings" data-tip="Findings"><svg class="ic"><use href="#i-flag"/></svg></span>2</span>
+            </div>
+
+            <details class="phase-group">
+              <summary class="phase-head"><span class="phase-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>1 · Recon &amp; Attack Surface</span><span class="phase-count"><span class="st " role="img" aria-label="Phase complete" data-tip="Phase complete"><svg class="ic"><use href="#i-check"/></svg></span>3 / 3</span></summary>
+              <div class="check-row is-done">
+                <div class="check-left">
+                  <span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span>
+                  <div><div class="check-title">Subdomain &amp; host discovery</div><div class="check-sub">subfinder + dnsx · Found 2 live in-scope hosts</div></div>
+                </div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open output in Terminal" title="Open output in Terminal" data-jump="terminal"><svg class="ic"><use href="#i-term"/></svg></button></div>
+              </div>
+              <div class="check-row is-done">
+                <div class="check-left">
+                  <span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span>
+                  <div><div class="check-title">Live service &amp; tech stack fingerprinting</div><div class="check-sub">httpx · Angular SPA, Express API, nginx 1.24</div></div>
+                </div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open in Graph" title="Open in Graph" data-jump="graph"><svg class="ic"><use href="#i-graph"/></svg></button></div>
+              </div>
+              <div class="check-row is-done">
+                <div class="check-left">
+                  <span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span>
+                  <div><div class="check-title">Import OpenAPI routes &amp; crawl SPA</div><div class="check-sub">openapi.yaml + Playwright · 32 endpoints mapped</div></div>
+                </div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open in Browser" title="Open in Browser" data-jump="browser"><svg class="ic"><use href="#i-globe"/></svg></button></div>
+              </div>
+            </details>
+
+            <details class="phase-group" open>
+              <summary class="phase-head"><span class="phase-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>2 · Auth &amp; Access Control</span><span class="phase-count">1 / 3</span></summary>
+              <div class="check-row">
+                <div class="check-left">
+                  <span class="st st-red" role="img" aria-label="Finding confirmed" data-tip="Finding confirmed"><svg class="ic"><use href="#i-flag"/></svg></span>
+                  <div><div class="check-title">Cross-account access check (User A vs User B)</div><div class="check-sub">Confirmed IDOR on GET /api/v2/orders/{id} · WSTG-ATHZ-04</div></div>
+                </div>
+                <div class="check-right"><span class="st st-red" role="img" aria-label="High severity" data-tip="High severity"><svg class="ic"><use href="#i-bars-high"/></svg></span><button type="button" class="pbtn row-act" aria-label="Open proof" title="Open proof" data-nav="findings"><svg class="ic"><use href="#i-file"/></svg></button></div>
+              </div>
+              <div class="check-row is-run">
+                <div class="check-left">
+                  <span class="st st-accent" role="img" aria-label="Running" data-tip="Running"><svg class="ic"><use href="#i-run"/></svg></span>
+                  <div><div class="check-title">JWT validation &amp; role escalation probes</div><div class="check-sub">Testing alg:none, kid injection, and role claims via HTTP Repeater</div></div>
+                </div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Watch in HTTP" title="Watch in HTTP" data-jump="http"><svg class="ic"><use href="#i-http"/></svg></button></div>
+              </div>
+              <div class="check-row">
+                <div class="check-left">
+                  <span class="st st-quiet" role="img" aria-label="Queued" data-tip="Queued"><svg class="ic"><use href="#i-circle"/></svg></span>
+                  <div><div class="check-title">Password reset &amp; session invalidation</div><div class="check-sub">WSTG-ATHN-09</div></div>
+                </div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Run this check" title="Run this check" ><svg class="ic"><use href="#i-play"/></svg></button></div>
+              </div>
+            </details>
+
+            <details class="phase-group" open>
+              <summary class="phase-head"><span class="phase-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>3 · Injection &amp; Business Logic</span><span class="phase-count">0 / 2</span></summary>
+              <div class="check-row is-wait" id="fuzzRow">
+                <div class="check-left">
+                  <span class="st st-warn" role="img" aria-label="Needs approval" data-tip="Needs approval" id="fuzzIcon"><svg class="ic"><use href="#i-lock"/></svg></span>
+                  <div><div class="check-title">Active parameter &amp; endpoint fuzzing</div><div class="check-sub"><span id="fuzzSub">ffuf · Waiting for your approval in Chat</span></div></div>
+                </div>
+                <div class="check-right"><button type="button" class="pbtn pbtn-primary" id="fuzzBtn" data-nav="chat">Review</button></div>
+              </div>
+              <div class="check-row">
+                <div class="check-left">
+                  <span class="st st-quiet" role="img" aria-label="Queued" data-tip="Queued"><svg class="ic"><use href="#i-circle"/></svg></span>
+                  <div><div class="check-title">Checkout price &amp; coupon race condition</div><div class="check-sub">Multi-step browser + HTTP replay</div></div>
+                </div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Run this check" title="Run this check" ><svg class="ic"><use href="#i-play"/></svg></button></div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. CHAT WORKBENCH (Thread switcher + Fork + Interactive Mode + Editable Composer) -->
+      <div class="center hide" id="view-chat">
+        <div class="chat-head">
+          <div class="chat-head-left">
+            <select class="thread-sel" aria-label="Conversation thread">
+              <option>Main thread · Orders &amp; Auth</option>
+              <option>Fork · Checkout race condition</option>
+            </select>
+            <button type="button" class="pbtn" title="Fork thread to explore another hypothesis"><svg class="ic ic-sm"><use href="#i-fork"/></svg>Fork</button>
+          </div>
+        </div>
+
+        <div class="stream">
+          <div class="stream-inner">
+            <div class="user-line">Run the cross-account access check on orders and checkout.</div>
+
+            <div class="agent-turn">
+              <div class="timeline">
+                <button type="button" class="tl-item" data-jump="browser">
+                  <span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-globe"/></svg><span class="tl-text">Signed in as User A &amp; User B in isolated browser sessions</span></span>
+                  <span class="tl-open" role="img" aria-label="Open in Browser" data-tip="Open in Browser"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span>
+                </button>
+                <button type="button" class="tl-item" data-jump="http">
+                  <span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-http"/></svg><span class="tl-text">Replayed GET /api/v2/orders/104 with User B token → 200 OK</span></span>
+                  <span class="tl-open" role="img" aria-label="Open in HTTP" data-tip="Open in HTTP"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span>
+                </button>
+                <button type="button" class="tl-item" data-jump="terminal">
+                  <span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-term"/></svg><span class="tl-text">Checked 14 related endpoints in Terminal</span></span>
+                  <span class="tl-open" role="img" aria-label="Open in Terminal" data-tip="Open in Terminal"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span>
+                </button>
+              </div>
+
+              <p>Confirmed broken access control on <code>GET /api/v2/orders/&#123;id&#125;</code>. User B can read User A's full order details. I saved the HTTP proof to <strong>Findings</strong> and updated the <strong>Plan</strong>.</p>
+
+              <!-- Visible when switched to Learn mode -->
+              <div class="learn-rail hide" id="learnRail">
+                <div class="learn-head"><svg class="ic ic-sm"><use href="#i-grad"/></svg>Learn · Why this worked (OWASP WSTG-ATHZ-04)</div>
+                <p>The API checked that User B had a valid login token, but never checked that order <code>104</code> belonged to User B before returning it.</p>
+                <div class="learn-actions">
+                  <button type="button" class="learn-act"><svg class="ic ic-sm"><use href="#i-spark"/></svg>Show next hint</button>
+                  <button type="button" class="learn-act" data-jump="terminal"><svg class="ic ic-sm"><use href="#i-term"/></svg>Explain command flags</button>
+                </div>
+              </div>
+
+              <div class="scope-line">
+                <span class="scope-line-title"><svg class="ic ic-sm"><use href="#i-blocked"/></svg>Blocked by Scope</span>
+                <span>Checkout redirected to <code>payments.acme.test</code> (in your Do Not Touch list). No request was sent.</span>
+              </div>
+
+              <p id="permNote">Next on the plan is parameter fuzzing on <code>/api/v2/orders</code>. Approve below to run it, or jump into the terminal yourself.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-dock">
+          <div class="perm-dock" id="permDock">
+            <div class="perm-top">
+              <span class="perm-label"><svg class="ic ic-sm"><use href="#i-lock"/></svg>Active scan · Needs approval</span>
+              <span class="perm-tier">In scope · Max 15 req/s</span>
+            </div>
+            <div class="perm-code" id="permCode">ffuf -u https://api.staging.acme.test/api/v2/orders/FUZZ -w api-words.txt</div>
+            <input type="text" class="perm-edit hide" id="permEdit" aria-label="Edit command">
+            <div class="perm-bar">
+              <div class="perm-btns">
+                <button type="button" class="pbtn pbtn-primary" data-resolve-perm="once">Allow once<span class="kbd" id="permKey"></span></button>
+                <button type="button" class="pbtn" data-resolve-perm="deny">Deny</button>
+                <button type="button" class="pbtn" data-resolve-perm="engagement">Allow in this engagement</button>
+                <button type="button" class="pbtn" data-resolve-perm="always">Allow always (in scope)</button>
+                <button type="button" class="pbtn" id="permEditBtn">Edit</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer">
+            <textarea class="comp-textarea" id="compInput" rows="1" placeholder="Ask, steer, type / to run a tool or @ to reference a pane…" aria-label="Message composer"></textarea>
+            <div class="comp-row">
+              <div class="comp-left">
+                <button type="button" class="c-icon" title="Attach file" aria-label="Attach file"><svg class="ic"><use href="#i-clip"/></svg></button>
+                <button type="button" class="c-icon" title="Run a tool (/)" aria-label="Run a tool"><svg class="ic"><use href="#i-slash"/></svg></button>
+                <span class="mic-status hide" id="micStatus">Listening…</span>
+              </div>
+              <div class="comp-right">
+                <div class="pop mode-pop hide" id="modePop" role="group" aria-label="Autonomy mode">
+                  <button type="button" class="pop-opt" data-mode="Learn" aria-pressed="false"><strong>Learn</strong><span>Explains and hints. You run or approve each step.</span></button>
+                  <button type="button" class="pop-opt" data-mode="Co-Pilot" aria-pressed="true"><strong>Co-Pilot</strong><span>Does routine recon and works with you on key actions.</span></button>
+                  <button type="button" class="pop-opt" data-mode="Autonomous" aria-pressed="false"><strong>Autonomous</strong><span>Runs the full assessment within your scope and permissions.</span></button>
+                </div>
+                <div class="model-pop hide" id="modelPop">
+                  <div class="pop-row"><strong>Orbit (Auto)</strong><span>Active</span></div>
+                  <div class="pop-sep"></div>
+                  <div class="pop-row"><span>Prompt cache hit</span><strong>93%</strong></div>
+                  <div class="pop-row"><span>Engagement spend</span><strong>$0.14 / $5.00</strong></div>
+                </div>
+                <button type="button" class="c-meta" id="modelBtn" aria-expanded="false" title="Model & usage details">Orbit ▾</button>
+                <button type="button" class="c-meta" id="modeBtn" aria-expanded="false" title="Choose autonomy mode">Co-Pilot ▾</button>
+                <button type="button" class="c-icon" id="micBtn" title="Talk to type" aria-label="Talk to type" aria-pressed="false"><svg class="ic"><use href="#i-mic"/></svg></button>
+                <button type="button" class="send-btn" title="Send" aria-label="Send message"><svg class="ic ic-sm"><use href="#i-arrow-up"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. FINDINGS & PROOF (Both findings wired; list auto-hides when right pane is open) -->
+      <div class="center hide" id="view-findings">
+        <div class="split-view" data-stateful="findings">
+          <div class="list-col" id="findingsListCol">
+            <div class="pane-bar">
+              <strong>Findings (2)</strong>
+              <select class="field-select" aria-label="Export format">
+                <option>Export…</option>
+                <option>Markdown report</option>
+                <option>PDF report</option>
+                <option>SARIF 2.1.0</option>
+              </select>
+            </div>
+            <button type="button" class="f-row active" data-finding="idor">
+              <span class="f-name">IDOR on Order Details API</span>
+              <span class="f-tags"><span class="sev sev-high"><svg class="ic ic-sm"><use href="#i-bars-high"/></svg>High</span><span class="st " role="img" aria-label="Confirmed" data-tip="Confirmed"><svg class="ic"><use href="#i-check"/></svg></span></span>
+              <span class="f-meta">GET /api/v2/orders/104</span>
+            </button>
+            <button type="button" class="f-row" data-finding="stack">
+              <span class="f-name">Verbose Express stack trace</span>
+              <span class="f-tags"><span class="sev sev-low"><svg class="ic ic-sm"><use href="#i-bars-low"/></svg>Low</span><span class="st " role="img" aria-label="Needs check" data-tip="Needs check"><svg class="ic"><use href="#i-question"/></svg></span></span>
+              <span class="f-meta">POST /api/v2/checkout</span>
+            </button>
+          </div>
+
+          <div class="detail-col" id="findingDetailIdor">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">IDOR on Order Details API</h2>
+                <p class="sheet-sub f-sub"><span class="sev sev-high"><svg class="ic ic-sm"><use href="#i-bars-high"/></svg>High</span><span class="sev"><svg class="ic ic-sm"><use href="#i-check"/></svg>Confirmed</span><span>Two-session replay</span><span>CWE-639</span><span>WSTG-ATHZ-04</span></p>
+              </div>
+              <div class="demo-controls">
+                <button type="button" class="pbtn hide" id="showAllFindingsBtn">All findings (2)</button>
+                <button type="button" class="pbtn"><svg class="ic ic-sm"><use href="#i-play"/></svg>Re-verify</button>
+                <button type="button" class="pbtn pbtn-primary">Copy PoC</button>
+              </div>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">Summary</div>
+              <div>Authenticated as <code>user_b@acme.test</code>, requesting <code>GET /api/v2/orders/104</code> returned order data owned by <code>user_a@acme.test</code> without checking ownership.</div>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label sec-split"><span>Verified HTTP Proof</span><button type="button" class="artifact-link" data-jump="http" title="Evidence sha256:9f4a…c218"><svg class="ic ic-sm"><use href="#i-http"/></svg>Open in HTTP</button></div>
+              <pre class="proof-code">GET /api/v2/orders/104 HTTP/1.1
+Host: api.staging.acme.test
+Authorization: Bearer [USER_B_TOKEN · redacted in export]
+
+HTTP/1.1 200 OK
+&#123;
+  "order_id": 104,
+  "owner": "user_a@acme.test",
+  "shipping_address": "[Redacted in export]"
+&#125;</pre>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">How to fix</div>
+              <div>Scope the database query to the authenticated session user (filter by both <code>order_id</code> and <code>session.user_id</code>) and return <code>404</code> or <code>403</code> when ownership does not match.</div>
+            </div>
+          </div>
+
+          <div class="detail-col hide" id="findingDetailStack">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">Verbose Express stack trace</h2>
+                <p class="sheet-sub f-sub"><span class="sev sev-low"><svg class="ic ic-sm"><use href="#i-bars-low"/></svg>Low</span><span class="sev"><svg class="ic ic-sm"><use href="#i-question"/></svg>Needs check</span><span>CWE-209 (Information Exposure)</span></p>
+              </div>
+              <div class="demo-controls">
+                <button type="button" class="pbtn"><svg class="ic ic-sm"><use href="#i-play"/></svg>Verify now</button>
+                <button type="button" class="pbtn">Mark false positive</button>
+              </div>
+            </div>
+            <div class="sec-block">
+              <div class="sec-label">Observation</div>
+              <div>Sending malformed JSON to <code>POST /api/v2/checkout</code> returned an unhandled Express <code>SyntaxError</code> including internal file paths under <code>/srv/app/routes/checkout.js</code>.</div>
+            </div>
+            <div class="sec-block">
+              <div class="sec-label">Captured Response</div>
+              <pre class="proof-code">HTTP/1.1 500 Internal Server Error
+SyntaxError: Unexpected token } in JSON at position 14
+    at JSON.parse (&lt;anonymous&gt;)
+    at /srv/app/routes/checkout.js:42:19</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5. FILES, LOGINS & ASSETS (Synced 2/32/2/2) -->
+      <div class="center hide" id="view-assets">
+        <div class="sheet">
+          <div class="sheet-inner" data-stateful="assets">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">Files &amp; Logins</h2>
+                <p class="sheet-sub">Isolated workspace data for Acme Staging — never shared with other engagements.</p>
+              </div>
+              <button type="button" class="pbtn pbtn-primary"><svg class="ic ic-sm"><use href="#i-clip"/></svg>Upload file</button>
+            </div>
+
+            <div class="stat-strip">
+              <div><div class="stat-val">2</div><div class="stat-k">Hosts</div></div>
+              <div><div class="stat-val">32</div><div class="stat-k">Endpoints</div></div>
+              <div><div class="stat-val">2</div><div class="stat-k">Saved logins</div></div>
+              <div><div class="stat-val">2</div><div class="stat-k">Files &amp; VPN</div></div>
+            </div>
+
+            <div class="data-tabs">
+              <button type="button" class="dtab active" data-dtab="logins">Credentials (2)</button>
+              <button type="button" class="dtab" data-dtab="files">Files &amp; VPN (2)</button>
+              <button type="button" class="dtab" data-dtab="hosts">Discovered Hosts (2)</button>
+            </div>
+
+            <div class="data-list" id="dtab-logins">
+              <div class="drow">
+                <div class="drow-left"><svg class="ic ic-amber"><use href="#i-key"/></svg><div><div class="drow-name">User A (Standard)</div><div class="drow-sub">user_a@acme.test · OS Keychain · Visible locally, scrubbed for cloud AI &amp; export</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Show User A login" title="Show User A login" ><svg class="ic"><use href="#i-eye"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><svg class="ic ic-amber"><use href="#i-key"/></svg><div><div class="drow-name">User B (Standard)</div><div class="drow-sub">user_b@acme.test · OS Keychain · Used for access control tests</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Show User B login" title="Show User B login" ><svg class="ic"><use href="#i-eye"/></svg></button>
+              </div>
+            </div>
+
+            <div class="data-list hide" id="dtab-files">
+              <div class="drow">
+                <div class="drow-left"><svg class="ic ic-blue"><use href="#i-file"/></svg><div><div class="drow-name">openapi.yaml</div><div class="drow-sub">48 KB · Imported 32 routes into Recon Plan</div></div></div>
+                <span class="mono">/uploads/openapi.yaml</span>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><svg class="ic ic-blue"><use href="#i-lock"/></svg><div><div class="drow-name">staging.ovpn</div><div class="drow-sub">OpenVPN profile · Connected inside container (tun0)</div></div></div>
+                <span class="st " role="img" aria-label="Connected" data-tip="Connected"><svg class="ic"><use href="#i-check"/></svg></span>
+              </div>
+            </div>
+
+            <div class="data-list hide" id="dtab-hosts">
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="In scope" data-tip="In scope"><svg class="ic"><use href="#i-shield"/></svg></span><div><div class="drow-name">api.staging.acme.test</div><div class="drow-sub">Port 443 · Express / Node · 32 endpoints</div></div></div>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="In scope" data-tip="In scope"><svg class="ic"><use href="#i-shield"/></svg></span><div><div class="drow-name">app.staging.acme.test</div><div class="drow-sub">Port 443 · Angular SPA</div></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6. SCOPE & RULES (Editable inputs + removable chips + Active Grants revoke) -->
+      <div class="center hide" id="view-scope">
+        <div class="sheet">
+          <div class="sheet-inner">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">Scope &amp; Rules</h2>
+                <p class="sheet-sub">Hard boundaries enforced at the network level — the AI cannot override them.</p>
+              </div>
+              <button type="button" class="pbtn" id="saveScopeBtn" disabled>Saved</button>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">Scope</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Allowed targets</div><div class="sr-desc">Only these domains and IPs can receive traffic.</div></div>
+                <div class="tag-list" data-chips="allow">
+                  <span class="tag tag-allow">*.staging.acme.test<button type="button" class="tag-x" aria-label="Remove">×</button></span>
+                  <span class="tag tag-allow">10.10.14.0/24<button type="button" class="tag-x" aria-label="Remove">×</button></span>
+                  <button type="button" class="tag-add">+ Add</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Do not touch</div><div class="sr-desc">Always blocked, even on redirects. (1 blocked request logged)</div></div>
+                <div class="tag-list" data-chips="deny">
+                  <span class="tag tag-deny">/admin/delete/*<button type="button" class="tag-x" aria-label="Remove">×</button></span>
+                  <span class="tag tag-deny">payments.acme.test<button type="button" class="tag-x" aria-label="Remove">×</button></span>
+                  <button type="button" class="tag-add">+ Add</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Speed limit</div><div class="sr-desc">Maximum requests per second across all tools.</div></div>
+                <div class="sr-ctrl"><input type="text" class="field-sm" value="15 req/s" aria-label="Speed limit" data-dirty></div>
+              </div>
+            </div>
+
+            <div class="sec-block">
+              <div class="sec-label">Permissions &amp; Safety</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Discovery tools</div><div class="sr-desc">Subdomain lookup, fingerprinting, normal browsing.</div></div>
+                <div class="sr-ctrl">
+                  <select class="field-select" aria-label="Discovery tools permission" data-dirty>
+                    <option selected>Auto-approved here</option>
+                    <option>Ask first</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Active fuzzing &amp; scanning</div><div class="sr-desc">ffuf, active Nuclei templates, SQLi probes.</div></div>
+                <div class="sr-ctrl">
+                  <select class="field-select" aria-label="Active scanning permission" data-dirty>
+                    <option selected>Ask first</option>
+                    <option>Auto-approved here</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Destructive or lockout actions</div><div class="sr-desc">Password spraying, destructive payloads, persistence.</div></div>
+                <div class="sr-ctrl"><span class="tag tag-warn"><svg class="ic ic-sm"><use href="#i-lock"/></svg>Ask every time</span></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name" id="grantsName">Approved tools (2)</div><div class="sr-desc" id="grantsText"><code>httpx</code> and <code>playwright</code> currently approved for Acme Staging.</div></div>
+                <div class="sr-ctrl"><button type="button" class="pbtn pbtn-danger" id="revokeBtn">Revoke all</button></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Container isolation</div><div class="sr-desc">Shared container (fast default) or dedicated container per engagement.</div></div>
+                <div class="sr-ctrl">
+                  <div class="seg" data-seg-group>
+                    <button type="button" class="seg-b active">Shared</button>
+                    <button type="button" class="seg-b">Dedicated</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Local AI only</div><div class="sr-desc">Keep 100% of traffic off cloud AI providers.</div></div>
+                <div class="sr-ctrl"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Local AI only" data-switch></button></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Auto-pause limit</div><div class="sr-desc">Pause Autonomous runs if spend or steps reach this limit.</div></div>
+                <div class="sr-ctrl"><input type="text" class="field-sm" value="$5.00 / 40" aria-label="Auto-pause limit" data-dirty></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7. TOOLS (8 individual rows with independent permission tiers) -->
+      <div class="center hide" id="view-tools">
+        <div class="sheet">
+          <div class="sheet-inner">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">Tools (8 ready)</h2>
+                <p class="sheet-sub">Pre-installed in your container — run via <code>/tool</code> in Chat, directly in Terminal, or from the Recon Plan.</p>
+              </div>
+              <div class="demo-controls">
+                <label class="run-in">Run in <select class="field-select" id="runInSel"><option>Acme Staging</option><option>Juice Shop Lab</option><option>OWASP crAPI</option></select></label>
+                <button type="button" class="pbtn"><svg class="ic ic-sm"><use href="#i-plus"/></svg>Add playbook</button>
+              </div>
+            </div>
+
+            <div class="legend"><span><svg class="ic ic-sm"><use href="#i-bolt"/></svg>Auto</span><span><svg class="ic ic-sm"><use href="#i-question"/></svg>Ask first</span><span><svg class="ic ic-sm"><use href="#i-lock"/></svg>Ask every time</span></div>
+            <div class="data-list">
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Runs automatically" data-tip="Runs automatically"><svg class="ic"><use href="#i-bolt"/></svg></span><div><div class="drow-name">subfinder</div><div class="drow-sub">Passive subdomain discovery · v2.6</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="terminal"><svg class="ic"><use href="#i-play"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Runs automatically" data-tip="Runs automatically"><svg class="ic"><use href="#i-bolt"/></svg></span><div><div class="drow-name">httpx</div><div class="drow-sub">Live HTTP probing &amp; tech fingerprinting · v1.6</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="terminal"><svg class="ic"><use href="#i-play"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Runs automatically" data-tip="Runs automatically"><svg class="ic"><use href="#i-bolt"/></svg></span><div><div class="drow-name">Playwright Chromium</div><div class="drow-sub">Interactive browser, MFA handoff &amp; DOM XSS</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="browser"><svg class="ic"><use href="#i-globe"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Runs automatically for discovery" data-tip="Runs automatically for discovery"><svg class="ic"><use href="#i-bolt"/></svg></span><div><div class="drow-name">nmap</div><div class="drow-sub">Port &amp; service discovery · v7.95</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="terminal"><svg class="ic"><use href="#i-play"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Asks first" data-tip="Asks first"><svg class="ic"><use href="#i-question"/></svg></span><div><div class="drow-name">ffuf</div><div class="drow-sub">Active directory &amp; parameter fuzzing · v2.1</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="terminal"><svg class="ic"><use href="#i-play"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Asks first" data-tip="Asks first"><svg class="ic"><use href="#i-question"/></svg></span><div><div class="drow-name">nuclei</div><div class="drow-sub">Vulnerability template scanning · v3.3</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="terminal"><svg class="ic"><use href="#i-play"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Asks every time" data-tip="Asks every time"><svg class="ic"><use href="#i-lock"/></svg></span><div><div class="drow-name">impacket / netexec</div><div class="drow-sub">Active Directory, SMB &amp; credential testing</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="terminal"><svg class="ic"><use href="#i-play"/></svg></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Asks every time" data-tip="Asks every time"><svg class="ic"><use href="#i-lock"/></svg></span><div><div class="drow-name">ligolo-ng</div><div class="drow-sub">Kernel TUN internal network pivoting</div></div></div>
+                <button type="button" class="pbtn row-act" aria-label="Run" title="Run" data-jump="terminal"><svg class="ic"><use href="#i-play"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 8. PRACTICE LABS (Dedicated Clean Launcher) -->
+      <div class="center hide" id="view-labs">
+        <div class="sheet">
+          <div class="sheet-inner">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">Practice Labs</h2>
+                <p class="sheet-sub">Safe, offline vulnerable environments pre-configured with strict local scope — ideal for Learn, Co-Pilot, or Autonomous testing.</p>
+              </div>
+            </div>
+
+            <div class="data-list">
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Ready" data-tip="Ready" data-lab-state><svg class="ic"><use href="#i-check"/></svg></span><div><div class="drow-name">OWASP Juice Shop</div><div class="drow-sub">Web app: access control, auth bypass, XSS, business logic</div></div></div>
+                <button type="button" class="pbtn" data-lab><svg class="ic ic-sm"><use href="#i-play"/></svg><span>Launch</span></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Not downloaded" data-tip="Not downloaded" data-lab-state><svg class="ic"><use href="#i-download"/></svg></span><div><div class="drow-name">OWASP crAPI</div><div class="drow-sub">API: BOLA/IDOR, JWT tampering, mass assignment, SSRF</div></div></div>
+                <button type="button" class="pbtn" data-lab><svg class="ic ic-sm"><use href="#i-download"/></svg><span>Download &amp; launch</span></button>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st " role="img" aria-label="Not downloaded" data-tip="Not downloaded" data-lab-state><svg class="ic"><use href="#i-download"/></svg></span><div><div class="drow-name">2-Subnet Pivot Lab</div><div class="drow-sub">Web host → pivot → internal database, reached through ligolo-ng</div></div></div>
+                <button type="button" class="pbtn" data-lab><svg class="ic ic-sm"><use href="#i-download"/></svg><span>Download &amp; launch</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 9. GUIDES -->
+      <div class="center hide" id="view-guides">
+        <div class="sheet"><div class="sheet-inner">
+          <div class="sheet-head"><div><h2 class="sheet-title">Guides</h2><p class="sheet-sub">Short references for the workbench and common tests.</p></div></div>
+          <div>
+            <details class="guide" open><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>What the icons mean</summary><div class="icon-key"><span><svg class="ic"><use href="#i-check"/></svg>Done, ready or confirmed</span><span><svg class="ic"><use href="#i-run"/></svg>Running now</span><span><svg class="ic"><use href="#i-circle"/></svg>Queued</span><span><svg class="ic"><use href="#i-lock"/></svg>Needs your approval, or asks every time</span><span><svg class="ic"><use href="#i-question"/></svg>Needs a check, or asks first</span><span><svg class="ic"><use href="#i-bolt"/></svg>Runs automatically</span><span><svg class="ic"><use href="#i-blocked"/></svg>Blocked or denied</span><span><svg class="ic"><use href="#i-flag"/></svg>Finding</span><span><svg class="ic"><use href="#i-bars-high"/></svg>High severity</span><span><svg class="ic"><use href="#i-bars-low"/></svg>Low severity</span><span><svg class="ic"><use href="#i-shield"/></svg>In scope</span><span><svg class="ic"><use href="#i-download"/></svg>Not downloaded</span></div></details>
+            <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Scope &amp; Rules</summary><p>Only allowed targets can receive traffic. Do-not-touch entries always win, including on redirects. A blocked request is never sent.</p></details>
+            <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Permission Gate</summary><p>Allow once covers a single command. Allow in this engagement and Allow always (in scope) stay active until you revoke them in Scope &amp; Rules.</p></details>
+            <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Testing for IDOR with two accounts</summary><p>Sign in as two users, request an object owned by the first, then replay it with the second user's session. Matching data in the second response means ownership is not checked.</p></details>
+            <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Pivoting</summary><p>Route traffic through a host you already control to reach an internal subnet. The internal subnet must be in scope too.</p></details>
+          </div>
+        </div></div>
+      </div>
+
+      <!-- 10. SETTINGS -->
+      <div class="center hide" id="view-settings">
+        <div class="sheet"><div class="sheet-inner">
+          <div class="sheet-head"><div><h2 class="sheet-title">Settings</h2><p class="sheet-sub">Defaults for every engagement on this computer.</p></div></div>
+          <div class="sec-block"><div class="sec-label">Appearance</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Theme</div><div class="sr-desc">Colors used across the workbench.</div></div>
+                <div class="sr-ctrl"><select class="field-select" id="setThemeSel" aria-label="Theme"><option value="classic" selected>Classic</option>
+          <option value="focus">Focus</option>
+          <option value="forest">Forest</option>
+          <option value="ocean">Ocean</option>
+          <option value="cliff">Cliff</option>
+          <option value="library">Library</option>
+          <option value="aurora">Aurora</option></select></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Monochrome</div><div class="sr-desc">Removes accent colors from any theme. Red and amber stay for danger and approvals.</div></div>
+                <div class="sr-ctrl"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Monochrome" id="monoSwitch"></button></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Light or dark</div><div class="sr-desc">Follow system matches your computer.</div></div>
+                <div class="sr-ctrl"><div class="seg" id="setModeSeg"><button type="button" class="seg-b" data-appearance="system">Follow system</button><button type="button" class="seg-b active" data-appearance="dark">Dark</button><button type="button" class="seg-b" data-appearance="light">Light</button></div></div>
+              </div>
+          </div>
+          <div class="sec-block"><div class="sec-label">Runtime &amp; security</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Default container</div><div class="sr-desc">Used when you create an engagement.</div></div>
+                <div class="sr-ctrl"><div class="seg" data-seg-group><button type="button" class="seg-b active">Shared</button><button type="button" class="seg-b">Dedicated</button></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Container socket</div><div class="sr-desc">Leave empty to detect Docker or Podman.</div></div>
+                <div class="sr-ctrl"><input type="text" class="field-in" placeholder="Detected automatically" aria-label="Container socket"></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Saved login protection</div><div class="sr-desc">Logins are encrypted with a key in your OS keychain.</div></div>
+                <div class="sr-ctrl"><span class="tag tag-allow">Protected</span></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Linux graphics fallback</div><div class="sr-desc">Turn on if the window flickers or stays blank.</div></div>
+                <div class="sr-ctrl"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Linux graphics fallback" data-switch></button></div>
+              </div>
+          </div>
+        </div></div>
+      </div>
+
+      <!-- RIGHT LIVE PANE (Terminal tabs, Browser takeover, HTTP columns, Full-TLD Map) -->
+      <aside class="side" id="sidePanel">
+        <div class="pane-tabs" role="group" aria-label="Live pane">
+          <button type="button" class="pane-tab active" data-surface="terminal" title="Shared Terminal" aria-pressed="true"><svg class="ic ic-sm"><use href="#i-term"/></svg>Terminal<span class="live-pip" id="termPip"></span></button>
+          <button type="button" class="pane-tab" data-surface="browser" title="Live Browser" aria-pressed="false"><svg class="ic ic-sm"><use href="#i-globe"/></svg>Browser</button>
+          <button type="button" class="pane-tab" data-surface="http" title="HTTP Inspector &amp; Repeater" aria-pressed="false"><svg class="ic ic-sm"><use href="#i-http"/></svg>HTTP</button>
+          <button type="button" class="pane-tab" data-surface="graph" title="Attack &amp; Pivot Graph" aria-pressed="false"><svg class="ic ic-sm"><use href="#i-graph"/></svg>Graph</button>
+        </div>
+        <div class="side-body">
+          <!-- TERMINAL -->
+          <div class="pane-v active" id="pv-terminal">
+            <div class="term-surface">
+              <div class="term-tabs">
+                <div class="term-tab-row">
+                  <button type="button" class="ttab active" data-ttab="recon">recon</button>
+                  <button type="button" class="ttab" data-ttab="shell">shell</button>
+                  <button type="button" class="ttab" title="New terminal tab" aria-label="New terminal tab">+</button>
+                </div>
+                <div class="term-ctrl">
+                  <span class="term-state" id="termState" title="Who is using this terminal"><svg class="ic ic-sm"><use href="#i-spark"/></svg><span>Agent</span></span>
+                </div>
+              </div>
+              <pre class="term-pre" id="termOutRecon"><span class="tp">acme $</span> subfinder -d staging.acme.test -silent | httpx -title -tech-detect
+<span class="tb">https://api.staging.acme.test</span> [200] [Express]
+<span class="tb">https://app.staging.acme.test</span> [200] [Angular]
+
+<span class="tp">acme $</span> curl -s -H "Authorization: Bearer $USER_B" https://api.staging.acme.test/api/v2/orders/104
+<span class="ta">{"order_id":104,"owner":"user_a@acme.test"}</span>
+
+<span class="td"># Local view · secrets redacted before cloud AI</span>
+<span class="td">▌</span></pre>
+              <pre class="term-pre hide" id="termOutShell"><span class="tp">acme $</span> # Interactive human shell (Ctrl+C always yields control)
+<span class="td">▌</span></pre>
+            </div>
+          </div>
+
+          <!-- BROWSER -->
+          <div class="pane-v" id="pv-browser">
+            <div class="browser-top">
+              <button type="button" class="icon-btn" title="Back" aria-label="Back"><svg class="ic ic-sm"><use href="#i-back"/></svg></button>
+              <button type="button" class="icon-btn" title="Reload" aria-label="Reload"><svg class="ic ic-sm"><use href="#i-reload"/></svg></button>
+              <input type="text" class="url-input" value="https://app.staging.acme.test/orders" aria-label="Browser URL">
+            </div>
+            <div class="browser-sub">
+              <span id="browserOwner">Profile: User B · Agent viewing</span>
+              <span class="f-tags"><button type="button" class="artifact-link" data-jump="http"><svg class="ic ic-sm"><use href="#i-http"/></svg>Open in HTTP</button><button type="button" class="pbtn pbtn-primary" id="browserControlBtn">Take browser control</button></span>
+            </div>
+            <div class="browser-canvas">
+              <div class="site-sheet">
+                <div class="site-title">Acme Staging · Orders</div>
+                <div class="site-field">Signed in as user_b@acme.test</div>
+                <div class="site-field">Viewing Order #104 (Owner: user_a)</div>
+                <div><button type="button" class="pbtn">Capture screenshot</button></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- HTTP INSPECTOR + REPEATER -->
+          <div class="pane-v" id="pv-http">
+            <div class="pane-bar">
+              <span>3 requests</span>
+              <div class="demo-controls">
+                <button type="button" class="pbtn" data-nav="findings">Save finding</button>
+                <button type="button" class="pbtn pbtn-primary"><svg class="ic ic-sm"><use href="#i-play"/></svg>Replay</button>
+              </div>
+            </div>
+            <div class="http-filter">
+              <input type="text" class="http-filter-in" placeholder="Filter: host:api.staging status:200 method:GET" aria-label="Filter HTTP requests">
+            </div>
+            <div class="http-table">
+              <div class="hrow hrow-head"><span>Mtd</span><span>Host</span><span>Path</span><span>Code</span><span>Size</span></div>
+              <button type="button" class="hrow" data-http="login"><span class="m-post">POST</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/auth/login</span><span>200</span><span>1.2k</span></button>
+              <button type="button" class="hrow" data-http="own"><span class="m-get">GET</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/orders/209</span><span>200</span><span>842b</span></button>
+              <button type="button" class="hrow sel" data-http="idor"><span class="m-get">GET</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/orders/104</span><span>200</span><span>856b</span></button>
+            </div>
+            <pre class="http-raw" id="httpRawView">GET /api/v2/orders/104 HTTP/1.1
+Host: api.staging.acme.test
+Authorization: Bearer eyJhbGciOi... (local view)
+
+HTTP/1.1 200 OK · 41 ms · Diff vs #209
+&#123;
+  "order_id": 104,
+  "owner": "user_a@acme.test",
+  "total": "$142.00"
+&#125;</pre>
+          </div>
+
+          <!-- ATTACK MAP (Full Hostname + Strong Edge Contrast) -->
+          <div class="pane-v" id="pv-graph">
+            <div class="pane-bar">
+                            <span>2 hosts · 1 confirmed path</span>
+            </div>
+            <div class="graph-canvas">
+              <svg class="graph-svg" viewBox="0 0 430 300" role="img" aria-label="Attack and Pivot Graph showing api.staging.acme.test connected to User B login and confirmed IDOR endpoint">
+                <path class="g-edge" d="M 192 150 C 216 150, 216 84, 240 84"/>
+                <path class="g-edge-hot" d="M 192 150 C 216 150, 216 214, 240 214"/>
+
+                <rect class="g-box" x="12" y="120" width="180" height="60" rx="8"/>
+                <text class="g-k" x="24" y="140">Host · Port 443</text>
+                <text class="g-v" x="24" y="162">api.staging.acme.test</text>
+
+                <rect class="g-box" x="240" y="54" width="178" height="60" rx="8"/>
+                <text class="g-k" x="252" y="74">Saved Login</text>
+                <text class="g-v" x="252" y="96">user_b@acme.test</text>
+
+                <rect class="g-box-hot" x="240" y="184" width="178" height="60" rx="8"/>
+                <text class="g-k-hot" x="252" y="204">Confirmed · High</text>
+                <text class="g-v" x="252" y="226">/api/v2/orders/104</text>
+              </svg>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const body = document.body;
+  const $ = function(id){ return document.getElementById(id); };
+
+  /* Theme + light/dark: preview bar and Settings stay in sync */
+  const themeBtn = $('themeBtn');
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  let appearance = 'dark';
+  function setAppearance(a){
+    appearance = a;
+    const dark = a === 'dark' || (a === 'system' && systemDark.matches);
+    body.classList.toggle('theme-dark', dark);
+    themeBtn.textContent = dark ? 'Light' : 'Dark';
+    document.querySelectorAll('[data-appearance]').forEach(function(b){
+      b.classList.toggle('active', b.getAttribute('data-appearance') === a);
+    });
+  }
+  themeBtn.addEventListener('click', function(){ setAppearance(body.classList.contains('theme-dark') ? 'light' : 'dark'); });
+  systemDark.addEventListener('change', function(){ setAppearance(appearance); });
+  document.querySelectorAll('[data-appearance]').forEach(function(b){
+    b.addEventListener('click', function(){ setAppearance(b.getAttribute('data-appearance')); });
+  });
+  [$('orbitThemeSel'), $('setThemeSel')].forEach(function(sel){
+    sel.addEventListener('change', function(){
+      body.setAttribute('data-orbit', sel.value);
+      $('orbitThemeSel').value = $('setThemeSel').value = sel.value;
+    });
+  });
+
+  /* Monochrome: works with every theme, in light and dark */
+  function setMono(on){
+    body.setAttribute('data-mono', on ? 'on' : 'off');
+    $('monoBtn').classList.toggle('active', on);
+    $('monoBtn').setAttribute('aria-pressed', String(on));
+    $('monoSwitch').setAttribute('aria-checked', String(on));
+  }
+  [$('monoBtn'), $('monoSwitch')].forEach(function(b){
+    b.addEventListener('click', function(){ setMono(body.getAttribute('data-mono') !== 'on'); });
+  });
+
+  /* Preview states: empty / loading / error */
+  const stateSel = $('stateSel');
+  const stateCopy = {
+    plan: {
+      empty: ['No steps yet', 'Build a starting plan from your scope, or add your own step.', 'Build plan'],
+      error: ["Couldn't open the plan", 'Your saved steps are still on this computer.', 'Try again']
+    },
+    findings: {
+      empty: ['No findings yet', 'Confirmed issues and ones that need a check will show up here.', 'Open plan'],
+      error: ["Couldn't open findings", 'Your saved findings are still on this computer.', 'Try again']
+    },
+    assets: {
+      empty: ['No files, logins or hosts yet', 'Upload an OpenAPI file or run host discovery from the plan.', 'Upload file'],
+      error: ["Couldn't open files and logins", 'Nothing was changed or deleted.', 'Try again']
+    }
+  };
+  function setState(st){
+    stateSel.value = st;
+    body.setAttribute('data-state', st);
+    document.querySelectorAll('[data-stateful]').forEach(function(host){
+      let box = host.querySelector(':scope > .state-box');
+      if(!box){ box = document.createElement('div'); box.className = 'state-box'; box.setAttribute('role', 'status'); host.appendChild(box); }
+      box.replaceChildren();
+      if(st === 'normal') return;
+      if(st === 'loading'){
+        const label = document.createElement('span'); label.textContent = 'Loading…'; box.appendChild(label);
+        for(let i = 0; i < 4; i++){ const k = document.createElement('div'); k.className = 'skel'; box.appendChild(k); }
+        return;
+      }
+      const key = host.getAttribute('data-stateful');
+      const c = stateCopy[key][st];
+      const t = document.createElement('strong'); t.textContent = c[0];
+      const d = document.createElement('span'); d.textContent = c[1];
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'pbtn'; b.textContent = c[2];
+      b.addEventListener('click', function(){ setState('normal'); if(c[2] === 'Open plan') setView('plan'); });
+      box.append(t, d, b);
+    });
+  }
+  stateSel.addEventListener('change', function(){ setState(stateSel.value); });
+
+  function setIcon(el, icon, label){
+    el.querySelector('use').setAttribute('href', '#' + icon);
+    el.dataset.tip = label;
+    el.setAttribute('aria-label', label);
+  }
+
+  /* Tooltips on hover and keyboard focus (the sidebar only needs them as an icon rail) */
+  const tip = document.createElement('div');
+  tip.className = 'tip hide';
+  tip.setAttribute('aria-hidden', 'true');
+  body.appendChild(tip);
+  function hideTip(){ tip.classList.add('hide'); }
+  function showTip(e){
+    const el = e.target.closest && e.target.closest('.app [title],.app [data-tip]');
+    if(!el){ hideTip(); return; }
+    if(el.title){
+      el.dataset.tip = el.title;
+      if(!el.textContent.trim() && !el.getAttribute('aria-label')) el.setAttribute('aria-label', el.title);
+      el.removeAttribute('title');
+    }
+    if(e.type === 'focusin' && !el.matches(':focus-visible')) return;
+    if(el.closest('.sidebar') && !sidebar.classList.contains('rail')){ hideTip(); return; }
+    tip.textContent = el.dataset.tip;
+    tip.classList.remove('hide');
+    const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    const below = r.bottom + 6 + t.height < innerHeight;
+    tip.style.left = Math.max(6, Math.min(innerWidth - t.width - 6, r.left + r.width / 2 - t.width / 2)) + 'px';
+    tip.style.top = (below ? r.bottom + 6 : r.top - t.height - 6) + 'px';
+  }
+  document.addEventListener('mouseover', showTip);
+  document.addEventListener('focusin', showTip);
+  document.addEventListener('focusout', hideTip);
+  document.addEventListener('click', hideTip);
+
+  /* Popovers: one open at a time; outside click or Esc closes */
+  const pops = [];
+  function closePops(){ pops.forEach(function(p){ p.pop.classList.add('hide'); p.btn.setAttribute('aria-expanded', 'false'); }); }
+  function wirePop(btn, pop){
+    pops.push({btn: btn, pop: pop});
+    btn.addEventListener('click', function(e){
+      e.stopPropagation();
+      const open = pop.classList.contains('hide');
+      closePops();
+      pop.classList.toggle('hide', !open);
+      btn.setAttribute('aria-expanded', String(open));
+    });
+    pop.addEventListener('click', function(e){ e.stopPropagation(); });
+  }
+  document.addEventListener('click', closePops);
+  document.addEventListener('keydown', function(e){
+    if(e.key !== 'Escape') return;
+    const open = pops.find(function(p){ return !p.pop.classList.contains('hide'); });
+    if(open){ closePops(); open.btn.focus(); }
+  });
+
+  /* Sidebar: full or icon rail; collapses by itself in narrow windows */
+  const sidebar = $('sidebar');
+  const sbToggle = $('sbToggle');
+  sidebar.querySelectorAll('.sb-row,.sb-sub').forEach(function(r){ r.dataset.tip = r.querySelector('.sb-t').textContent; });
+  function setRail(rail){
+    sidebar.classList.toggle('rail', rail);
+    sbToggle.classList.toggle('active', !rail);
+    sbToggle.setAttribute('aria-pressed', String(!rail));
+    sbToggle.title = rail ? 'Expand sidebar' : 'Collapse sidebar to icons';
+  }
+  const narrow = matchMedia('(max-width:1200px)');
+  narrow.addEventListener('change', function(){ setRail(narrow.matches); });
+  setRail(narrow.matches);
+  sbToggle.addEventListener('click', function(){ setRail(!sidebar.classList.contains('rail')); });
+
+  const views = ['setup','plan','chat','findings','assets','scope','tools','labs','guides','settings'];
+  const engViews = new Set(['plan','chat','findings','assets','scope']);
+  const pageNames = {
+    setup: 'New engagement',
+    plan: 'Plan & checklist',
+    chat: 'Chat',
+    findings: 'Findings',
+    assets: 'Files & logins',
+    scope: 'Scope & rules',
+    tools: 'Tools',
+    labs: 'Practice Labs',
+    guides: 'Guides',
+    settings: 'Settings'
+  };
+
+  const sidePanel = document.getElementById('sidePanel');
+  const sideToggle = document.getElementById('sideToggle');
+  const tbEngName = document.getElementById('tbEngName');
+  const tbSep = document.getElementById('tbSep');
+  const tbPageName = document.getElementById('tbPageName');
+  const scopeWrap = $('scopeWrap');
+  const sbEngAcme = document.getElementById('sbEngAcme');
+  const findingsListCol = document.getElementById('findingsListCol');
+  const showAllFindingsBtn = document.getElementById('showAllFindingsBtn');
+  let activeView = 'plan';
+  let activeTab = 'terminal';
+
+  /* Live pane: some screens hide it for room, then it returns the way you left it */
+  const hidesPane = new Set(['setup','labs','findings','guides','settings']);
+  let paneWanted = true;
+  const small = matchMedia('(max-width:900px)');
+  /* The title bar shows a waiting approval whenever the Permission Gate itself is out of sight */
+  function syncWait(){
+    const waiting = !$('permDock').classList.contains('hide');
+    const gateVisible = activeView === 'chat' && !(small.matches && body.classList.contains('pane-open'));
+    $('waitChip').classList.toggle('hide', !waiting || gateVisible);
+  }
+  function showPane(open, remember){
+    sidePanel.classList.toggle('closed', !open);
+    body.classList.toggle('pane-open', open);
+    if(remember && !hidesPane.has(activeView)) paneWanted = open;
+    syncWait();
+    syncSurfaceBtns();
+    syncFindingsSplit();
+  }
+
+  function syncFindingsSplit(){
+    const sideOpen = !sidePanel.classList.contains('closed');
+    const compact = activeView === 'findings' && sideOpen;
+    findingsListCol.classList.toggle('compact', compact);
+    showAllFindingsBtn.classList.toggle('hide', !compact);
+  }
+
+  function setView(name){
+    activeView = name;
+    views.forEach(function(v){
+      document.getElementById('view-' + v).classList.toggle('hide', v !== name);
+    });
+    const inEng = engViews.has(name);
+    tbEngName.classList.toggle('hide', !inEng);
+    tbSep.classList.toggle('hide', !inEng);
+    scopeWrap.classList.toggle('hide', !inEng);
+    stateSel.classList.toggle('hide', !['plan','findings','assets'].includes(name));
+    closePops();
+    tbPageName.textContent = pageNames[name] || name;
+
+    sbEngAcme.classList.toggle('active', inEng);
+    document.querySelectorAll('[data-view]').forEach(function(b){
+      b.classList.toggle('active', b.getAttribute('data-view') === name);
+    });
+    document.querySelectorAll('.sidebar [data-nav]').forEach(function(el){
+      if(el === sbEngAcme) return;
+      el.classList.toggle('active', el.getAttribute('data-nav') === name);
+    });
+    showPane(!hidesPane.has(name) && paneWanted && !small.matches, false);
+  }
+
+  document.querySelectorAll('[data-view]').forEach(function(b){
+    b.addEventListener('click', function(){ setView(b.getAttribute('data-view')); });
+  });
+  document.querySelectorAll('[data-nav]').forEach(function(el){
+    el.addEventListener('click', function(){ setView(el.getAttribute('data-nav')); });
+  });
+  showAllFindingsBtn.addEventListener('click', function(){
+    showPane(false, false);
+  });
+
+  function selectTab(name, toggleIfSame){
+    if(toggleIfSame && !sidePanel.classList.contains('closed') && activeTab === name){
+      showPane(false, true);
+      return;
+    }
+    activeTab = name;
+    document.querySelectorAll('.pane-v').forEach(function(v){
+      v.classList.toggle('active', v.id === 'pv-' + name);
+    });
+    showPane(true, true);
+  }
+  function syncSurfaceBtns(){
+    const open = !sidePanel.classList.contains('closed');
+    sideToggle.classList.toggle('active', open);
+    sideToggle.setAttribute('aria-pressed', String(open));
+    sideToggle.title = open ? 'Close live pane' : 'Open live pane';
+    document.querySelectorAll('[data-surface]').forEach(function(b){
+      const on = open && b.getAttribute('data-surface') === activeTab;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+  }
+  document.querySelectorAll('[data-surface]').forEach(function(b){
+    b.addEventListener('click', function(){ selectTab(b.getAttribute('data-surface'), false); });
+  });
+  document.querySelectorAll('[data-jump]').forEach(function(j){
+    j.addEventListener('click', function(){ selectTab(j.getAttribute('data-jump'), false); });
+  });
+  sideToggle.addEventListener('click', function(){
+    showPane(sidePanel.classList.contains('closed'), true);
+  });
+
+  /* Preset & segmented group interactivity */
+  document.querySelectorAll('[data-preset]').forEach(function(p){
+    p.addEventListener('click', function(){
+      document.querySelectorAll('[data-preset]').forEach(function(x){ x.classList.remove('active'); });
+      p.classList.add('active');
+    });
+  });
+  document.querySelectorAll('[data-seg-group]').forEach(function(group){
+    group.querySelectorAll('.seg-b').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        group.querySelectorAll('.seg-b').forEach(function(x){ x.classList.remove('active'); });
+        btn.classList.add('active');
+      });
+    });
+  });
+
+  /* Accessible switches */
+  document.querySelectorAll('[data-switch]').forEach(function(sw){
+    sw.addEventListener('click', function(){
+      const next = sw.getAttribute('aria-checked') !== 'true';
+      sw.setAttribute('aria-checked', String(next));
+    });
+  });
+
+  /* Findings switching */
+  const fIdor = document.getElementById('findingDetailIdor');
+  const fStack = document.getElementById('findingDetailStack');
+  document.querySelectorAll('[data-finding]').forEach(function(row){
+    row.addEventListener('click', function(){
+      const k = row.getAttribute('data-finding');
+      document.querySelectorAll('[data-finding]').forEach(function(r){ r.classList.toggle('active', r === row); });
+      fIdor.classList.toggle('hide', k !== 'idor');
+      fStack.classList.toggle('hide', k !== 'stack');
+    });
+  });
+
+  /* Assets tabs */
+  document.querySelectorAll('[data-dtab]').forEach(function(tab){
+    tab.addEventListener('click', function(){
+      const k = tab.getAttribute('data-dtab');
+      document.querySelectorAll('[data-dtab]').forEach(function(t){ t.classList.toggle('active', t === tab); });
+      ['logins','files','hosts'].forEach(function(id){
+        document.getElementById('dtab-' + id).classList.toggle('hide', id !== k);
+      });
+    });
+  });
+
+  /* Editable target chips; the scope pill follows the saved scope */
+  const saveScopeBtn = $('saveScopeBtn');
+  function chipTexts(list){
+    return Array.from(list.querySelectorAll('.tag')).map(function(t){ return t.firstChild.textContent.trim(); });
+  }
+  function makeChip(text, kind, removable){
+    const t = document.createElement('span');
+    t.className = 'tag tag-' + kind;
+    t.appendChild(document.createTextNode(text));
+    if(removable){
+      const x = document.createElement('button');
+      x.type = 'button'; x.className = 'tag-x'; x.textContent = '×';
+      x.setAttribute('aria-label', 'Remove ' + text);
+      t.appendChild(x);
+    }
+    return t;
+  }
+  function scopeDirty(){
+    saveScopeBtn.disabled = false;
+    saveScopeBtn.textContent = 'Save changes';
+    saveScopeBtn.classList.add('pbtn-primary');
+  }
+  function setupSummary(){
+    const lists = document.querySelectorAll('#view-setup [data-chips]');
+    const allow = chipTexts(lists[0]).length, deny = chipTexts(lists[1]).length;
+    const el = $('setupSummary');
+    el.classList.toggle('warn', allow === 0);
+    el.textContent = allow === 0
+      ? 'No allowed targets yet, so nothing can be tested.'
+      : allow + (allow === 1 ? ' allowed target' : ' allowed targets') + ' · ' + deny + ' excluded';
+  }
+  function chipsChanged(list){
+    if(list.closest('#view-scope')) scopeDirty(); else setupSummary();
+  }
+  document.querySelectorAll('[data-chips]').forEach(function(list){
+    const kind = list.getAttribute('data-chips');
+    const add = list.querySelector('.tag-add');
+    list.addEventListener('click', function(e){
+      if(!e.target.classList.contains('tag-x')) return;
+      e.target.closest('.tag').remove();
+      add.focus();
+      chipsChanged(list);
+    });
+    add.addEventListener('click', function(){
+      const input = document.createElement('input');
+      input.type = 'text'; input.className = 'field-sm';
+      input.placeholder = 'domain or CIDR';
+      input.setAttribute('aria-label', kind === 'allow' ? 'New allowed target' : 'New excluded target');
+      let done = false;
+      function finish(save){
+        if(done) return;
+        done = true;
+        const v = input.value.trim();
+        input.remove();
+        add.classList.remove('hide');
+        if(save && v && !chipTexts(list).includes(v)){ list.insertBefore(makeChip(v, kind, true), add); chipsChanged(list); }
+      }
+      input.addEventListener('keydown', function(e){
+        if(e.key === 'Enter'){ finish(true); add.focus(); }
+        if(e.key === 'Escape'){ finish(false); add.focus(); }
+      });
+      input.addEventListener('blur', function(){ finish(true); });
+      list.insertBefore(input, add);
+      add.classList.add('hide');
+      input.focus();
+    });
+  });
+  function syncScopePill(){
+    const lists = document.querySelectorAll('#view-scope [data-chips]');
+    const allow = chipTexts(lists[0]), deny = chipTexts(lists[1]);
+    $('scopeFirst').textContent = allow[0] || 'Nothing in scope';
+    $('scopeMore').textContent = '+' + (allow.length - 1);
+    $('scopeMore').classList.toggle('hide', allow.length < 2);
+    $('scopePillBtn').classList.toggle('none', allow.length === 0);
+    [['scopePopAllow', allow, 'allow'], ['scopePopDeny', deny, 'deny']].forEach(function(r){
+      const box = $(r[0]);
+      box.replaceChildren.apply(box, r[1].map(function(t){ return makeChip(t, r[2], false); }));
+      if(!r[1].length) box.textContent = 'None';
+    });
+  }
+  document.querySelectorAll('[data-dirty]').forEach(function(el){ el.addEventListener('input', scopeDirty); });
+  saveScopeBtn.addEventListener('click', function(){
+    syncScopePill();
+    saveScopeBtn.textContent = 'Saved';
+    saveScopeBtn.classList.remove('pbtn-primary');
+    saveScopeBtn.disabled = true;
+  });
+  wirePop($('scopePillBtn'), $('scopePop'));
+  syncScopePill();
+  setupSummary();
+
+  let grants = ['httpx', 'playwright'];
+  function renderGrants(){
+    $('grantsName').textContent = 'Approved tools (' + grants.length + ')';
+    $('grantsText').textContent = grants.length ? grants.join(', ') : 'None. Every active tool asks first.';
+    $('revokeBtn').disabled = grants.length === 0;
+  }
+  $('revokeBtn').addEventListener('click', function(){ grants = []; renderGrants(); });
+  renderGrants();
+
+  /* Tools: Run always names its engagement */
+  const runInSel = $('runInSel');
+  function syncRunIn(){
+    document.querySelectorAll('#view-tools [data-jump]').forEach(function(b){
+      const t = 'Run ' + b.closest('.drow').querySelector('.drow-name').textContent + ' in ' + runInSel.value;
+      b.title = t;
+      b.setAttribute('aria-label', t);
+    });
+  }
+  runInSel.addEventListener('change', syncRunIn);
+  syncRunIn();
+
+  /* Practice Labs */
+  document.querySelectorAll('[data-lab]').forEach(function(b){
+    b.addEventListener('click', function(){
+      const state = b.closest('.drow').querySelector('[data-lab-state]');
+      const running = state.dataset.tip === 'Running';
+      setIcon(state, running ? 'i-check' : 'i-run', running ? 'Ready' : 'Running');
+      state.classList.toggle('st-accent', !running);
+      b.querySelector('use').setAttribute('href', running ? '#i-play' : '#i-stop');
+      b.querySelector('span').textContent = running ? 'Launch' : 'Stop';
+    });
+  });
+
+  document.getElementById('vpnCheckBtn').addEventListener('click', function(e){
+    e.target.textContent = 'VPN reachable (tun0)';
+  });
+
+  /* Chat: autonomy mode menu, model details, Permission Gate */
+  const modeBtn = $('modeBtn');
+  wirePop(modeBtn, $('modePop'));
+  wirePop($('modelBtn'), $('modelPop'));
+  document.querySelectorAll('[data-mode]').forEach(function(o){
+    o.addEventListener('click', function(){
+      const m = o.getAttribute('data-mode');
+      modeBtn.textContent = m + ' ▾';
+      document.querySelectorAll('[data-mode]').forEach(function(x){ x.setAttribute('aria-pressed', String(x === o)); });
+      $('learnRail').classList.toggle('hide', m !== 'Learn');
+      closePops();
+      modeBtn.focus();
+    });
+  });
+
+  const compInput = $('compInput');
+  compInput.addEventListener('input', function(){
+    compInput.style.height = 'auto';
+    compInput.style.height = compInput.scrollHeight + 'px';
+  });
+
+  const permDock = $('permDock');
+  const permCode = $('permCode');
+  const permEdit = $('permEdit');
+  const permEditBtn = $('permEditBtn');
+  $('permKey').textContent = /Mac/.test(navigator.platform) ? '⌘⏎' : 'Ctrl+⏎';
+  function editing(){ return !permEdit.classList.contains('hide'); }
+  function endEdit(){
+    if(permEdit.value.trim()) permCode.textContent = permEdit.value.trim();
+    permEdit.classList.add('hide');
+    permCode.classList.remove('hide');
+    permEditBtn.textContent = 'Edit';
+  }
+  permEditBtn.addEventListener('click', function(){
+    if(editing()){ endEdit(); return; }
+    permEdit.value = permCode.textContent;
+    permCode.classList.add('hide');
+    permEdit.classList.remove('hide');
+    permEditBtn.textContent = 'Done';
+    permEdit.focus();
+  });
+  const permResult = {
+    once: 'Allowed once. ffuf is running in the terminal.',
+    engagement: 'ffuf is running and stays allowed in Acme Staging. Revoke it anytime in Scope & rules.',
+    always: 'ffuf is running and stays allowed for in-scope targets in every engagement. Revoke it anytime in Scope & rules.',
+    deny: 'Denied. Nothing was sent. Tell me what to try instead, or run it yourself in the terminal.'
+  };
+  function resolvePerm(kind){
+    if(editing()) endEdit();
+    const denied = kind === 'deny';
+    permDock.classList.add('hide');
+    $('chatApprovalBadge').classList.add('hide');
+    $('permNote').textContent = permResult[kind];
+    const icon = $('fuzzIcon');
+    setIcon(icon, denied ? 'i-blocked' : 'i-run', denied ? 'Denied' : 'Running');
+    icon.classList.remove('st-warn');
+    icon.classList.add(denied ? 'st-quiet' : 'st-accent');
+    $('fuzzSub').textContent = denied ? 'ffuf · Denied, nothing was sent' : 'ffuf · Fuzzing /api/v2/orders';
+    const fb = $('fuzzBtn');
+    fb.className = 'pbtn row-act';
+    fb.innerHTML = '<svg class="ic"><use href="#i-chat"/></svg>';
+    fb.title = 'Open in Chat';
+    fb.setAttribute('aria-label', 'Open in Chat');
+    $('continueBtn').classList.add('pbtn-primary');
+    syncWait();
+    if((kind === 'engagement' || kind === 'always') && !grants.includes('ffuf')){ grants.push('ffuf'); renderGrants(); }
+  }
+  document.querySelectorAll('[data-resolve-perm]').forEach(function(b){
+    b.addEventListener('click', function(){ resolvePerm(b.getAttribute('data-resolve-perm')); });
+  });
+  /* Cmd/Ctrl+Enter approves; plain Enter never does, and a typed draft turns the shortcut off */
+  document.addEventListener('keydown', function(e){
+    if(e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return;
+    if(activeView !== 'chat' || permDock.classList.contains('hide') || compInput.value.trim()) return;
+    e.preventDefault();
+    resolvePerm('once');
+  });
+
+  const micBtn = document.getElementById('micBtn');
+  const micStatus = document.getElementById('micStatus');
+  micBtn.addEventListener('click', function(){
+    const rec = micBtn.classList.toggle('recording');
+    micBtn.setAttribute('aria-pressed', String(rec));
+    micStatus.classList.toggle('hide', !rec);
+  });
+
+  /* One Pause for the whole agent, reachable from every screen */
+  const termState = $('termState');
+  const pauseBtn = $('pauseBtn');
+  let paused = false;
+  pauseBtn.addEventListener('click', function(){
+    paused = !paused;
+    pauseBtn.querySelector('use').setAttribute('href', paused ? '#i-play' : '#i-pause');
+    pauseBtn.querySelector('span').textContent = paused ? 'Resume agent' : 'Pause agent';
+    termState.classList.toggle('paused', paused);
+    termState.querySelector('use').setAttribute('href', paused ? '#i-user' : '#i-spark');
+    termState.querySelector('span').textContent = paused ? 'Your turn' : 'Agent';
+    $('termPip').classList.toggle('hide', paused);
+  });
+
+  document.querySelectorAll('[data-ttab]').forEach(function(t){
+    t.addEventListener('click', function(){
+      const k = t.getAttribute('data-ttab');
+      document.querySelectorAll('[data-ttab]').forEach(function(x){ x.classList.toggle('active', x === t); });
+      document.getElementById('termOutRecon').classList.toggle('hide', k !== 'recon');
+      document.getElementById('termOutShell').classList.toggle('hide', k !== 'shell');
+    });
+  });
+
+  /* Browser takeover toggle */
+  const browserControlBtn = document.getElementById('browserControlBtn');
+  const browserOwner = document.getElementById('browserOwner');
+  let humanBrowser = false;
+  browserControlBtn.addEventListener('click', function(){
+    humanBrowser = !humanBrowser;
+    browserControlBtn.textContent = humanBrowser ? 'Hand back to agent' : 'Take browser control';
+    browserOwner.textContent = humanBrowser
+      ? 'Profile: User B · You have control'
+      : 'Profile: User B · Agent viewing';
+  });
+
+  /* HTTP Inspector row switching */
+  const httpSamples = {
+    login: 'POST /api/v2/auth/login HTTP/1.1\nHost: api.staging.acme.test\nContent-Type: application/json\n\n{"email":"user_b@acme.test","password":"[OS Keychain]"}\n\nHTTP/1.1 200 OK · 68 ms\n{"token":"eyJhbGciOi... (local view)"}',
+    own: 'GET /api/v2/orders/209 HTTP/1.1\nHost: api.staging.acme.test\nAuthorization: Bearer eyJhbGciOi... (local view)\n\nHTTP/1.1 200 OK · 38 ms\n{\n  "order_id": 209,\n  "owner": "user_b@acme.test",\n  "total": "$54.00"\n}',
+    idor: 'GET /api/v2/orders/104 HTTP/1.1\nHost: api.staging.acme.test\nAuthorization: Bearer eyJhbGciOi... (local view)\n\nHTTP/1.1 200 OK · 41 ms · Diff vs #209\n{\n  "order_id": 104,\n  "owner": "user_a@acme.test",\n  "total": "$142.00"\n}'
+  };
+  const httpRawView = document.getElementById('httpRawView');
+  document.querySelectorAll('[data-http]').forEach(function(r){
+    r.addEventListener('click', function(){
+      document.querySelectorAll('[data-http]').forEach(function(x){ x.classList.toggle('sel', x === r); });
+      httpRawView.textContent = httpSamples[r.getAttribute('data-http')];
+    });
+  });
+
+  small.addEventListener('change', function(){ showPane(!hidesPane.has(activeView) && paneWanted && !small.matches, false); });
+  showPane(!small.matches, false);
+})();
+</script>
+</body>
+</html>
