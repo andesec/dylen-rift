@@ -34,12 +34,13 @@ Each folder contains `skill.toml` (tier, target kind, rate flag, structured outp
 - `skills/nmap/`
 
 ## Container recipes (`containers/`)
-- `containers/toolbox-base/Dockerfile` — 3-stage local multi-arch (`linux/amd64`, `linux/arm64`) build compiling `rift-runner` and MIT Go discovery/check tools alongside upstream Debian packages (`nmap`, `nftables`, `iproute2`, etc.).
+- `containers/toolbox-base/Dockerfile` — 3-stage local multi-arch (`linux/amd64`, `linux/arm64`) build compiling `rift-runner` (via `runner-workspace.toml` and the root `Cargo.lock`) and pinned MIT Go discovery/check tools alongside upstream Debian packages (`nmap`, `nftables`, `iproute2`, etc.).
 - `containers/labs/juice-shop/README.md` — Dedicated isolated network & localhost-only preview rules for OWASP Juice Shop.
 
 ## Desktop UI (`ui/src/`)
 - Entry & shell: `main.tsx`, `App.tsx`, `components/BrandMark.tsx`, `components/PermissionGateDock.tsx`
 - IPC & types: `lib/api.ts`, `lib/types.ts`
+- Window chrome & system appearance hooks: `lib/windowChrome.ts`
 - Styles: `styles/tokens.css` (7 Dylen Orbit solid-`rgb()` themes × Dark/Light), `styles/workbench.css`
 - Features:
   - `features/onboarding/WelcomeView.tsx`

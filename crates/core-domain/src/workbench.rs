@@ -24,13 +24,15 @@ impl Default for OrbitTheme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
+    /// Follow the operating system's light/dark appearance.
+    System,
     Dark,
     Light,
 }
 
 impl Default for ThemeMode {
     fn default() -> Self {
-        Self::Dark
+        Self::System
     }
 }
 
@@ -50,7 +52,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             orbit_theme: OrbitTheme::Classic,
-            theme_mode: ThemeMode::Dark,
+            theme_mode: ThemeMode::System,
             default_container_mode: ContainerIsolationMode::Shared,
             container_socket_override: None,
             disable_webkit_dmabuf: false,

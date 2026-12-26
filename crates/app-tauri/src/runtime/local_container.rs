@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,10 +23,14 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::runtime::discovery::{connect_local_runtime, TOOLBOX_IMAGE_NAME};
-use crate::runtime::{ContainerProvisionStatus, ExecutionBackend, RuntimeError};
+use crate::runtime::{
+    engine_error_detail, ContainerProvisionStatus, ExecutionBackend, RuntimeError,
+};
 
 const SHARED_CONTAINER_NAME: &str = "dylen-rift-shared-toolbox";
 const WORKSPACES_VOLUME_NAME: &str = "dylen-rift-workspaces";
+/// Build output lines kept so a failed image build can be diagnosed from the log.
+const BUILD_LOG_TAIL_LINES: usize = 30;
 
 struct ActiveRpcSession {
     stdin: Pin<Box<dyn AsyncWrite + Send>>,
@@ -95,20 +99,33 @@ impl LocalContainerBackend {
         };
 
         let mut stream = docker.build_image(opts, None, Some(Bytes::from(tar_gz)));
+        let mut recent_output: VecDeque<String> = VecDeque::with_capacity(BUILD_LOG_TAIL_LINES);
         while let Some(chunk) = stream.next().await {
-            match chunk {
+            let failure = match chunk {
                 Ok(info) => {
-                    if let Some(err) = info.error {
-                        return Err(RuntimeError::Build(err));
-                    }
                     if let Some(line) = info.stream {
                         let clean = line.trim();
                         if !clean.is_empty() {
                             on_progress(clean);
+                            if recent_output.len() == BUILD_LOG_TAIL_LINES {
+                                recent_output.pop_front();
+                            }
+                            recent_output.push_back(clean.to_string());
                         }
                     }
+                    info.error
                 }
-                Err(e) => return Err(RuntimeError::Build(e.to_string())),
+                Err(e) => Some(engine_error_detail(&e)),
+            };
+            if let Some(detail) = failure {
+                tracing::error!(
+                    "toolbox image build failed: {detail}\nlast build output:\n{}",
+                    Vec::from(recent_output).join("\n")
+                );
+                return Err(RuntimeError::Build(
+                    "The security toolbox could not be built. Check your internet connection, then try again."
+                        .into(),
+                ));
             }
         }
         Ok(())
@@ -469,6 +486,9 @@ fn build_context_tar_gz(repo_root: &std::path::Path) -> Result<Vec<u8>, RuntimeE
             )));
         }
         tar.append_path_with_name(&dockerfile, "containers/toolbox-base/Dockerfile")?;
+        for file in ["containers/toolbox-base/runner-workspace.toml", "Cargo.lock"] {
+            tar.append_path_with_name(repo_root.join(file), file)?;
+        }
 
         for crate_dir in [
             "crates/core-domain",

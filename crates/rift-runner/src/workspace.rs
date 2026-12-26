@@ -248,7 +248,7 @@ pub fn write_workspace_file(
     std::fs::set_permissions(&full_path, std::fs::Permissions::from_mode(safe_mode))?;
     let owner_spec = format!("{}:{}", info.uid, info.uid);
     let _ = Command::new("chown")
-        .args([&owner_spec, &full_path.to_string_lossy()])
+        .args([owner_spec.as_str(), &full_path.to_string_lossy()])
         .status();
 
     let mut hasher = Sha256::new();

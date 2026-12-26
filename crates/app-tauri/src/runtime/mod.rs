@@ -26,6 +26,14 @@ pub enum RuntimeError {
     Io(#[from] std::io::Error),
 }
 
+/// The engine's own message for logs. `bollard` prints stream failures only as "Docker stream error".
+pub(crate) fn engine_error_detail(err: &bollard::errors::Error) -> String {
+    match err {
+        bollard::errors::Error::DockerStreamError { error } => error.clone(),
+        other => other.to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerProvisionStatus {

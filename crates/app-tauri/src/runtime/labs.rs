@@ -16,7 +16,7 @@ use futures_util::StreamExt;
 use uuid::Uuid;
 
 use crate::runtime::discovery::connect_local_runtime;
-use crate::runtime::{LocalContainerBackend, RuntimeError};
+use crate::runtime::{engine_error_detail, LocalContainerBackend, RuntimeError};
 
 pub const JUICE_SHOP_IMAGE: &str = "bkimminich/juice-shop:latest";
 pub const JUICE_SHOP_SERVICE_ALIAS: &str = "juice-shop";
@@ -218,6 +218,7 @@ async fn ensure_image_present(
                 }
             }
             Err(e) => {
+                tracing::error!("could not pull {image}: {}", engine_error_detail(&e));
                 return Err(RuntimeError::Build(format!(
                     "could not pull {image}: {e}"
                 )));

@@ -7,7 +7,10 @@ export type OrbitTheme =
   | "library"
   | "aurora";
 
-export type ThemeMode = "dark" | "light";
+export type ThemeMode = "dark" | "light" | "system";
+
+/** The mode actually on screen once "system" is resolved. */
+export type ResolvedThemeMode = Exclude<ThemeMode, "system">;
 
 export type ContainerIsolationMode = "shared" | "dedicated";
 

@@ -74,11 +74,11 @@ export function SettingsView({
           <div className="setting-row">
             <div className="sr-info">
               <div className="sr-name">Color mode</div>
-              <div className="sr-desc">Switch between Dark and Light modes with verified AA contrast.</div>
+              <div className="sr-desc">Match your computer's appearance, or always use Dark or Light.</div>
             </div>
             <div className="sr-ctrl">
               <div className="seg" role="group" aria-label="Color mode">
-                {(["dark", "light"] as ThemeMode[]).map((mode) => (
+                {(["system", "dark", "light"] as ThemeMode[]).map((mode) => (
                   <button
                     key={mode}
                     type="button"
@@ -87,7 +87,7 @@ export function SettingsView({
                     disabled={saving}
                     onClick={() => patchSettings({ themeMode: mode })}
                   >
-                    {mode === "dark" ? "Dark" : "Light"}
+                    {mode === "system" ? "Follow system" : mode === "dark" ? "Dark" : "Light"}
                   </button>
                 ))}
               </div>

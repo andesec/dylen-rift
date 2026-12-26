@@ -15,7 +15,7 @@ import { api, toUserError } from "../../lib/api";
 import type {
   TerminalCommandBlock,
   TerminalEventPayload,
-  ThemeMode,
+  ResolvedThemeMode,
 } from "../../lib/types";
 
 interface TabEntry {
@@ -44,12 +44,12 @@ interface TerminalPaneProps {
   engagementName: string;
   containerRunning: boolean;
   isOpen: boolean;
-  themeMode: ThemeMode;
+  themeMode: ResolvedThemeMode;
   onBlockFinished: () => void;
   onClose: () => void;
 }
 
-function xtermThemeForMode(mode: ThemeMode) {
+function xtermThemeForMode(mode: ResolvedThemeMode) {
   if (mode === "dark") {
     return {
       background: "rgb(21, 22, 25)",

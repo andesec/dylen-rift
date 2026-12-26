@@ -24,6 +24,7 @@ import { NewEngagementView } from "./features/setup/NewEngagementView";
 import { TerminalPane, type TerminalPaneHandle } from "./features/terminal/TerminalPane";
 import { ToolsView } from "./features/tools/ToolsView";
 import { api, toUserError } from "./lib/api";
+import { useInsetWindowControls, useSystemThemeMode } from "./lib/windowChrome";
 import type {
   AppSettings,
   ContainerIsolationMode,
@@ -69,7 +70,7 @@ type ActiveScreen =
 
 const DEFAULT_SETTINGS: AppSettings = {
   orbitTheme: "classic",
-  themeMode: "dark",
+  themeMode: "system",
   defaultContainerMode: "shared",
   containerSocketOverride: null,
   disableWebkitDmabuf: false,
@@ -129,10 +130,15 @@ export function App() {
 
   const terminalRef = useRef<TerminalPaneHandle | null>(null);
 
+  const systemMode = useSystemThemeMode();
+  const resolvedMode =
+    settings.themeMode === "system" ? systemMode : settings.themeMode;
+  const insetWindowControls = useInsetWindowControls();
+
   useEffect(() => {
-    document.body.classList.toggle("theme-dark", settings.themeMode === "dark");
+    document.body.classList.toggle("theme-dark", resolvedMode === "dark");
     document.body.setAttribute("data-orbit", settings.orbitTheme);
-  }, [settings.orbitTheme, settings.themeMode]);
+  }, [settings.orbitTheme, resolvedMode]);
 
   const refreshApprovals = useCallback(async () => {
     try {
@@ -477,23 +483,6 @@ export function App() {
       ? pendingApprovals.find((a) => a.engagementId === activeEngagement.id)
       : undefined) ?? pendingApprovals[0] ?? null;
 
-  const pageTitle =
-    screen.kind === "welcome"
-      ? "Welcome"
-      : screen.kind === "new_engagement"
-        ? "New engagement"
-        : screen.kind === "practice_labs"
-          ? "Practice labs"
-          : screen.kind === "settings"
-            ? "Settings"
-            : screen.kind === "engagement_plan"
-              ? "Plan & checklist"
-              : screen.kind === "engagement_assets"
-                ? "Files & logins"
-                : screen.kind === "engagement_tools"
-                  ? "Tools"
-                  : "Scope & rules";
-
   const activeContainer = activeEngagement
     ? containerStatuses[activeEngagement.id] ?? null
     : null;
@@ -503,8 +492,11 @@ export function App() {
 
   return (
     <div className="app-frame">
-      <header className="titlebar">
-        <div className="tb-left">
+      <header
+        className={`titlebar ${insetWindowControls ? "inset-controls" : ""}`}
+        data-tauri-drag-region
+      >
+        <div className="tb-left" data-tauri-drag-region>
           <button
             type="button"
             className={`icon-btn ${sidebarOpen ? "active" : ""}`}
@@ -516,24 +508,14 @@ export function App() {
             <SidebarSimple size={17} />
           </button>
 
-          <div className="brand-lockup">
+          <div className="brand-lockup" data-tauri-drag-region>
             <BrandMark />
             <span className="brand-name">Dylen</span>
             <span className="brand-sub">Rift</span>
           </div>
-
-          <div className="crumb">
-            {activeEngagement && (
-              <>
-                <strong>{activeEngagement.name}</strong>
-                <span className="crumb-sep">/</span>
-              </>
-            )}
-            <span>{pageTitle}</span>
-          </div>
         </div>
 
-        <div className="tb-right">
+        <div className="tb-right" data-tauri-drag-region>
           {activeEngagement && activeEngagement.scope.allowedTargets[0] && (
             <button
               type="button"
@@ -568,25 +550,17 @@ export function App() {
             </button>
           )}
 
-          <button
-            type="button"
-            className={`runtime-pill ${
-              runtime?.available
-                ? activeContainer?.running
-                  ? "ok"
-                  : ""
-                : "warn"
-            }`}
-            title="Check container runtime settings"
-            onClick={() => setScreen({ kind: "settings" })}
-          >
-            <Cube size={14} />
-            {runtime?.available
-              ? activeContainer?.running
-                ? "Container running"
-                : runtime.runtimeLabel
-              : "Runtime offline"}
-          </button>
+          {runtime && (!runtime.available || activeContainer?.running) && (
+            <button
+              type="button"
+              className={`runtime-pill ${runtime.available ? "ok" : "warn"}`}
+              title="Check container runtime settings"
+              onClick={() => setScreen({ kind: "settings" })}
+            >
+              <Cube size={14} />
+              {runtime.available ? "Container running" : "Runtime offline"}
+            </button>
+          )}
         </div>
       </header>
 
@@ -909,7 +883,7 @@ export function App() {
             engagementName={activeEngagement.name}
             containerRunning={Boolean(activeContainer?.running)}
             isOpen={terminalOpen}
-            themeMode={settings.themeMode}
+            themeMode={resolvedMode}
             onBlockFinished={() => setAssetsRefreshToken((n) => n + 1)}
             onClose={() => setTerminalOpen(false)}
           />
