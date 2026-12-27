@@ -97,6 +97,7 @@ export interface CreateEngagementInput {
 export interface AppSettings {
   orbitTheme: OrbitTheme;
   themeMode: ThemeMode;
+  monochrome: boolean;
   defaultContainerMode: ContainerIsolationMode;
   containerSocketOverride: string | null;
   disableWebkitDmabuf: boolean;

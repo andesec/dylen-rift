@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dylen Rift — Desktop Workbench (v9)</title>
+<title>Dylen Rift — Desktop Workbench (v10)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -1382,6 +1382,152 @@ details.phase-group{display:block}
 /* Tooltip: hover and keyboard focus */
 .tip{position:fixed;z-index:50;pointer-events:none;background:var(--ink-1);color:var(--bg-1);font:12px/1.4 "Inter",sans-serif;padding:3px 8px;border-radius:5px;max-width:260px}
 
+/* ===== v10 ===== */
+.st-faint{color:var(--field-line)}
+.row-acts{display:flex;align-items:center;gap:2px;flex:none;margin-right:-7px}
+.field-time{width:64px;text-align:center}
+.banner,.held{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;padding:5px 12px;background:var(--warn-bg);color:var(--ink-1);font-size:12.5px}
+.banner.hide,.held.hide{display:none}
+.banner-text{display:flex;align-items:center;gap:8px;min-width:0}
+.banner .ic,.held .banner-text .ic{color:var(--warn)}
+.banner .pbtn:not(.pbtn-primary),.held .pbtn:not(.pbtn-primary){background:none;border-color:transparent}
+
+/* Queue */
+#queueBtn.flash{background:var(--bg-active)}
+.queue-pop{top:calc(100% + 6px);right:0;width:400px;padding:8px 6px 10px;gap:4px;white-space:normal}
+.q-head{display:flex;align-items:center;gap:8px;padding:0 2px 2px 8px}
+.q-head strong{font-weight:500}
+.q-speed{flex:1;font-size:12px;color:var(--ink-3)}
+.q-label{font-size:12px;color:var(--ink-3);padding:6px 8px 2px}
+.q-item{display:flex;align-items:center;gap:10px;padding:5px 2px 5px 8px;border-radius:6px}
+.q-item:hover{background:var(--bg-0)}
+.q-main{flex:1;min-width:0}
+.q-title{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q-why{font-size:12px;color:var(--ink-3)}
+.q-acts{display:flex;flex:none}
+.q-foot{font-size:12px;color:var(--ink-3);padding:6px 8px 0}
+.queue-pop .pbtn:not(.pbtn-primary){background:none;border-color:transparent;color:var(--ink-3)}
+.queue-pop .q-acts .pbtn-primary{background:var(--bg-3);border-color:var(--bg-3);color:var(--ink-1)}
+.queue-pop .q-acts .pbtn-primary:hover{background:var(--bg-hover)}
+.queue-pop .pbtn:not(.pbtn-primary):hover{background:var(--bg-hover);color:var(--ink-1)}
+.q-foot .artifact-link{display:inline}
+
+/* Targets */
+.cov{display:flex;gap:2px;height:6px;margin-bottom:-8px}
+.cov span{border-radius:3px}
+.cov-red{background:var(--red)}.cov-ok{background:var(--ink-4)}.cov-warn{background:var(--warn)}.cov-none{background:var(--bg-3)}
+.ep-tools{overflow-x:auto}
+.ep-row{display:grid;grid-template-columns:minmax(0,1fr) repeat(4,56px);align-items:center;gap:4px;padding:7px 10px;margin:0 -10px;border-radius:8px}
+.ep-row>.st,.ep-row>span:not(.ep-name){justify-self:center}
+.ep-headrow{font-size:12px;color:var(--ink-3)}
+summary.ep-row{cursor:pointer;list-style:none}
+summary.ep-row::-webkit-details-marker{display:none}
+summary.ep-row:hover,.ep[open]>summary{background:var(--bg-0)}
+.ep-name{display:flex;align-items:center;gap:8px;min-width:0}
+.ep-m{font:12px/1.4 "JetBrains Mono",monospace;color:var(--ink-3);width:34px;flex:none}
+.ep-path{font:12.5px/1.4 "JetBrains Mono",monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ep-body{padding:4px 0 12px 21px;display:flex;flex-direction:column;gap:4px;font-size:12.5px}
+.ep-line{display:grid;grid-template-columns:20px 104px minmax(90px,1fr) minmax(120px,1.3fr) 124px;gap:8px;align-items:center}
+.ep-line .artifact-link{justify-self:start}
+.ep-who,.ep-foot{color:var(--ink-3)}
+.ep-foot{display:flex;gap:16px;padding:6px 0 0 28px}
+.ep-more{padding:8px 0 0 21px}
+
+/* Related items */
+.rel-pop{position:fixed;width:260px;padding:5px;gap:1px;z-index:40}
+.rel-pop .pop-opt{flex-direction:row;align-items:center;gap:8px;font-size:12.5px}
+.rel-pop .pop-opt .ic{color:var(--ink-3)}
+
+/* Chat */
+.next-msgs{max-width:640px;margin:0 auto;display:flex;flex-direction:column}
+.next-msg{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2);padding:0 0 6px 12px}
+.next-msg span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.next-msg .icon-btn{background:none}
+.ctx-chips{display:flex;gap:6px;flex-wrap:wrap}
+.ctx-chips.hide{display:none}
+.ctx-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-1);background:var(--bg-3);border-radius:6px;padding:2px 2px 2px 8px;max-width:100%}
+.ctx-chip button{border:0;background:none;color:var(--ink-3);width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;border-radius:4px}
+.ctx-chip button:hover{color:var(--ink-1)}
+.model-pop{width:270px;padding:5px;gap:1px}
+.model-pop.hide{display:none}
+.model-pop .pop-row{padding:3px 8px}
+.pop-opt:disabled{cursor:default}
+.pop-opt:disabled strong{color:var(--ink-3);font-weight:400}
+
+/* Findings and report */
+.only-edit{display:none}
+.editing .only-edit{display:flex}
+.editing select.only-edit{display:inline-block}
+.editing .only-view{display:none}
+.editing [data-ed]{border:1px solid var(--field-line);background:var(--bg-0);border-radius:7px;padding:6px 10px}
+.editing [data-ed]:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.editing .sec-block>[data-ed]{min-height:64px}
+.editing .sheet-head{align-items:flex-start}
+.editing .f-sub{margin-top:10px}
+.editing [data-sevsel]{border-color:var(--field-line)}
+[data-ed]:empty::before{content:attr(data-ph);color:var(--ink-3)}
+.next-msgs.hide{display:none}
+.f-headmain{flex:1;min-width:220px}
+.hist{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--ink-2)}
+.hist div{display:flex;align-items:center;gap:8px}
+.note-line{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.note-line>.ic{color:var(--ink-3)}
+.list-col .pane-bar .pbtn{background:none;border-color:transparent;color:var(--ink-2)}
+.list-col .pane-bar .pbtn:hover{background:var(--bg-hover)}
+.rep-opts{background:var(--bg-1)}
+.rep-list{padding:4px 18px;display:flex;flex-direction:column}
+.rep-list .setting-row{flex-wrap:nowrap}
+.rep-foot{padding:14px 18px;display:flex;flex-direction:column;gap:10px}
+.rep-stage{background:var(--bg-0)}
+.rep-page{background:var(--bg-1);width:100%;max-width:640px;margin:0 auto;padding:36px 44px;border-radius:4px;font-size:13px;line-height:1.6}
+.rep-page h2{font-size:18px;font-weight:600;margin:0 0 18px}
+.rep-page h3{font-size:13px;font-weight:600;margin:18px 0 4px}
+.rep-page p{margin:0 0 6px;color:var(--ink-2)}
+.rep-page section.hide{display:none}
+
+/* Files & logins, connections, AI activity */
+.hint{font-size:12px;color:var(--ink-3);padding:12px 0 0;max-width:72ch}
+.hint strong{font-weight:500;color:var(--ink-2)}
+.conn-form{display:flex;flex-direction:column;gap:8px;padding:6px 0 14px}
+.conn-form.hide{display:none}
+.conn-form label{display:grid;grid-template-columns:110px minmax(0,300px);align-items:center;font-size:12.5px;color:var(--ink-2)}
+.conn-form .demo-controls{padding-left:110px}
+.conn-in{border-color:var(--field-line);background:var(--bg-0)}
+.at{display:flex;flex-direction:column}
+.at-row{display:grid;grid-template-columns:20px minmax(120px,1.3fr) minmax(90px,1fr) 56px 58px 56px 68px 70px;gap:10px;align-items:center;width:calc(100% + 20px);margin:0 -10px;padding:7px 10px;border:0;border-radius:8px;background:none;color:var(--ink-1);font:inherit;font-size:12.5px;text-align:left}
+button.at-row{cursor:pointer}
+button.at-row:hover{background:var(--bg-0)}
+.at-head,.at-dim{color:var(--ink-3)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+
+/* HTTP: request and response apart, and full width */
+.pane-full-btn{margin-left:auto;background:none}
+.http-acts{flex-wrap:nowrap;gap:2px}
+.http-acts .pbtn{margin-left:6px}
+.http-acts .icon-btn{background:none}
+.http-acts .icon-btn:hover{background:var(--bg-hover)}
+.http-acts .icon-btn[aria-pressed="true"]{background:var(--warn-bg);color:var(--warn)}
+.together-pop{top:calc(100% + 6px);right:-90px;width:270px;font-size:12.5px}
+.together-pop strong{font-weight:500}
+.http-filter,.http-table{border-bottom:0}
+.http-filter .icon-btn{background:none}
+.http-main{flex:1;display:flex;flex-direction:column;min-height:0}
+.http-left{flex:none;display:flex;flex-direction:column;background:var(--bg-1)}
+.http-split{flex:1;display:flex;flex-direction:column;min-height:0}
+.http-half{flex:1;display:flex;flex-direction:column;min-height:90px}
+.http-h{display:flex;justify-content:space-between;padding:6px 14px 0;background:var(--bg-1);font-size:12px;color:var(--ink-3)}
+.http-half .http-raw{padding:4px 14px 10px;border:0;resize:none;width:100%}
+textarea.http-raw:focus{outline:1px solid var(--field-line);outline-offset:-1px}
+.race-ok{color:var(--red)}
+body.pane-full .center{display:none}
+body.pane-full .side{flex:1;width:auto;border-left:0}
+body.pane-full .http-main{flex-direction:row}
+body.pane-full .http-left{width:42%;min-width:380px}
+body.pane-full .http-split{flex-direction:row;border-left:1px solid var(--line-1)}
+body.pane-full .http-half+.http-half{border-left:1px solid var(--line-1)}
+@media (max-width:1100px){.q-run{display:none}.at-row{grid-template-columns:20px minmax(110px,1fr) 56px 58px 68px}.at-row>:nth-child(3),.at-row>:nth-child(6),.at-row>:nth-child(8){display:none}}
+@media (max-width:900px){.pane-full-btn{display:none}.crumb,.titlebar .q-word{display:none}.ep-line{grid-template-columns:20px 100px 1fr}.ep-who{display:none}.ep-line .artifact-link{grid-column:3}}
+
 .hide{display:none}
 </style>
 </head>
@@ -1444,18 +1590,34 @@ details.phase-group{display:block}
   <symbol id="i-bars-high" viewBox="0 0 256 256"><rect x="40" y="144" width="44" height="64" rx="6" fill="currentColor"/><rect x="106" y="96" width="44" height="112" rx="6" fill="currentColor"/><rect x="172" y="48" width="44" height="160" rx="6" fill="currentColor"/></symbol>
   <symbol id="i-bars-low" viewBox="0 0 256 256"><rect x="40" y="144" width="44" height="64" rx="6" fill="currentColor"/><rect x="106" y="96" width="44" height="112" rx="6" fill="currentColor" opacity=".25"/><rect x="172" y="48" width="44" height="160" rx="6" fill="currentColor" opacity=".25"/></symbol>
   <symbol id="i-export" viewBox="0 0 256 256"><path d="M128 40v116M88 80l40-40 40 40M48 156v48h160v-48" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-target" viewBox="0 0 256 256"><circle cx="128" cy="128" r="80" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><circle cx="128" cy="128" r="28" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><path d="M128 24v32M128 200v32M24 128h32M200 128h32" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 256 256"><path d="M40 64h176M40 120h176M40 176h72" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><polygon points="156 156 220 194 156 232" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 256 256"><polyline points="160 48 208 48 208 96" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><polyline points="96 208 48 208 48 160" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><path d="M208 48l-60 60M48 208l60-60" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 256 256"><polyline points="200 104 152 104 152 56" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><polyline points="56 152 104 152 104 200" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><path d="M152 104l60-60M104 152l-60 60" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 256 256"><path d="M88 136V64a18 18 0 0 1 36 0v56-72a18 18 0 0 1 36 0v72-44a18 18 0 0 1 36 0v76a76 76 0 0 1-76 76c-44 0-60-28-88-76a18 18 0 0 1 32-18Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-together" viewBox="0 0 256 256"><path d="M40 72h132M40 128h132M40 184h132" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><polyline points="148 48 172 72 148 96" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><polyline points="148 104 172 128 148 152" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><polyline points="148 160 172 184 148 208" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="212" y1="48" x2="212" y2="208" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 256 256"><circle cx="60" cy="128" r="14" fill="currentColor"/><circle cx="128" cy="128" r="14" fill="currentColor"/><circle cx="196" cy="128" r="14" fill="currentColor"/></symbol>
+  <symbol id="i-x" viewBox="0 0 256 256"><path d="M72 72l112 112M184 72L72 184" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 256 256"><polyline points="64 152 128 88 192 152" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-cant" viewBox="0 0 256 256"><circle cx="128" cy="128" r="88" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="128" y1="80" x2="128" y2="136" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><circle cx="128" cy="172" r="10" fill="currentColor"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 256 256"><polyline points="28 128 76 128 104 56 152 200 180 128 228 128" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 256 256"><path d="M92 32v48M164 32v48M64 80h128v36a64 64 0 0 1-128 0ZM128 180v44" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 256 256"><circle cx="128" cy="128" r="88" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><polyline points="128 76 128 128 168 148" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 256 256"><path d="M48 208v-40L168 48l40 40L88 208Z" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/><line x1="140" y1="76" x2="180" y2="116" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-dash" viewBox="0 0 256 256"><line x1="96" y1="128" x2="160" y2="128" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <div class="shell">
   <div class="demo-bar">
     <div class="demo-brand">
       <svg class="ic-brand"><use href="#i-dylen-rift"/></svg>
-      <strong>Dylen Rift</strong> · v9 preview
+      <strong>Dylen Rift</strong> · v10 preview
     </div>
     <div class="demo-controls">
       <div class="seg">
         <button type="button" class="seg-b" data-view="setup">New Engagement</button>
         <button type="button" class="seg-b active" data-view="plan">Plan &amp; Checklist</button>
+        <button type="button" class="seg-b" data-view="targets">Targets</button>
         <button type="button" class="seg-b" data-view="chat">Chat</button>
         <button type="button" class="seg-b" data-view="findings">Findings</button>
         <button type="button" class="seg-b" data-view="assets">Files &amp; Logins</button>
@@ -1469,6 +1631,7 @@ details.phase-group{display:block}
         <option value="loading">State: loading</option>
         <option value="error">State: error</option>
       </select>
+      <button type="button" class="seg-b" id="hoursBtn" title="Preview the testing-hours banner">Testing hours</button>
       <div class="seg">
         <select class="field-select" id="orbitThemeSel" aria-label="Dylen Orbit theme">
           <option value="classic" selected>Classic</option>
@@ -1512,11 +1675,21 @@ details.phase-group{display:block}
             <div><button type="button" class="pbtn" data-nav="scope">Edit scope</button></div>
           </div>
         </div>
-        <button type="button" class="pbtn wait-chip" id="waitChip" data-nav="chat" title="1 approval waiting. Open it in Chat."><svg class="ic ic-sm"><use href="#i-lock"/></svg>1 waiting</button>
+        <button type="button" class="pbtn wait-chip" id="waitChip" data-nav="chat" title="A command needs your approval. Open it in Chat."><svg class="ic ic-sm"><use href="#i-lock"/></svg>1 approval</button>
+        <div class="pop-wrap" id="queueWrap">
+          <button type="button" class="pbtn" id="queueBtn" aria-expanded="false" title="What runs now and next"><svg class="ic ic-sm"><use href="#i-queue"/></svg><span id="queueText"></span></button>
+          <div class="pop queue-pop hide" id="queuePop" role="group" aria-label="Queue">
+            <div class="q-head"><strong>Queue</strong><span class="q-speed" id="queueSpeed"></span><button type="button" class="pbtn row-act" id="queuePause" title="Pause the queue" aria-label="Pause the queue"><svg class="ic"><use href="#i-pause"/></svg></button></div>
+            <div id="queueList" aria-live="polite"></div>
+            <div class="q-foot">Scans run one at a time so the total stays within your speed limit. <button type="button" class="artifact-link" data-nav="scope">Change limit</button></div>
+          </div>
+        </div>
         <button type="button" class="pbtn" id="pauseBtn"><svg class="ic ic-sm"><use href="#i-pause"/></svg><span>Pause agent</span></button>
         <button type="button" class="icon-btn active" id="sideToggle" title="Close live pane" aria-label="Live pane" aria-pressed="true"><svg class="ic"><use href="#i-sidebar-right"/></svg></button>
       </div>
     </header>
+
+    <div class="banner hide" id="hoursBanner" role="status"><span class="banner-text"><svg class="ic"><use href="#i-clock"/></svg><span id="hoursText"></span></span><span class="demo-controls" id="hoursActs"></span></div>
 
     <div class="body-row">
       <!-- Left Sidebar (Semantic Buttons) -->
@@ -1532,8 +1705,9 @@ details.phase-group{display:block}
           </button>
           <div class="sb-sub-list">
             <button type="button" class="sb-sub active" data-nav="plan"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-list"/></svg><span class="sb-t">Plan &amp; checklist</span></span><span class="sb-count">4/8</span></button>
+            <button type="button" class="sb-sub" data-nav="targets"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-target"/></svg><span class="sb-t">Targets</span></span><span class="sb-count" title="Endpoints tested">15/32</span></button>
             <button type="button" class="sb-sub" data-nav="chat"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-chat"/></svg><span class="sb-t">Chat</span></span><span class="sb-count sb-count-warn" id="chatApprovalBadge" title="1 command waiting for approval">1</span></button>
-            <button type="button" class="sb-sub" data-nav="findings"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-flag"/></svg><span class="sb-t">Findings</span></span><span class="sb-count sb-count-hot">2</span></button>
+            <button type="button" class="sb-sub" data-nav="findings"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-flag"/></svg><span class="sb-t">Findings</span></span><span class="sb-count sb-count-hot" id="findingsBadge">3</span></button>
             <button type="button" class="sb-sub" data-nav="assets"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-folder"/></svg><span class="sb-t">Files &amp; logins</span></span></button>
             <button type="button" class="sb-sub" data-nav="scope"><span class="sb-left"><svg class="ic ic-sm"><use href="#i-sliders"/></svg><span class="sb-t">Scope &amp; rules</span></span></button>
           </div>
@@ -1606,6 +1780,10 @@ details.phase-group{display:block}
                 </div>
               </div>
               <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Testing hours</div><div class="sr-desc">When testing is allowed, in your time. Leave empty for any time.</div></div>
+                <div class="sr-ctrl"><input type="text" class="field-sm field-time" value="22:00" aria-label="Start"><span class="st-idle">to</span><input type="text" class="field-sm field-time" value="06:00" aria-label="End"></div>
+              </div>
+              <div class="setting-row">
                 <div class="sr-info"><div class="sr-name">Focus &amp; goals</div><div class="sr-desc">Plain-English priorities for the recon plan.</div></div>
                 <div class="sr-ctrl"><input type="text" class="field-in" value="Multi-tenant isolation, checkout, and JWT auth" aria-label="Focus and goals"></div>
               </div>
@@ -1622,7 +1800,7 @@ details.phase-group{display:block}
                 </div>
               </div>
               <div class="setting-row">
-                <div class="sr-info"><div class="sr-name">Context files &amp; VPN</div><div class="sr-desc">OpenAPI specs, wordlists, or .ovpn profiles.</div></div>
+                <div class="sr-info"><div class="sr-name">Context files &amp; VPN</div><div class="sr-desc">OpenAPI, Postman, HAR or Burp exports, wordlists, or a VPN profile.</div></div>
                 <div class="sr-ctrl">
                   <span class="tag">openapi.yaml</span>
                   <span class="tag">staging.ovpn</span>
@@ -1682,7 +1860,7 @@ details.phase-group{display:block}
 
             <div class="progress-row">
               <div class="prog-bar"><div class="prog-fill"></div></div>
-              <span class="prog-meta"><span class="st " role="img" aria-label="Checks complete" data-tip="Checks complete"><svg class="ic"><use href="#i-check"/></svg></span>4/8 <span class="st " role="img" aria-label="Findings" data-tip="Findings"><svg class="ic"><use href="#i-flag"/></svg></span>2</span>
+              <span class="prog-meta"><span class="st " role="img" aria-label="Checks complete" data-tip="Checks complete"><svg class="ic"><use href="#i-check"/></svg></span>4/8 <span class="st " role="img" aria-label="Findings" data-tip="Findings"><svg class="ic"><use href="#i-flag"/></svg></span><span id="planFindings">3</span></span>
             </div>
 
             <details class="phase-group">
@@ -1692,21 +1870,21 @@ details.phase-group{display:block}
                   <span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span>
                   <div><div class="check-title">Subdomain &amp; host discovery</div><div class="check-sub">subfinder + dnsx · Found 2 live in-scope hosts</div></div>
                 </div>
-                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open output in Terminal" title="Open output in Terminal" data-jump="terminal"><svg class="ic"><use href="#i-term"/></svg></button></div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open output in Terminal" title="Open output in Terminal" data-jump="terminal"><svg class="ic"><use href="#i-term"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="hosts"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
               <div class="check-row is-done">
                 <div class="check-left">
                   <span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span>
                   <div><div class="check-title">Live service &amp; tech stack fingerprinting</div><div class="check-sub">httpx · Angular SPA, Express API, nginx 1.24</div></div>
                 </div>
-                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open in Graph" title="Open in Graph" data-jump="graph"><svg class="ic"><use href="#i-graph"/></svg></button></div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open in Graph" title="Open in Graph" data-jump="graph"><svg class="ic"><use href="#i-graph"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="hosts"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
               <div class="check-row is-done">
                 <div class="check-left">
                   <span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span>
                   <div><div class="check-title">Import OpenAPI routes &amp; crawl SPA</div><div class="check-sub">openapi.yaml + Playwright · 32 endpoints mapped</div></div>
                 </div>
-                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open in Browser" title="Open in Browser" data-jump="browser"><svg class="ic"><use href="#i-globe"/></svg></button></div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Open in Browser" title="Open in Browser" data-jump="browser"><svg class="ic"><use href="#i-globe"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="hosts"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
             </details>
 
@@ -1717,21 +1895,21 @@ details.phase-group{display:block}
                   <span class="st st-red" role="img" aria-label="Finding confirmed" data-tip="Finding confirmed"><svg class="ic"><use href="#i-flag"/></svg></span>
                   <div><div class="check-title">Cross-account access check (User A vs User B)</div><div class="check-sub">Confirmed IDOR on GET /api/v2/orders/{id} · WSTG-ATHZ-04</div></div>
                 </div>
-                <div class="check-right"><span class="st st-red" role="img" aria-label="High severity" data-tip="High severity"><svg class="ic"><use href="#i-bars-high"/></svg></span><button type="button" class="pbtn row-act" aria-label="Open proof" title="Open proof" data-nav="findings"><svg class="ic"><use href="#i-file"/></svg></button></div>
+                <div class="check-right"><span class="st st-red" role="img" aria-label="High severity" data-tip="High severity"><svg class="ic"><use href="#i-bars-high"/></svg></span><button type="button" class="pbtn row-act" aria-label="Open proof" title="Open proof" data-open-finding="idor"><svg class="ic"><use href="#i-file"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="ep-order"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
               <div class="check-row is-run">
                 <div class="check-left">
                   <span class="st st-accent" role="img" aria-label="Running" data-tip="Running"><svg class="ic"><use href="#i-run"/></svg></span>
                   <div><div class="check-title">JWT validation &amp; role escalation probes</div><div class="check-sub">Testing alg:none, kid injection, and role claims via HTTP Repeater</div></div>
                 </div>
-                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Watch in HTTP" title="Watch in HTTP" data-jump="http"><svg class="ic"><use href="#i-http"/></svg></button></div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Watch in HTTP" title="Watch in HTTP" data-jump="http"><svg class="ic"><use href="#i-http"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="ep-login"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
               <div class="check-row">
                 <div class="check-left">
                   <span class="st st-quiet" role="img" aria-label="Queued" data-tip="Queued"><svg class="ic"><use href="#i-circle"/></svg></span>
                   <div><div class="check-title">Password reset &amp; session invalidation</div><div class="check-sub">WSTG-ATHN-09</div></div>
                 </div>
-                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Run this check" title="Run this check" ><svg class="ic"><use href="#i-play"/></svg></button></div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Add to the queue" title="Add to the queue" data-enqueue="Password reset &amp; session invalidation"><svg class="ic"><use href="#i-play"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="ep-reset"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
             </details>
 
@@ -1742,16 +1920,71 @@ details.phase-group{display:block}
                   <span class="st st-warn" role="img" aria-label="Needs approval" data-tip="Needs approval" id="fuzzIcon"><svg class="ic"><use href="#i-lock"/></svg></span>
                   <div><div class="check-title">Active parameter &amp; endpoint fuzzing</div><div class="check-sub"><span id="fuzzSub">ffuf · Waiting for your approval in Chat</span></div></div>
                 </div>
-                <div class="check-right"><button type="button" class="pbtn pbtn-primary" id="fuzzBtn" data-nav="chat">Review</button></div>
+                <div class="check-right"><button type="button" class="pbtn pbtn-primary" id="fuzzBtn" data-nav="chat">Review</button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="ep-order"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
               <div class="check-row">
                 <div class="check-left">
                   <span class="st st-quiet" role="img" aria-label="Queued" data-tip="Queued"><svg class="ic"><use href="#i-circle"/></svg></span>
-                  <div><div class="check-title">Checkout price &amp; coupon race condition</div><div class="check-sub">Multi-step browser + HTTP replay</div></div>
+                  <div><div class="check-title">Checkout price &amp; coupon race condition</div><div class="check-sub">10 requests sent together from HTTP</div></div>
                 </div>
-                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Run this check" title="Run this check" ><svg class="ic"><use href="#i-play"/></svg></button></div>
+                <div class="check-right"><button type="button" class="pbtn row-act" aria-label="Add to the queue" title="Add to the queue" data-enqueue="Checkout coupon race"><svg class="ic"><use href="#i-play"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="ep-checkout"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
             </details>
+          </div>
+        </div>
+      </div>
+
+      <!-- TARGETS: what was tested, as whom, with what result -->
+      <div class="center hide" id="view-targets">
+        <div class="sheet">
+          <div class="sheet-inner" data-stateful="targets">
+            <div class="sheet-head">
+              <div>
+                <h2 class="sheet-title">Targets</h2>
+                <p class="sheet-sub">What was tested, as which login, and what is left.</p>
+              </div>
+              <div class="demo-controls">
+                <button type="button" class="pbtn" title="OpenAPI, Postman, HAR or Burp"><svg class="ic ic-sm"><use href="#i-download"/></svg>Import</button>
+                <button type="button" class="pbtn pbtn-primary" id="testRestBtn"><svg class="ic ic-sm"><use href="#i-play"/></svg>Test what’s left</button>
+              </div>
+            </div>
+            <div class="cov" role="img" aria-label="Of 32 endpoints: 2 with findings, 13 tested with nothing found, 1 couldn’t be tested, 16 not tested">
+              <span class="cov-red" style="flex:2"></span><span class="cov-ok" style="flex:13"></span><span class="cov-warn" style="flex:1"></span><span class="cov-none" style="flex:16"></span>
+            </div>
+            <div class="ep-tools">
+              <div class="seg" id="epFilter" role="group" aria-label="Filter endpoints">
+                <button type="button" class="seg-b active" data-ep="all">All 32</button>
+                <button type="button" class="seg-b" data-ep="finding">Findings 2</button>
+                <button type="button" class="seg-b" data-ep="tested">Nothing found 13</button>
+                <button type="button" class="seg-b" data-ep="cant">Couldn’t test 1</button>
+                <button type="button" class="seg-b" data-ep="untested">Not tested 16</button>
+              </div>
+            </div>
+            <div class="ep-table">
+              <div class="ep-row ep-headrow"><span class="ep-name"><span class="st " role="img" aria-label="In scope" data-tip="In scope"><svg class="ic"><use href="#i-shield"/></svg></span><span class="ep-path">api.staging.acme.test</span></span><span>Access</span><span>Sign-in</span><span>Input</span><span>Logic</span></div>
+              <details class="ep" data-f="finding" id="ep-order"><summary class="ep-row"><span class="ep-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg><span class="ep-m">GET</span><span class="ep-path">/api/v2/orders/{id}</span></span><span class="st st-red" role="img" aria-label="Finding" data-tip="Finding"><svg class="ic"><use href="#i-flag"/></svg></span><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="st st-warn" role="img" aria-label="Waiting for your approval" data-tip="Waiting for your approval"><svg class="ic"><use href="#i-lock"/></svg></span><span class="st st-faint" role="img" aria-label="Doesn’t apply" data-tip="Doesn’t apply"><svg class="ic"><use href="#i-dash"/></svg></span></summary>
+                <div class="ep-body"><div class="ep-line"><span class="st st-red" role="img" aria-label="Finding" data-tip="Finding"><svg class="ic"><use href="#i-flag"/></svg></span><span class="ep-test">Access control</span><span class="ep-who">User B reading User A’s order</span><span class="ep-res">Confirmed, high</span><button type="button" class="artifact-link" data-open-finding="idor"><svg class="ic ic-sm"><use href="#i-flag"/></svg>Finding</button></div><div class="ep-line"><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="ep-test">Sign-in</span><span class="ep-who">No token, expired token</span><span class="ep-res">Nothing found</span><button type="button" class="artifact-link" data-open-http="own"><svg class="ic ic-sm"><use href="#i-http"/></svg>2 requests</button></div><div class="ep-line"><span class="st st-warn" role="img" aria-label="Waiting for your approval" data-tip="Waiting for your approval"><svg class="ic"><use href="#i-lock"/></svg></span><span class="ep-test">Input</span><span class="ep-who">User A</span><span class="ep-res">Fuzzing waits for your approval</span><button type="button" class="artifact-link" data-nav="chat"><svg class="ic ic-sm"><use href="#i-lock"/></svg>Review</button></div><div class="ep-foot"><button type="button" class="artifact-link" data-rel="ep-order"><svg class="ic ic-sm"><use href="#i-more"/></svg>Related items</button><button type="button" class="artifact-link" data-ask="GET /api/v2/orders/{id}"><svg class="ic ic-sm"><use href="#i-chat"/></svg>Ask in Chat</button></div></div>
+              </details>
+              <details class="ep" data-f="finding" id="ep-checkout"><summary class="ep-row"><span class="ep-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg><span class="ep-m">POST</span><span class="ep-path">/api/v2/checkout</span></span><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="st " role="img" aria-label="Needs check" data-tip="Needs check"><svg class="ic"><use href="#i-question"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span></summary>
+                <div class="ep-body"><div class="ep-line"><span class="st " role="img" aria-label="Needs check" data-tip="Needs check"><svg class="ic"><use href="#i-question"/></svg></span><span class="ep-test">Input</span><span class="ep-who">User A</span><span class="ep-res">Stack trace in the error, needs check</span><button type="button" class="artifact-link" data-open-finding="stack"><svg class="ic ic-sm"><use href="#i-flag"/></svg>Finding</button></div><div class="ep-line"><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="ep-test">Access control</span><span class="ep-who">User A, User B</span><span class="ep-res">Nothing found</span><button type="button" class="artifact-link" data-open-http="checkout"><svg class="ic ic-sm"><use href="#i-http"/></svg>4 requests</button></div><div class="ep-line"><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="ep-test">Logic</span><span class="ep-who">–</span><span class="ep-res">Coupon race not tested yet</span><button type="button" class="artifact-link" data-open-http="checkout"><svg class="ic ic-sm"><use href="#i-together"/></svg>Try it</button></div><div class="ep-foot"><button type="button" class="artifact-link" data-rel="ep-checkout"><svg class="ic ic-sm"><use href="#i-more"/></svg>Related items</button><button type="button" class="artifact-link" data-ask="POST /api/v2/checkout"><svg class="ic ic-sm"><use href="#i-chat"/></svg>Ask in Chat</button></div></div>
+              </details>
+              <details class="ep" data-f="cant" id="ep-admin"><summary class="ep-row"><span class="ep-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg><span class="ep-m">GET</span><span class="ep-path">/api/v2/admin/users</span></span><span class="st st-warn" role="img" aria-label="Couldn’t test" data-tip="Couldn’t test"><svg class="ic"><use href="#i-cant"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Doesn’t apply" data-tip="Doesn’t apply"><svg class="ic"><use href="#i-dash"/></svg></span></summary>
+                <div class="ep-body"><div class="ep-line"><span class="st st-warn" role="img" aria-label="Couldn’t test" data-tip="Couldn’t test"><svg class="ic"><use href="#i-cant"/></svg></span><span class="ep-test">Access control</span><span class="ep-who">Admin</span><span class="ep-res">Couldn’t test: Admin is signed out</span><button type="button" class="artifact-link" data-signin><svg class="ic ic-sm"><use href="#i-key"/></svg>Sign in</button></div><div class="ep-line"><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="ep-test">Sign-in</span><span class="ep-who">–</span><span class="ep-res">Not tested</span></div><div class="ep-foot"><button type="button" class="artifact-link" data-rel="ep-admin"><svg class="ic ic-sm"><use href="#i-more"/></svg>Related items</button><button type="button" class="artifact-link" data-ask="GET /api/v2/admin/users"><svg class="ic ic-sm"><use href="#i-chat"/></svg>Ask in Chat</button></div></div>
+              </details>
+              <details class="ep" data-f="tested" id="ep-login"><summary class="ep-row"><span class="ep-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg><span class="ep-m">POST</span><span class="ep-path">/api/v2/auth/login</span></span><span class="st st-faint" role="img" aria-label="Doesn’t apply" data-tip="Doesn’t apply"><svg class="ic"><use href="#i-dash"/></svg></span><span class="st st-accent" role="img" aria-label="Running" data-tip="Running"><svg class="ic"><use href="#i-run"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span></summary>
+                <div class="ep-body"><div class="ep-line"><span class="st st-accent" role="img" aria-label="Running" data-tip="Running"><svg class="ic"><use href="#i-run"/></svg></span><span class="ep-test">Sign-in</span><span class="ep-who">User B</span><span class="ep-res">JWT checks running now</span><button type="button" class="artifact-link" data-open-http="login"><svg class="ic ic-sm"><use href="#i-http"/></svg>Watch</button></div><div class="ep-line"><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="ep-test">Logic</span><span class="ep-who">No login</span><span class="ep-res">Lockout works after 5 tries</span><button type="button" class="artifact-link" data-open-http="login"><svg class="ic ic-sm"><use href="#i-http"/></svg>6 requests</button></div><div class="ep-foot"><button type="button" class="artifact-link" data-rel="ep-login"><svg class="ic ic-sm"><use href="#i-more"/></svg>Related items</button><button type="button" class="artifact-link" data-ask="POST /api/v2/auth/login"><svg class="ic ic-sm"><use href="#i-chat"/></svg>Ask in Chat</button></div></div>
+              </details>
+              <details class="ep" data-f="tested" id="ep-me"><summary class="ep-row"><span class="ep-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg><span class="ep-m">GET</span><span class="ep-path">/api/v2/users/me</span></span><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Doesn’t apply" data-tip="Doesn’t apply"><svg class="ic"><use href="#i-dash"/></svg></span></summary>
+                <div class="ep-body"><div class="ep-line"><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="ep-test">Access control</span><span class="ep-who">User A, User B</span><span class="ep-res">Nothing found</span><button type="button" class="artifact-link" data-jump="http"><svg class="ic ic-sm"><use href="#i-http"/></svg>2 requests</button></div><div class="ep-line"><span class="st st-quiet" role="img" aria-label="Tested, nothing found" data-tip="Tested, nothing found"><svg class="ic"><use href="#i-check"/></svg></span><span class="ep-test">Sign-in</span><span class="ep-who">No token, expired token</span><span class="ep-res">Nothing found</span><button type="button" class="artifact-link" data-jump="http"><svg class="ic ic-sm"><use href="#i-http"/></svg>2 requests</button></div><div class="ep-foot"><button type="button" class="artifact-link" data-rel="ep-me"><svg class="ic ic-sm"><use href="#i-more"/></svg>Related items</button><button type="button" class="artifact-link" data-ask="GET /api/v2/users/me"><svg class="ic ic-sm"><use href="#i-chat"/></svg>Ask in Chat</button></div></div>
+              </details>
+              <details class="ep" data-f="untested" id="ep-reset"><summary class="ep-row"><span class="ep-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg><span class="ep-m">POST</span><span class="ep-path">/api/v2/auth/reset</span></span><span class="st st-faint" role="img" aria-label="Doesn’t apply" data-tip="Doesn’t apply"><svg class="ic"><use href="#i-dash"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span></summary>
+                <div class="ep-body"><div class="ep-line"><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="ep-test">Sign-in</span><span class="ep-who">–</span><span class="ep-res">Next in the plan</span><button type="button" class="artifact-link" data-nav="plan"><svg class="ic ic-sm"><use href="#i-list"/></svg>Plan step</button></div><div class="ep-foot"><button type="button" class="artifact-link" data-rel="ep-reset"><svg class="ic ic-sm"><use href="#i-more"/></svg>Related items</button><button type="button" class="artifact-link" data-ask="POST /api/v2/auth/reset"><svg class="ic ic-sm"><use href="#i-chat"/></svg>Ask in Chat</button></div></div>
+              </details>
+              <details class="ep" data-f="untested" id="ep-invoice"><summary class="ep-row"><span class="ep-name"><svg class="ic ic-sm chev"><use href="#i-chev"/></svg><span class="ep-m">GET</span><span class="ep-path">/api/v2/invoices/{id}</span></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="st st-faint" role="img" aria-label="Doesn’t apply" data-tip="Doesn’t apply"><svg class="ic"><use href="#i-dash"/></svg></span></summary>
+                <div class="ep-body"><div class="ep-line"><span class="st st-faint" role="img" aria-label="Not tested" data-tip="Not tested"><svg class="ic"><use href="#i-circle"/></svg></span><span class="ep-test">Access control</span><span class="ep-who">–</span><span class="ep-res">Not tested</span><button type="button" class="artifact-link" data-enqueue="Access check on /api/v2/invoices/{id}"><svg class="ic ic-sm"><use href="#i-queue"/></svg>Add to the queue</button></div><div class="ep-foot"><button type="button" class="artifact-link" data-rel="ep-invoice"><svg class="ic ic-sm"><use href="#i-more"/></svg>Related items</button><button type="button" class="artifact-link" data-ask="GET /api/v2/invoices/{id}"><svg class="ic ic-sm"><use href="#i-chat"/></svg>Ask in Chat</button></div></div>
+              </details>
+              <div class="ep-more" id="epMore"><button type="button" class="artifact-link">Show 25 more</button></div>
+            </div>
           </div>
         </div>
       </div>
@@ -1760,16 +1993,17 @@ details.phase-group{display:block}
       <div class="center hide" id="view-chat">
         <div class="chat-head">
           <div class="chat-head-left">
-            <select class="thread-sel" aria-label="Conversation thread">
+            <select class="thread-sel" id="threadSel" aria-label="Conversation thread">
               <option>Main thread · Orders &amp; Auth</option>
               <option>Fork · Checkout race condition</option>
+              <option value="run">Autonomous run · last night</option>
             </select>
             <button type="button" class="pbtn" title="Fork thread to explore another hypothesis"><svg class="ic ic-sm"><use href="#i-fork"/></svg>Fork</button>
           </div>
         </div>
 
         <div class="stream">
-          <div class="stream-inner">
+          <div class="stream-inner" id="streamMain">
             <div class="user-line">Run the cross-account access check on orders and checkout.</div>
 
             <div class="agent-turn">
@@ -1808,6 +2042,21 @@ details.phase-group{display:block}
               <p id="permNote">Next on the plan is parameter fuzzing on <code>/api/v2/orders</code>. Approve below to run it, or jump into the terminal yourself.</p>
             </div>
           </div>
+          <div class="stream-inner hide" id="streamRun">
+            <div class="user-line">Test everything on the API you can tonight. Stop at $5.</div>
+            <div class="agent-turn">
+              <p>Finished at 05:12, before testing hours ended. 16 endpoints are still untested, mostly invoices and reports.</p>
+              <div class="timeline">
+                <button type="button" class="tl-item" data-nav="targets"><span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-target"/></svg><span class="tl-text">Tested 14 endpoints as User A and User B</span></span><span class="tl-open"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span></button>
+                <button type="button" class="tl-item" data-open-finding="idor"><span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-flag"/></svg><span class="tl-text">1 finding confirmed: IDOR on Order Details API</span></span><span class="tl-open"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span></button>
+                <button type="button" class="tl-item" data-nav="targets"><span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-check"/></svg><span class="tl-text">Ruled out 6 ideas, with the requests that show why</span></span><span class="tl-open"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span></button>
+                <button type="button" class="tl-item" data-nav="scope"><span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-blocked"/></svg><span class="tl-text">1 request blocked: payments.acme.test is off limits</span></span><span class="tl-open"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span></button>
+                <button type="button" class="tl-item" data-nav="assets"><span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-key"/></svg><span class="tl-text">Admin is signed out, so 1 endpoint couldn’t be tested</span></span><span class="tl-open"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span></button>
+                <button type="button" class="tl-item" data-nav="activity"><span class="tl-left"><svg class="ic ic-sm ic-muted"><use href="#i-pulse"/></svg><span class="tl-text">41 AI calls · $0.38 · 93% from cache</span></span><span class="tl-open"><svg class="ic ic-sm"><use href="#i-chev"/></svg></span></button>
+              </div>
+              <p>Sign in as Admin and I can check the admin endpoint next. After that I suggest invoices, because they use the same kind of ID as orders.</p>
+            </div>
+          </div>
         </div>
 
         <div class="composer-dock">
@@ -1829,13 +2078,14 @@ details.phase-group{display:block}
             </div>
           </div>
 
+          <div class="next-msgs" id="nextMsgs"></div>
           <div class="composer">
+            <div class="ctx-chips hide" id="ctxChips"></div>
             <textarea class="comp-textarea" id="compInput" rows="1" placeholder="Ask, steer, type / to run a tool or @ to reference a pane…" aria-label="Message composer"></textarea>
             <div class="comp-row">
               <div class="comp-left">
                 <button type="button" class="c-icon" title="Attach file" aria-label="Attach file"><svg class="ic"><use href="#i-clip"/></svg></button>
                 <button type="button" class="c-icon" title="Run a tool (/)" aria-label="Run a tool"><svg class="ic"><use href="#i-slash"/></svg></button>
-                <span class="mic-status hide" id="micStatus">Listening…</span>
               </div>
               <div class="comp-right">
                 <div class="pop mode-pop hide" id="modePop" role="group" aria-label="Autonomy mode">
@@ -1843,16 +2093,19 @@ details.phase-group{display:block}
                   <button type="button" class="pop-opt" data-mode="Co-Pilot" aria-pressed="true"><strong>Co-Pilot</strong><span>Does routine recon and works with you on key actions.</span></button>
                   <button type="button" class="pop-opt" data-mode="Autonomous" aria-pressed="false"><strong>Autonomous</strong><span>Runs the full assessment within your scope and permissions.</span></button>
                 </div>
-                <div class="model-pop hide" id="modelPop">
-                  <div class="pop-row"><strong>Orbit (Auto)</strong><span>Active</span></div>
+                <div class="model-pop hide" id="modelPop" role="group" aria-label="Model">
+                  <button type="button" class="pop-opt" data-model="GPT-6 Luna" data-where="cloud" aria-pressed="true"><strong>GPT-6 Luna</strong><span>Orbit · Cloud</span></button>
+                  <button type="button" class="pop-opt" data-model="DeepSeek V4.1 Flash" data-where="cloud" aria-pressed="false"><strong>DeepSeek V4.1 Flash</strong><span>OpenRouter · Cloud</span></button>
+                  <button type="button" class="pop-opt" data-model="Qwen4 30B" data-where="local" aria-pressed="false"><strong>Qwen4 30B</strong><span>Ollama · On this computer</span></button>
+                  <button type="button" class="pop-opt" data-model="LFM3" data-where="local" aria-pressed="false"><strong>LFM3</strong><span>Ollama · On this computer · Chat only, can’t run tools</span></button>
                   <div class="pop-sep"></div>
-                  <div class="pop-row"><span>Prompt cache hit</span><strong>93%</strong></div>
-                  <div class="pop-row"><span>Engagement spend</span><strong>$0.14 / $5.00</strong></div>
+                  <div class="pop-row"><span>From cache</span><strong>93%</strong></div>
+                  <div class="pop-row"><span>Spent in this engagement</span><strong>$0.52 of $5.00</strong></div>
+                  <div class="pop-row"><button type="button" class="artifact-link" data-nav="activity">AI activity</button><button type="button" class="artifact-link" data-nav="settings">AI connections</button></div>
                 </div>
-                <button type="button" class="c-meta" id="modelBtn" aria-expanded="false" title="Model & usage details">Orbit ▾</button>
+                <button type="button" class="c-meta" id="modelBtn" aria-expanded="false" title="Choose a model">GPT-6 Luna ▾</button>
                 <button type="button" class="c-meta" id="modeBtn" aria-expanded="false" title="Choose autonomy mode">Co-Pilot ▾</button>
-                <button type="button" class="c-icon" id="micBtn" title="Talk to type" aria-label="Talk to type" aria-pressed="false"><svg class="ic"><use href="#i-mic"/></svg></button>
-                <button type="button" class="send-btn" title="Send" aria-label="Send message"><svg class="ic ic-sm"><use href="#i-arrow-up"/></svg></button>
+                <button type="button" class="send-btn" id="sendBtn" title="Send" aria-label="Send message"><svg class="ic ic-sm"><use href="#i-arrow-up"/></svg></button>
               </div>
             </div>
           </div>
@@ -1863,19 +2116,16 @@ details.phase-group{display:block}
       <div class="center hide" id="view-findings">
         <div class="split-view" data-stateful="findings">
           <div class="list-col" id="findingsListCol">
-            <div class="pane-bar">
-              <strong>Findings (2)</strong>
-              <select class="field-select" aria-label="Export format">
-                <option>Export…</option>
-                <option>Markdown report</option>
-                <option>PDF report</option>
-                <option>SARIF 2.1.0</option>
-              </select>
-            </div>
+            <div class="pane-bar"><strong id="findingsTitle">Findings (3)</strong><span class="demo-controls"><button type="button" class="pbtn row-act" id="newFindingBtn" title="Write a finding" aria-label="Write a finding"><svg class="ic"><use href="#i-plus"/></svg></button><button type="button" class="pbtn row-act" data-nav="report" title="Create report" aria-label="Create report"><svg class="ic"><use href="#i-export"/></svg></button></span></div>
             <button type="button" class="f-row active" data-finding="idor">
               <span class="f-name">IDOR on Order Details API</span>
               <span class="f-tags"><span class="sev sev-high"><svg class="ic ic-sm"><use href="#i-bars-high"/></svg>High</span><span class="st " role="img" aria-label="Confirmed" data-tip="Confirmed"><svg class="ic"><use href="#i-check"/></svg></span></span>
-              <span class="f-meta">GET /api/v2/orders/104</span>
+              <span class="f-meta">GET /api/v2/orders/{id}</span>
+            </button>
+            <button type="button" class="f-row" data-finding="dup">
+              <span class="f-name">Orders API returns other users’ data</span>
+              <span class="f-tags"><span class="sev sev-high"><svg class="ic ic-sm"><use href="#i-bars-high"/></svg>High</span><span class="st " role="img" aria-label="Confirmed by you" data-tip="Confirmed by you"><svg class="ic"><use href="#i-user"/></svg></span></span>
+              <span class="f-meta">GET /api/v2/orders/{id}</span>
             </button>
             <button type="button" class="f-row" data-finding="stack">
               <span class="f-name">Verbose Express stack trace</span>
@@ -1884,26 +2134,27 @@ details.phase-group{display:block}
             </button>
           </div>
 
-          <div class="detail-col" id="findingDetailIdor">
+          <div class="detail-col" data-detail="idor">
             <div class="sheet-head">
-              <div>
-                <h2 class="sheet-title">IDOR on Order Details API</h2>
-                <p class="sheet-sub f-sub"><span class="sev sev-high"><svg class="ic ic-sm"><use href="#i-bars-high"/></svg>High</span><span class="sev"><svg class="ic ic-sm"><use href="#i-check"/></svg>Confirmed</span><span>Two-session replay</span><span>CWE-639</span><span>WSTG-ATHZ-04</span></p>
+              <div class="f-headmain">
+                <h2 class="sheet-title" data-ed>IDOR on Order Details API</h2>
+                <p class="sheet-sub f-sub"><span class="sev sev-high only-view"><svg class="ic ic-sm"><use href="#i-bars-high"/></svg><span data-sev>High</span></span><select class="field-select only-edit" aria-label="Severity" data-sevsel><option>Critical</option><option selected>High</option><option>Medium</option><option>Low</option><option>Info</option></select><span class="sev"><svg class="ic ic-sm"><use href="#i-check"/></svg>Confirmed</span><span>CWE-639</span><span>WSTG-ATHZ-04</span></p>
               </div>
-              <div class="demo-controls">
-                <button type="button" class="pbtn hide" id="showAllFindingsBtn">All findings (2)</button>
-                <button type="button" class="pbtn"><svg class="ic ic-sm"><use href="#i-play"/></svg>Re-verify</button>
-                <button type="button" class="pbtn pbtn-primary">Copy PoC</button>
+              <div class="demo-controls only-view">
+                <button type="button" class="pbtn hide" data-all-findings>All findings</button>
+                <select class="field-select" aria-label="Progress"><option>Open</option><option>Fixed</option><option>Accepted risk</option></select>
+                <button type="button" class="pbtn" data-edit><svg class="ic ic-sm"><use href="#i-pencil"/></svg>Edit</button>
+                <button type="button" class="pbtn pbtn-primary" data-retest><svg class="ic ic-sm"><use href="#i-reload"/></svg>Retest</button>
+                <button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="finding-idor"><svg class="ic"><use href="#i-more"/></svg></button>
+              </div>
+              <div class="demo-controls only-edit">
+                <button type="button" class="pbtn" data-edit-cancel>Cancel</button>
+                <button type="button" class="pbtn pbtn-primary" data-edit-save>Save</button>
               </div>
             </div>
-
+            <div class="sec-block"><div class="sec-label">Summary</div><div data-ed>Signed in as user_b@acme.test, requesting GET /api/v2/orders/104 returned an order owned by user_a@acme.test without checking who owns it.</div></div>
             <div class="sec-block">
-              <div class="sec-label">Summary</div>
-              <div>Authenticated as <code>user_b@acme.test</code>, requesting <code>GET /api/v2/orders/104</code> returned order data owned by <code>user_a@acme.test</code> without checking ownership.</div>
-            </div>
-
-            <div class="sec-block">
-              <div class="sec-label sec-split"><span>Verified HTTP Proof</span><button type="button" class="artifact-link" data-jump="http" title="Evidence sha256:9f4a…c218"><svg class="ic ic-sm"><use href="#i-http"/></svg>Open in HTTP</button></div>
+              <div class="sec-label sec-split"><span>Proof</span><button type="button" class="artifact-link" data-open-http="idor"><svg class="ic ic-sm"><use href="#i-http"/></svg>Open in HTTP</button></div>
               <pre class="proof-code">GET /api/v2/orders/104 HTTP/1.1
 Host: api.staging.acme.test
 Authorization: Bearer [USER_B_TOKEN · redacted in export]
@@ -1913,37 +2164,114 @@ HTTP/1.1 200 OK
   "order_id": 104,
   "owner": "user_a@acme.test",
   "shipping_address": "[Redacted in export]"
-&#125;</pre>
-            </div>
-
-            <div class="sec-block">
-              <div class="sec-label">How to fix</div>
-              <div>Scope the database query to the authenticated session user (filter by both <code>order_id</code> and <code>session.user_id</code>) and return <code>404</code> or <code>403</code> when ownership does not match.</div>
-            </div>
+&#125;</pre>            </div>
+            <div class="sec-block"><div class="sec-label">How to fix</div><div data-ed>Limit the query to the signed-in user (match both order_id and session.user_id) and return 404 or 403 when the owner is someone else.</div></div>
+            <div class="sec-block"><div class="sec-label">History</div><div class="hist" data-hist><div><svg class="ic ic-sm ic-muted"><use href="#i-check"/></svg><span>Today 14:20 · Confirmed by replay with two working logins</span></div><div><svg class="ic ic-sm ic-muted"><use href="#i-spark"/></svg><span>Today 14:18 · Found by the agent</span></div></div></div>
           </div>
 
-          <div class="detail-col hide" id="findingDetailStack">
+          <div class="detail-col hide" data-detail="dup">
             <div class="sheet-head">
-              <div>
-                <h2 class="sheet-title">Verbose Express stack trace</h2>
-                <p class="sheet-sub f-sub"><span class="sev sev-low"><svg class="ic ic-sm"><use href="#i-bars-low"/></svg>Low</span><span class="sev"><svg class="ic ic-sm"><use href="#i-question"/></svg>Needs check</span><span>CWE-209 (Information Exposure)</span></p>
+              <div class="f-headmain">
+                <h2 class="sheet-title" data-ed>Orders API returns other users’ data</h2>
+                <p class="sheet-sub f-sub"><span class="sev sev-high only-view"><svg class="ic ic-sm"><use href="#i-bars-high"/></svg><span data-sev>High</span></span><select class="field-select only-edit" aria-label="Severity" data-sevsel><option>Critical</option><option selected>High</option><option>Medium</option><option>Low</option><option>Info</option></select><span class="sev"><svg class="ic ic-sm"><use href="#i-user"/></svg>Confirmed by you</span><span>CWE-639</span></p>
               </div>
-              <div class="demo-controls">
-                <button type="button" class="pbtn"><svg class="ic ic-sm"><use href="#i-play"/></svg>Verify now</button>
-                <button type="button" class="pbtn">Mark false positive</button>
+              <div class="demo-controls only-view">
+                <button type="button" class="pbtn hide" data-all-findings>All findings</button>
+                <select class="field-select" aria-label="Progress"><option>Open</option><option>Fixed</option><option>Accepted risk</option></select>
+                <button type="button" class="pbtn" data-edit><svg class="ic ic-sm"><use href="#i-pencil"/></svg>Edit</button>
+                <button type="button" class="pbtn pbtn-primary" data-retest><svg class="ic ic-sm"><use href="#i-reload"/></svg>Retest</button>
+                <button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="finding-dup"><svg class="ic"><use href="#i-more"/></svg></button>
+              </div>
+              <div class="demo-controls only-edit">
+                <button type="button" class="pbtn" data-edit-cancel>Cancel</button>
+                <button type="button" class="pbtn pbtn-primary" data-edit-save>Save</button>
               </div>
             </div>
-            <div class="sec-block">
-              <div class="sec-label">Observation</div>
-              <div>Sending malformed JSON to <code>POST /api/v2/checkout</code> returned an unhandled Express <code>SyntaxError</code> including internal file paths under <code>/srv/app/routes/checkout.js</code>.</div>
+            <div class="sec-block"><div class="sec-label">Summary</div><div data-ed>Changing the number in the order address shows orders that belong to other people.</div></div>
+            <div class="note-line"><svg class="ic ic-sm"><use href="#i-fork"/></svg><span>Looks like the same issue as <strong>IDOR on Order Details API</strong>.</span><button type="button" class="pbtn" id="mergeBtn">Merge into it</button></div>
+            <div class="sec-block"><div class="sec-label">How to fix</div><div data-ed data-ph="Not written yet"></div></div>
+            <div class="sec-block"><div class="sec-label">History</div><div class="hist" data-hist><div><svg class="ic ic-sm ic-muted"><use href="#i-user"/></svg><span>Today 13:52 · Written by you</span></div></div></div>
+          </div>
+
+          <div class="detail-col hide" data-detail="stack">
+            <div class="sheet-head">
+              <div class="f-headmain">
+                <h2 class="sheet-title" data-ed>Verbose Express stack trace</h2>
+                <p class="sheet-sub f-sub"><span class="sev sev-low only-view"><svg class="ic ic-sm"><use href="#i-bars-low"/></svg><span data-sev>Low</span></span><select class="field-select only-edit" aria-label="Severity" data-sevsel><option>Critical</option><option>High</option><option>Medium</option><option selected>Low</option><option>Info</option></select><span class="sev"><svg class="ic ic-sm"><use href="#i-question"/></svg>Needs check</span><span>CWE-209</span></p>
+              </div>
+              <div class="demo-controls only-view">
+                <button type="button" class="pbtn hide" data-all-findings>All findings</button>
+                <select class="field-select" aria-label="Progress"><option>Open</option><option>Fixed</option><option>Accepted risk</option></select>
+                <button type="button" class="pbtn" data-edit><svg class="ic ic-sm"><use href="#i-pencil"/></svg>Edit</button>
+                <button type="button" class="pbtn pbtn-primary" data-retest><svg class="ic ic-sm"><use href="#i-reload"/></svg>Verify now</button>
+                <button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="finding-stack"><svg class="ic"><use href="#i-more"/></svg></button>
+              </div>
+              <div class="demo-controls only-edit">
+                <button type="button" class="pbtn" data-edit-cancel>Cancel</button>
+                <button type="button" class="pbtn pbtn-primary" data-edit-save>Save</button>
+              </div>
             </div>
+            <div class="sec-block"><div class="sec-label">Summary</div><div data-ed>Sending broken JSON to POST /api/v2/checkout returned an error that shows internal file paths under /srv/app/routes/checkout.js.</div></div>
             <div class="sec-block">
-              <div class="sec-label">Captured Response</div>
+              <div class="sec-label sec-split"><span>Response</span><button type="button" class="artifact-link" data-open-http="checkout"><svg class="ic ic-sm"><use href="#i-http"/></svg>Open in HTTP</button></div>
               <pre class="proof-code">HTTP/1.1 500 Internal Server Error
 SyntaxError: Unexpected token } in JSON at position 14
     at JSON.parse (&lt;anonymous&gt;)
-    at /srv/app/routes/checkout.js:42:19</pre>
+    at /srv/app/routes/checkout.js:42:19</pre>            </div>
+            <div class="sec-block"><div class="sec-label">How to fix</div><div data-ed data-ph="Not written yet"></div></div>
+            <div class="sec-block"><div class="sec-label">History</div><div class="hist" data-hist><div><svg class="ic ic-sm ic-muted"><use href="#i-spark"/></svg><span>Today 14:02 · Found by the agent</span></div></div></div>
+          </div>
+
+          <div class="detail-col hide" data-detail="new">
+            <div class="sheet-head">
+              <div class="f-headmain">
+                <h2 class="sheet-title" data-ed data-ph="Short title"></h2>
+                <p class="sheet-sub f-sub"><span class="sev sev-low only-view"><svg class="ic ic-sm"><use href="#i-bars-low"/></svg><span data-sev>Low</span></span><select class="field-select only-edit" aria-label="Severity" data-sevsel><option>Critical</option><option>High</option><option>Medium</option><option selected>Low</option><option>Info</option></select><span class="sev"><svg class="ic ic-sm"><use href="#i-user"/></svg>Confirmed by you</span></p>
+              </div>
+              <div class="demo-controls only-view">
+                <button type="button" class="pbtn hide" data-all-findings>All findings</button>
+                <select class="field-select" aria-label="Progress"><option>Open</option><option>Fixed</option><option>Accepted risk</option></select>
+                <button type="button" class="pbtn" data-edit><svg class="ic ic-sm"><use href="#i-pencil"/></svg>Edit</button>
+                <button type="button" class="pbtn pbtn-primary" data-retest><svg class="ic ic-sm"><use href="#i-reload"/></svg>Retest</button>
+                <button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="finding-new"><svg class="ic"><use href="#i-more"/></svg></button>
+              </div>
+              <div class="demo-controls only-edit">
+                <button type="button" class="pbtn" data-edit-cancel>Cancel</button>
+                <button type="button" class="pbtn pbtn-primary" data-edit-save>Save</button>
+              </div>
             </div>
+            <div class="sec-block"><div class="sec-label">Summary</div><div data-ed data-ph="What did you find, and what can someone do with it?"></div></div>
+            <div class="sec-block"><div class="sec-label">Proof</div><div><button type="button" class="pbtn"><svg class="ic ic-sm"><use href="#i-clip"/></svg>Attach a request, screenshot or file</button></div></div>
+            <div class="sec-block"><div class="sec-label">How to fix</div><div data-ed data-ph="How should the team fix it?"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- REPORT -->
+      <div class="center hide" id="view-report">
+        <div class="split-view">
+          <div class="list-col rep-opts">
+            <div class="pane-bar"><strong>Report</strong><button type="button" class="pbtn" data-nav="findings"><svg class="ic ic-sm"><use href="#i-back"/></svg>Findings</button></div>
+            <div class="rep-list">
+              <div class="setting-row"><span class="sr-name">Summary</span><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Summary" data-rep="summary"></button></div>
+              <div class="setting-row"><span class="sr-name">Scope and dates</span><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Scope and dates" data-rep="scope"></button></div>
+              <div class="setting-row"><span class="sr-name">What was tested</span><button type="button" class="switch" role="switch" aria-checked="true" aria-label="What was tested" data-rep="coverage"></button></div>
+              <div class="setting-row"><span class="sr-name">Findings</span><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Findings" data-rep="findings"></button></div>
+              <div class="setting-row"><span class="sr-name">Retest results</span><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Retest results" data-rep="retests"></button></div>
+              <div class="setting-row"><span class="sr-name">Full requests</span><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Full requests" data-rep="requests"></button></div>
+            </div>
+            <div class="rep-foot"><div class="st-idle">3 secrets and 4 personal details will be hidden.</div><div class="demo-controls"><button type="button" class="pbtn pbtn-primary">Save PDF</button><button type="button" class="pbtn">Save Markdown</button></div></div>
+          </div>
+          <div class="detail-col rep-stage">
+            <article class="rep-page">
+              <h2>Acme Staging: security test</h2>
+              <section data-rep-sec="summary"><h3>Summary</h3><p>One serious problem was confirmed: any signed-in customer can read another customer’s orders. One smaller issue still needs a check.</p></section>
+              <section data-rep-sec="scope"><h3>Scope and dates</h3><p>*.staging.acme.test and 10.10.14.0/24, tested 26–27 December 2026. Not tested by agreement: payments.acme.test and /admin/delete/*.</p></section>
+              <section data-rep-sec="coverage"><h3>What was tested</h3><p>15 of 32 endpoints, as User A and User B. 13 showed no problems in the tests listed. 1 couldn’t be tested because the Admin login was signed out. <strong>16 were not tested.</strong></p></section>
+              <section data-rep-sec="findings"><h3>Findings</h3><p><strong>IDOR on Order Details API</strong> · High · Confirmed</p><p>User B could open an order owned by User A by changing the order number.</p><p id="repDup"><strong>Orders API returns other users’ data</strong> · High · Confirmed by the tester</p><p><strong>Verbose Express stack trace</strong> · Low · Needs check</p></section>
+              <section data-rep-sec="retests"><h3>Retest results</h3><p>No fixes have been retested yet.</p></section>
+              <section data-rep-sec="requests" class="hide"><h3>Full requests</h3><p>GET /api/v2/orders/104 with the User B login, secrets hidden.</p></section>
+            </article>
           </div>
         </div>
       </div>
@@ -1955,52 +2283,43 @@ SyntaxError: Unexpected token } in JSON at position 14
             <div class="sheet-head">
               <div>
                 <h2 class="sheet-title">Files &amp; Logins</h2>
-                <p class="sheet-sub">Isolated workspace data for Acme Staging — never shared with other engagements.</p>
+                <p class="sheet-sub">Only for Acme Staging, never shared with other engagements.</p>
               </div>
-              <button type="button" class="pbtn pbtn-primary"><svg class="ic ic-sm"><use href="#i-clip"/></svg>Upload file</button>
-            </div>
-
-            <div class="stat-strip">
-              <div><div class="stat-val">2</div><div class="stat-k">Hosts</div></div>
-              <div><div class="stat-val">32</div><div class="stat-k">Endpoints</div></div>
-              <div><div class="stat-val">2</div><div class="stat-k">Saved logins</div></div>
-              <div><div class="stat-val">2</div><div class="stat-k">Files &amp; VPN</div></div>
+              <button type="button" class="pbtn pbtn-primary" id="assetAdd"><svg class="ic ic-sm"><use href="#i-plus"/></svg><span>Add login</span></button>
             </div>
 
             <div class="data-tabs">
-              <button type="button" class="dtab active" data-dtab="logins">Credentials (2)</button>
-              <button type="button" class="dtab" data-dtab="files">Files &amp; VPN (2)</button>
-              <button type="button" class="dtab" data-dtab="hosts">Discovered Hosts (2)</button>
+              <button type="button" class="dtab active" data-dtab="logins">Logins (3)</button>
+              <button type="button" class="dtab" data-dtab="files">Files &amp; VPN (3)</button>
             </div>
 
             <div class="data-list" id="dtab-logins">
-              <div class="drow">
-                <div class="drow-left"><svg class="ic ic-amber"><use href="#i-key"/></svg><div><div class="drow-name">User A (Standard)</div><div class="drow-sub">user_a@acme.test · OS Keychain · Visible locally, scrubbed for cloud AI &amp; export</div></div></div>
-                <button type="button" class="pbtn row-act" aria-label="Show User A login" title="Show User A login" ><svg class="ic"><use href="#i-eye"/></svg></button>
+              <div class="drow" id="login-a">
+                <div class="drow-left"><span class="st st-quiet" role="img" aria-label="Working" data-tip="Working"><svg class="ic"><use href="#i-check"/></svg></span><div><div class="drow-name">User A</div><div class="drow-sub">user_a@acme.test · Working, checked 2 min ago</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn row-act" aria-label="Check User A now" title="Check User A now" data-check="a"><svg class="ic"><use href="#i-reload"/></svg></button><button type="button" class="pbtn row-act" aria-label="Show User A login" title="Show User A login" ><svg class="ic"><use href="#i-eye"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="login-a"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
-              <div class="drow">
-                <div class="drow-left"><svg class="ic ic-amber"><use href="#i-key"/></svg><div><div class="drow-name">User B (Standard)</div><div class="drow-sub">user_b@acme.test · OS Keychain · Used for access control tests</div></div></div>
-                <button type="button" class="pbtn row-act" aria-label="Show User B login" title="Show User B login" ><svg class="ic"><use href="#i-eye"/></svg></button>
+              <div class="drow" id="login-b">
+                <div class="drow-left"><span class="st st-quiet" role="img" aria-label="Working" data-tip="Working"><svg class="ic"><use href="#i-check"/></svg></span><div><div class="drow-name">User B</div><div class="drow-sub">user_b@acme.test · Working, renews itself in 6 min</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn row-act" aria-label="Check User B now" title="Check User B now" data-check="b"><svg class="ic"><use href="#i-reload"/></svg></button><button type="button" class="pbtn row-act" aria-label="Show User B login" title="Show User B login" ><svg class="ic"><use href="#i-eye"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="login-b"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
+              <div class="drow" id="login-admin">
+                <div class="drow-left"><span class="st st-warn" role="img" aria-label="Needs you to sign in" data-tip="Needs you to sign in"><svg class="ic"><use href="#i-key"/></svg></span><div><div class="drow-name">Admin</div><div class="drow-sub">admin@acme.test · Signed out, asks for a code</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn pbtn-primary" data-signin>Sign in</button><button type="button" class="pbtn row-act" aria-label="Show Admin login" title="Show Admin login" ><svg class="ic"><use href="#i-eye"/></svg></button><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="login-admin"><svg class="ic"><use href="#i-more"/></svg></button></div>
+              </div>
+              <div class="hint">Rift checks each login with <code>GET /api/v2/users/me</code> before and after a test that needs it. If a login has stopped working, the test counts as <strong>Couldn’t test</strong>, not as safe. Logins stay on this computer and are hidden from cloud AI and reports.</div>
             </div>
 
             <div class="data-list hide" id="dtab-files">
               <div class="drow">
-                <div class="drow-left"><svg class="ic ic-blue"><use href="#i-file"/></svg><div><div class="drow-name">openapi.yaml</div><div class="drow-sub">48 KB · Imported 32 routes into Recon Plan</div></div></div>
-                <span class="mono">/uploads/openapi.yaml</span>
+                <div class="drow-left"><svg class="ic"><use href="#i-file"/></svg><div><div class="drow-name">openapi.yaml</div><div class="drow-sub">48 KB · 32 endpoints added to Targets</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn row-act" aria-label="Related items" title="Related items" data-rel="hosts"><svg class="ic"><use href="#i-more"/></svg></button></div>
               </div>
               <div class="drow">
-                <div class="drow-left"><svg class="ic ic-blue"><use href="#i-lock"/></svg><div><div class="drow-name">staging.ovpn</div><div class="drow-sub">OpenVPN profile · Connected inside container (tun0)</div></div></div>
-                <span class="st " role="img" aria-label="Connected" data-tip="Connected"><svg class="ic"><use href="#i-check"/></svg></span>
-              </div>
-            </div>
-
-            <div class="data-list hide" id="dtab-hosts">
-              <div class="drow">
-                <div class="drow-left"><span class="st " role="img" aria-label="In scope" data-tip="In scope"><svg class="ic"><use href="#i-shield"/></svg></span><div><div class="drow-name">api.staging.acme.test</div><div class="drow-sub">Port 443 · Express / Node · 32 endpoints</div></div></div>
+                <div class="drow-left"><svg class="ic"><use href="#i-file"/></svg><div><div class="drow-name">burp-export.xml</div><div class="drow-sub">6.1 MB · 214 requests added to HTTP, 9 outside your scope can’t be sent</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn row-act" aria-label="Open in HTTP" title="Open in HTTP" data-jump="http"><svg class="ic"><use href="#i-http"/></svg></button></div>
               </div>
               <div class="drow">
-                <div class="drow-left"><span class="st " role="img" aria-label="In scope" data-tip="In scope"><svg class="ic"><use href="#i-shield"/></svg></span><div><div class="drow-name">app.staging.acme.test</div><div class="drow-sub">Port 443 · Angular SPA</div></div></div>
+                <div class="drow-left"><span class="st st-quiet" role="img" aria-label="Connected" data-tip="Connected"><svg class="ic"><use href="#i-check"/></svg></span><div><div class="drow-name">staging.ovpn</div><div class="drow-sub">VPN · Connected inside the container</div></div></div>
               </div>
             </div>
           </div>
@@ -2038,8 +2357,12 @@ SyntaxError: Unexpected token } in JSON at position 14
                 </div>
               </div>
               <div class="setting-row">
-                <div class="sr-info"><div class="sr-name">Speed limit</div><div class="sr-desc">Maximum requests per second across all tools.</div></div>
+                <div class="sr-info"><div class="sr-name">Speed limit</div><div class="sr-desc">Shared by everything in this engagement; extra requests wait in the queue. Commands you type that skip the proxy aren’t slowed down.</div></div>
                 <div class="sr-ctrl"><input type="text" class="field-sm" value="15 req/s" aria-label="Speed limit" data-dirty></div>
+              </div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Testing hours</div><div class="sr-desc">In your time (17:00 to 01:00 UTC). You get a warning 10 minutes before the end, then running scans pause.</div></div>
+                <div class="sr-ctrl"><input type="text" class="field-sm field-time" value="22:00" aria-label="Start" data-dirty><span class="st-idle">to</span><input type="text" class="field-sm field-time" value="06:00" aria-label="End" data-dirty></div>
               </div>
             </div>
 
@@ -2081,8 +2404,8 @@ SyntaxError: Unexpected token } in JSON at position 14
                 </div>
               </div>
               <div class="setting-row">
-                <div class="sr-info"><div class="sr-name">Local AI only</div><div class="sr-desc">Keep 100% of traffic off cloud AI providers.</div></div>
-                <div class="sr-ctrl"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Local AI only" data-switch></button></div>
+                <div class="sr-info"><div class="sr-name">Local AI only</div><div class="sr-desc">Only use models that run on your own devices. Orbit counts as cloud when it passes requests to a cloud provider.</div></div>
+                <div class="sr-ctrl"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="Local AI only" id="localOnly"></button></div>
               </div>
               <div class="setting-row">
                 <div class="sr-info"><div class="sr-name">Auto-pause limit</div><div class="sr-desc">Pause Autonomous runs if spend or steps reach this limit.</div></div>
@@ -2091,6 +2414,28 @@ SyntaxError: Unexpected token } in JSON at position 14
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- AI ACTIVITY -->
+      <div class="center hide" id="view-activity">
+        <div class="sheet"><div class="sheet-inner">
+          <div class="sheet-head"><div><h2 class="sheet-title">AI activity</h2><p class="sheet-sub">Every AI call in Acme Staging, what it was for and what it cost.</p></div><div class="demo-controls"><button type="button" class="pbtn" data-nav="chat"><svg class="ic ic-sm"><use href="#i-back"/></svg>Chat</button></div></div>
+          <div class="stat-strip">
+            <div><div class="stat-val">$0.52</div><div class="stat-k">Spent, plus 1 unknown</div></div>
+            <div><div class="stat-val">57</div><div class="stat-k">Calls</div></div>
+            <div><div class="stat-val">93%</div><div class="stat-k">Input from cache</div></div>
+            <div><div class="stat-val">1</div><div class="stat-k">Failed</div></div>
+          </div>
+          <div class="at">
+            <div class="at-row at-head"><span></span><span>For</span><span>Model</span><span class="num">Input</span><span class="num">Cached</span><span class="num">Output</span><span class="num">Cost</span><span class="num">Time</span></div>
+            <button type="button" class="at-row" title="Open what this call led to" data-nav="chat"><span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span><span>Verify a finding</span><span class="at-dim">GPT-6 Luna</span><span class="num">12.4k</span><span class="num">96%</span><span class="num">214</span><span class="num">$0.004</span><span class="num at-dim">14:20:41</span></button>
+            <button type="button" class="at-row" title="Open what this call led to" data-nav="chat"><span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span><span>Choose the next test</span><span class="at-dim">GPT-6 Luna</span><span class="num">11.9k</span><span class="num">95%</span><span class="num">381</span><span class="num">$0.004</span><span class="num at-dim">14:20:18</span></button>
+            <button type="button" class="at-row" title="Open what this call led to" data-nav="chat"><span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span><span>Read a web page safely</span><span class="at-dim">Qwen4 30B</span><span class="num">3.1k</span><span class="num">0%</span><span class="num">120</span><span class="num">Free</span><span class="num at-dim">14:19:52</span></button>
+            <button type="button" class="at-row" title="Open what this call led to" data-nav="chat"><span class="st st-quiet" role="img" aria-label="Connection lost, tried again" data-tip="Connection lost, tried again"><svg class="ic"><use href="#i-cant"/></svg></span><span>Choose the next test</span><span class="at-dim">GPT-6 Luna</span><span class="num">11.2k</span><span class="num">–</span><span class="num">–</span><span class="num">Unknown</span><span class="num at-dim">14:19:30</span></button>
+            <button type="button" class="at-row" title="Open what this call led to" data-nav="chat"><span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span><span>Reply in Chat</span><span class="at-dim">GPT-6 Luna</span><span class="num">10.8k</span><span class="num">94%</span><span class="num">502</span><span class="num">$0.005</span><span class="num at-dim">14:18:57</span></button>
+            <button type="button" class="at-row" title="Open what this call led to" data-nav="chat"><span class="st st-quiet" role="img" aria-label="Done" data-tip="Done"><svg class="ic"><use href="#i-check"/></svg></span><span>Reply in Chat</span><span class="at-dim">GPT-6 Luna</span><span class="num">9.7k</span><span class="num">0%</span><span class="num">640</span><span class="num">$0.019</span><span class="num at-dim">14:18:02</span></button>
+          </div>
+        </div></div>
       </div>
 
       <!-- 7. TOOLS (8 individual rows with independent permission tiers) -->
@@ -2181,9 +2526,12 @@ SyntaxError: Unexpected token } in JSON at position 14
         <div class="sheet"><div class="sheet-inner">
           <div class="sheet-head"><div><h2 class="sheet-title">Guides</h2><p class="sheet-sub">Short references for the workbench and common tests.</p></div></div>
           <div>
-            <details class="guide" open><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>What the icons mean</summary><div class="icon-key"><span><svg class="ic"><use href="#i-check"/></svg>Done, ready or confirmed</span><span><svg class="ic"><use href="#i-run"/></svg>Running now</span><span><svg class="ic"><use href="#i-circle"/></svg>Queued</span><span><svg class="ic"><use href="#i-lock"/></svg>Needs your approval, or asks every time</span><span><svg class="ic"><use href="#i-question"/></svg>Needs a check, or asks first</span><span><svg class="ic"><use href="#i-bolt"/></svg>Runs automatically</span><span><svg class="ic"><use href="#i-blocked"/></svg>Blocked or denied</span><span><svg class="ic"><use href="#i-flag"/></svg>Finding</span><span><svg class="ic"><use href="#i-bars-high"/></svg>High severity</span><span><svg class="ic"><use href="#i-bars-low"/></svg>Low severity</span><span><svg class="ic"><use href="#i-shield"/></svg>In scope</span><span><svg class="ic"><use href="#i-download"/></svg>Not downloaded</span></div></details>
+            <details class="guide" open><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>What the icons mean</summary><div class="icon-key"><span><svg class="ic"><use href="#i-check"/></svg>Done, ready or confirmed</span><span><svg class="ic"><use href="#i-run"/></svg>Running now</span><span><svg class="ic"><use href="#i-circle"/></svg>Queued</span><span><svg class="ic"><use href="#i-lock"/></svg>Needs your approval, or asks every time</span><span><svg class="ic"><use href="#i-question"/></svg>Needs a check, or asks first</span><span><svg class="ic"><use href="#i-cant"/></svg>Couldn’t test, or failed</span><span><svg class="ic"><use href="#i-key"/></svg>Needs a sign-in</span><span><svg class="ic"><use href="#i-user"/></svg>Written or confirmed by you</span><span><svg class="ic"><use href="#i-bolt"/></svg>Runs automatically</span><span><svg class="ic"><use href="#i-blocked"/></svg>Blocked or denied</span><span><svg class="ic"><use href="#i-flag"/></svg>Finding</span><span><svg class="ic"><use href="#i-bars-high"/></svg>High severity</span><span><svg class="ic"><use href="#i-bars-low"/></svg>Low severity</span><span><svg class="ic"><use href="#i-shield"/></svg>In scope</span><span><svg class="ic"><use href="#i-download"/></svg>Not downloaded</span></div></details>
             <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Scope &amp; Rules</summary><p>Only allowed targets can receive traffic. Do-not-touch entries always win, including on redirects. A blocked request is never sent.</p></details>
             <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Permission Gate</summary><p>Allow once covers a single command. Allow in this engagement and Allow always (in scope) stay active until you revoke them in Scope &amp; Rules.</p></details>
+            <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Queue and speed limit</summary><p>Everything that sends traffic goes through one queue. Scans run one at a time so the total stays within your speed limit. You can change the order, remove an item, or run a web scan alongside another; they then share the limit.</p></details>
+            <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Holding a request</summary><p>Turn on Hold in HTTP and requests from the browser stop before they are sent. For example, you click Pay, Rift stops the request, you change the price, and then send it on to see whether the server notices. Turn Hold off and everything flows as usual.</p></details>
+            <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>When a login stops working</summary><p>An expired login gets “denied” for everything, which looks the same as a secure app. Rift checks the login before and after each test, and marks the result as Couldn’t test if it had stopped working.</p></details>
             <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Testing for IDOR with two accounts</summary><p>Sign in as two users, request an object owned by the first, then replay it with the second user's session. Matching data in the second response means ownership is not checked.</p></details>
             <details class="guide"><summary><svg class="ic ic-sm chev"><use href="#i-chev"/></svg>Pivoting</summary><p>Route traffic through a host you already control to reach an internal subnet. The internal subnet must be in scope too.</p></details>
           </div>
@@ -2214,6 +2562,36 @@ SyntaxError: Unexpected token } in JSON at position 14
                 <div class="sr-ctrl"><div class="seg" id="setModeSeg"><button type="button" class="seg-b" data-appearance="system">Follow system</button><button type="button" class="seg-b active" data-appearance="dark">Dark</button><button type="button" class="seg-b" data-appearance="light">Light</button></div></div>
               </div>
           </div>
+          <div class="sec-block"><div class="sec-label sec-split"><span>AI connections</span><button type="button" class="pbtn" id="addConnBtn" aria-expanded="false"><svg class="ic ic-sm"><use href="#i-plus"/></svg>Add connection</button></div>
+            <div class="conn-form hide" id="connForm">
+              <label>Type<select class="field-select conn-in" id="connKind"><option>Orbit</option><option>OpenRouter</option><option>Other cloud provider</option><option>Own server</option></select></label>
+              <label>Address<input type="text" class="field-in" id="connAddr" value="http://localhost:8768"></label>
+              <label>Key<input type="password" class="field-in" placeholder="Paste the key from Orbit" id="connKey" autocomplete="off"></label>
+              <label>Format<select class="field-select conn-in"><option>Auto, for each model</option><option>OpenAI Chat Completions</option><option>OpenAI Responses</option><option>Anthropic Messages</option></select></label>
+              <label id="connWhereRow">Models run<select class="field-select conn-in" id="connWhere"><option>In the cloud</option><option>On my own device</option></select></label>
+              <div class="demo-controls"><button type="button" class="pbtn pbtn-primary">Load models</button><button type="button" class="pbtn" id="connCancel">Cancel</button></div>
+            </div>
+            <div class="data-list">
+              <div class="drow">
+                <div class="drow-left"><span class="st st-quiet" role="img" aria-label="Connected" data-tip="Connected"><svg class="ic"><use href="#i-check"/></svg></span><div><div class="drow-name">Orbit</div><div class="drow-sub">14 models · On this Mac, passes requests to cloud providers</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn row-act" aria-label="Load models again from Orbit" title="Load models again from Orbit" ><svg class="ic"><use href="#i-reload"/></svg></button><button type="button" class="pbtn row-act" aria-label="Edit Orbit" title="Edit Orbit" ><svg class="ic"><use href="#i-pencil"/></svg></button></div>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st st-quiet" role="img" aria-label="Connected" data-tip="Connected"><svg class="ic"><use href="#i-check"/></svg></span><div><div class="drow-name">OpenRouter</div><div class="drow-sub">6 models chosen · Cloud</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn row-act" aria-label="Load models again from OpenRouter" title="Load models again from OpenRouter" ><svg class="ic"><use href="#i-reload"/></svg></button><button type="button" class="pbtn row-act" aria-label="Edit OpenRouter" title="Edit OpenRouter" ><svg class="ic"><use href="#i-pencil"/></svg></button></div>
+              </div>
+              <div class="drow">
+                <div class="drow-left"><span class="st st-quiet" role="img" aria-label="Connected" data-tip="Connected"><svg class="ic"><use href="#i-check"/></svg></span><div><div class="drow-name">Ollama</div><div class="drow-sub">2 models · Run on this computer</div></div></div>
+                <div class="row-acts"><button type="button" class="pbtn row-act" aria-label="Load models again from Ollama" title="Load models again from Ollama" ><svg class="ic"><use href="#i-reload"/></svg></button><button type="button" class="pbtn row-act" aria-label="Edit Ollama" title="Edit Ollama" ><svg class="ic"><use href="#i-pencil"/></svg></button></div>
+              </div>
+            </div>
+          </div>
+          <div class="sec-block"><div class="sec-label">Alerts</div>
+              <div class="setting-row">
+                <div class="sr-info"><div class="sr-name">Desktop alerts</div><div class="sr-desc">When Rift needs an approval or a sign-in and you’re in another app. Never shows target data.</div></div>
+                <div class="sr-ctrl"><button type="button" class="switch" role="switch" aria-checked="true" aria-label="Desktop alerts" data-switch></button></div>
+              </div>
+          </div>
           <div class="sec-block"><div class="sec-label">Runtime &amp; security</div>
               <div class="setting-row">
                 <div class="sr-info"><div class="sr-name">Default container</div><div class="sr-desc">Used when you create an engagement.</div></div>
@@ -2242,6 +2620,7 @@ SyntaxError: Unexpected token } in JSON at position 14
           <button type="button" class="pane-tab" data-surface="browser" title="Live Browser" aria-pressed="false"><svg class="ic ic-sm"><use href="#i-globe"/></svg>Browser</button>
           <button type="button" class="pane-tab" data-surface="http" title="HTTP Inspector &amp; Repeater" aria-pressed="false"><svg class="ic ic-sm"><use href="#i-http"/></svg>HTTP</button>
           <button type="button" class="pane-tab" data-surface="graph" title="Attack &amp; Pivot Graph" aria-pressed="false"><svg class="ic ic-sm"><use href="#i-graph"/></svg>Graph</button>
+          <button type="button" class="icon-btn pane-full-btn" id="paneFull" title="Use the full width" aria-label="Use the full width" aria-pressed="false"><svg class="ic"><use href="#i-expand"/></svg></button>
         </div>
         <div class="side-body">
           <!-- TERMINAL -->
@@ -2284,9 +2663,9 @@ SyntaxError: Unexpected token } in JSON at position 14
             </div>
             <div class="browser-canvas">
               <div class="site-sheet">
-                <div class="site-title">Acme Staging · Orders</div>
-                <div class="site-field">Signed in as user_b@acme.test</div>
-                <div class="site-field">Viewing Order #104 (Owner: user_a)</div>
+                <div class="site-title" id="siteTitle">Acme Staging · Orders</div>
+                <div class="site-field" id="siteLine1">Signed in as user_b@acme.test</div>
+                <div class="site-field" id="siteLine2">Viewing Order #104 (Owner: user_a)</div>
                 <div><button type="button" class="pbtn">Capture screenshot</button></div>
               </div>
             </div>
@@ -2295,31 +2674,36 @@ SyntaxError: Unexpected token } in JSON at position 14
           <!-- HTTP INSPECTOR + REPEATER -->
           <div class="pane-v" id="pv-http">
             <div class="pane-bar">
-              <span>3 requests</span>
-              <div class="demo-controls">
-                <button type="button" class="pbtn" data-nav="findings">Save finding</button>
-                <button type="button" class="pbtn pbtn-primary"><svg class="ic ic-sm"><use href="#i-play"/></svg>Replay</button>
+              <span class="h-clip" id="httpCount">218 requests</span>
+              <div class="demo-controls http-acts">
+                <button type="button" class="icon-btn" id="holdBtn" aria-pressed="false" aria-label="Hold requests" title="Hold requests from the browser so you can change them first"><svg class="ic"><use href="#i-hand"/></svg></button>
+                <div class="pop-wrap"><button type="button" class="icon-btn" id="togetherBtn" aria-expanded="false" aria-label="Send several at once" title="Send several at once"><svg class="ic"><use href="#i-together"/></svg></button>
+                  <div class="pop together-pop hide" id="togetherPop"><strong>Send several at once</strong><label class="run-in">Copies of this request <input type="text" class="field-sm field-time" value="10" id="togetherN" inputmode="numeric" aria-label="Copies"></label><span class="st-idle">Shows whether something that should work once can be used twice. This briefly goes over your 15 req/s limit, then the queue waits to even it out.</span><div><button type="button" class="pbtn pbtn-primary" id="togetherGo">Send 10 at once</button></div></div></div>
+                <button type="button" class="icon-btn" id="saveFindingBtn" aria-label="Save as finding" title="Save as finding"><svg class="ic"><use href="#i-flag"/></svg></button>
+                <button type="button" class="icon-btn" data-rel="http" aria-label="Related items" title="Related items"><svg class="ic"><use href="#i-more"/></svg></button>
+                <button type="button" class="pbtn pbtn-primary" id="httpSend">Send</button>
               </div>
             </div>
-            <div class="http-filter">
-              <input type="text" class="http-filter-in" placeholder="Filter: host:api.staging status:200 method:GET" aria-label="Filter HTTP requests">
+            <div class="held hide" id="heldBar" role="status"><span class="banner-text"><svg class="ic"><use href="#i-hand"/></svg><span>Held before sending. Change it below if you like.</span></span><span class="demo-controls"><button type="button" class="pbtn pbtn-primary" id="heldSend">Send on</button><button type="button" class="pbtn" id="heldDrop">Drop</button></span></div>
+            <div class="http-main">
+              <div class="http-left">
+                <div class="http-filter">
+                  <input type="text" class="http-filter-in" placeholder="Filter: host:api.staging status:200 method:GET" aria-label="Filter HTTP requests">
+                  <button type="button" class="icon-btn" title="Import from Burp, HAR or Postman" aria-label="Import from Burp, HAR or Postman"><svg class="ic"><use href="#i-download"/></svg></button>
+                </div>
+                <div class="http-table">
+                  <div class="hrow hrow-head"><span>Type</span><span>Host</span><span>Path</span><span>Code</span><span>Size</span></div>
+                  <button type="button" class="hrow" data-http="login"><span>POST</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/auth/login</span><span>200</span><span>1.2k</span></button>
+                  <button type="button" class="hrow" data-http="own"><span>GET</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/orders/209</span><span>200</span><span>842b</span></button>
+                  <button type="button" class="hrow sel" data-http="idor"><span>GET</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/orders/104</span><span>200</span><span>856b</span></button>
+                  <button type="button" class="hrow" data-http="checkout"><span>POST</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/checkout</span><span>200</span><span>310b</span></button>
+                </div>
+              </div>
+              <div class="http-split">
+                <div class="http-half"><div class="http-h"><span>Request</span><span>As User B</span></div><textarea class="http-raw" id="httpReq" spellcheck="false" aria-label="Request"></textarea></div>
+                <div class="http-half"><div class="http-h"><span>Response</span><span id="httpResMeta"></span></div><pre class="http-raw" id="httpRes"></pre></div>
+              </div>
             </div>
-            <div class="http-table">
-              <div class="hrow hrow-head"><span>Mtd</span><span>Host</span><span>Path</span><span>Code</span><span>Size</span></div>
-              <button type="button" class="hrow" data-http="login"><span class="m-post">POST</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/auth/login</span><span>200</span><span>1.2k</span></button>
-              <button type="button" class="hrow" data-http="own"><span class="m-get">GET</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/orders/209</span><span>200</span><span>842b</span></button>
-              <button type="button" class="hrow sel" data-http="idor"><span class="m-get">GET</span><span class="h-clip">api.staging</span><span class="h-clip">/api/v2/orders/104</span><span>200</span><span>856b</span></button>
-            </div>
-            <pre class="http-raw" id="httpRawView">GET /api/v2/orders/104 HTTP/1.1
-Host: api.staging.acme.test
-Authorization: Bearer eyJhbGciOi... (local view)
-
-HTTP/1.1 200 OK · 41 ms · Diff vs #209
-&#123;
-  "order_id": 104,
-  "owner": "user_a@acme.test",
-  "total": "$142.00"
-&#125;</pre>
           </div>
 
           <!-- ATTACK MAP (Full Hostname + Strong Edge Contrast) -->
@@ -2404,8 +2788,12 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
       empty: ['No findings yet', 'Confirmed issues and ones that need a check will show up here.', 'Open plan'],
       error: ["Couldn't open findings", 'Your saved findings are still on this computer.', 'Try again']
     },
+    targets: {
+      empty: ['No targets yet', 'Import an OpenAPI, Postman, HAR or Burp file, or run host discovery from the plan.', 'Open plan'],
+      error: ["Couldn't open targets", 'Your saved results are still on this computer.', 'Try again']
+    },
     assets: {
-      empty: ['No files, logins or hosts yet', 'Upload an OpenAPI file or run host discovery from the plan.', 'Upload file'],
+      empty: ['No files or logins yet', 'Add two test logins to check whether one user can see the other’s data.', 'Add login'],
       error: ["Couldn't open files and logins", 'Nothing was changed or deleted.', 'Try again']
     }
   };
@@ -2503,12 +2891,16 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
   setRail(narrow.matches);
   sbToggle.addEventListener('click', function(){ setRail(!sidebar.classList.contains('rail')); });
 
-  const views = ['setup','plan','chat','findings','assets','scope','tools','labs','guides','settings'];
-  const engViews = new Set(['plan','chat','findings','assets','scope']);
+  const views = ['setup','plan','targets','chat','findings','report','assets','scope','activity','tools','labs','guides','settings'];
+  const engViews = new Set(['plan','targets','chat','findings','report','assets','scope','activity']);
+  const partOf = {report: 'findings', activity: 'chat'};
   const pageNames = {
     setup: 'New engagement',
     plan: 'Plan & checklist',
+    targets: 'Targets',
     chat: 'Chat',
+    report: 'Report',
+    activity: 'AI activity',
     findings: 'Findings',
     assets: 'Files & logins',
     scope: 'Scope & rules',
@@ -2526,22 +2918,23 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
   const scopeWrap = $('scopeWrap');
   const sbEngAcme = document.getElementById('sbEngAcme');
   const findingsListCol = document.getElementById('findingsListCol');
-  const showAllFindingsBtn = document.getElementById('showAllFindingsBtn');
+  const allFindingsBtns = document.querySelectorAll('[data-all-findings]');
   let activeView = 'plan';
   let activeTab = 'terminal';
 
   /* Live pane: some screens hide it for room, then it returns the way you left it */
-  const hidesPane = new Set(['setup','labs','findings','guides','settings']);
+  const hidesPane = new Set(['setup','labs','findings','report','activity','guides','settings']);
   let paneWanted = true;
   const small = matchMedia('(max-width:900px)');
   /* The title bar shows a waiting approval whenever the Permission Gate itself is out of sight */
   function syncWait(){
     const waiting = !$('permDock').classList.contains('hide');
-    const gateVisible = activeView === 'chat' && !(small.matches && body.classList.contains('pane-open'));
+    const gateVisible = activeView === 'chat' && !body.classList.contains('pane-full') && !(small.matches && body.classList.contains('pane-open'));
     $('waitChip').classList.toggle('hide', !waiting || gateVisible);
   }
   function showPane(open, remember){
     sidePanel.classList.toggle('closed', !open);
+    if(!open) setFull(false);
     body.classList.toggle('pane-open', open);
     if(remember && !hidesPane.has(activeView)) paneWanted = open;
     syncWait();
@@ -2549,11 +2942,22 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     syncFindingsSplit();
   }
 
+  /* Full width: the live pane takes the page area; the sidebar and everything typed stay */
+  const paneFull = $('paneFull');
+  function setFull(on){
+    body.classList.toggle('pane-full', on);
+    paneFull.setAttribute('aria-pressed', String(on));
+    setIcon(paneFull, on ? 'i-collapse' : 'i-expand', on ? 'Back to the side' : 'Use the full width');
+    paneFull.removeAttribute('title');
+    syncWait();
+  }
+  paneFull.addEventListener('click', function(){ setFull(!body.classList.contains('pane-full')); });
+
   function syncFindingsSplit(){
     const sideOpen = !sidePanel.classList.contains('closed');
     const compact = activeView === 'findings' && sideOpen;
     findingsListCol.classList.toggle('compact', compact);
-    showAllFindingsBtn.classList.toggle('hide', !compact);
+    allFindingsBtns.forEach(function(b){ b.classList.toggle('hide', !compact); });
   }
 
   function setView(name){
@@ -2565,7 +2969,9 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     tbEngName.classList.toggle('hide', !inEng);
     tbSep.classList.toggle('hide', !inEng);
     scopeWrap.classList.toggle('hide', !inEng);
-    stateSel.classList.toggle('hide', !['plan','findings','assets'].includes(name));
+    $('queueWrap').classList.toggle('hide', !inEng);
+    setFull(false);
+    stateSel.classList.toggle('hide', !['plan','targets','findings','assets'].includes(name));
     closePops();
     tbPageName.textContent = pageNames[name] || name;
 
@@ -2575,7 +2981,7 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     });
     document.querySelectorAll('.sidebar [data-nav]').forEach(function(el){
       if(el === sbEngAcme) return;
-      el.classList.toggle('active', el.getAttribute('data-nav') === name);
+      el.classList.toggle('active', el.getAttribute('data-nav') === (partOf[name] || name));
     });
     showPane(!hidesPane.has(name) && paneWanted && !small.matches, false);
   }
@@ -2586,9 +2992,7 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
   document.querySelectorAll('[data-nav]').forEach(function(el){
     el.addEventListener('click', function(){ setView(el.getAttribute('data-nav')); });
   });
-  showAllFindingsBtn.addEventListener('click', function(){
-    showPane(false, false);
-  });
+  allFindingsBtns.forEach(function(b){ b.addEventListener('click', function(){ showPane(false, false); }); });
 
   function selectTab(name, toggleIfSame){
     if(toggleIfSame && !sidePanel.classList.contains('closed') && activeTab === name){
@@ -2616,7 +3020,7 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     b.addEventListener('click', function(){ selectTab(b.getAttribute('data-surface'), false); });
   });
   document.querySelectorAll('[data-jump]').forEach(function(j){
-    j.addEventListener('click', function(){ selectTab(j.getAttribute('data-jump'), false); });
+    j.addEventListener('click', function(){ if(small.matches) closePops(); selectTab(j.getAttribute('data-jump'), false); });
   });
   sideToggle.addEventListener('click', function(){
     showPane(sidePanel.classList.contains('closed'), true);
@@ -2646,15 +3050,84 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     });
   });
 
-  /* Findings switching */
-  const fIdor = document.getElementById('findingDetailIdor');
-  const fStack = document.getElementById('findingDetailStack');
-  document.querySelectorAll('[data-finding]').forEach(function(row){
-    row.addEventListener('click', function(){
-      const k = row.getAttribute('data-finding');
-      document.querySelectorAll('[data-finding]').forEach(function(r){ r.classList.toggle('active', r === row); });
-      fIdor.classList.toggle('hide', k !== 'idor');
-      fStack.classList.toggle('hide', k !== 'stack');
+  /* Findings: choose, edit, merge, retest */
+  const details = document.querySelectorAll('[data-detail]');
+  function detailOf(k){ return document.querySelector('[data-detail="' + k + '"]'); }
+  function chooseFinding(k){
+    details.forEach(function(d){ d.classList.toggle('hide', d.dataset.detail !== k); });
+    document.querySelectorAll('[data-finding]').forEach(function(r){ r.classList.toggle('active', r.dataset.finding === k); });
+  }
+  function openFinding(k){ setView('findings'); chooseFinding(k); }
+  $('findingsListCol').addEventListener('click', function(e){
+    const row = e.target.closest('[data-finding]');
+    if(row) chooseFinding(row.dataset.finding);
+  });
+  function countFindings(){
+    const n = document.querySelectorAll('[data-finding]').length;
+    $('findingsTitle').textContent = 'Findings (' + n + ')';
+    $('findingsBadge').textContent = $('planFindings').textContent = n;
+  }
+  function addHistory(d, icon, text){
+    const box = d.querySelector('[data-hist]');
+    if(!box) return;
+    const row = document.createElement('div');
+    row.innerHTML = '<svg class="ic ic-sm ic-muted"><use href="#' + icon + '"/></svg><span></span>';
+    row.querySelector('span').textContent = text;
+    box.prepend(row);
+  }
+  function setEditing(d, on){
+    d.classList.toggle('editing', on);
+    d.querySelectorAll('[data-ed]').forEach(function(el){
+      if(on){ el.dataset.was = el.textContent; el.setAttribute('contenteditable', 'plaintext-only'); el.setAttribute('role', 'textbox'); }
+      else { el.removeAttribute('contenteditable'); el.removeAttribute('role'); }
+    });
+    if(on) d.querySelector('[data-ed]').focus();
+  }
+  details.forEach(function(d){
+    d.addEventListener('click', function(e){
+      if(e.target.closest('[data-edit]')) setEditing(d, true);
+      if(e.target.closest('[data-edit-cancel]')){
+        d.querySelectorAll('[data-ed]').forEach(function(el){ el.textContent = el.dataset.was; });
+        setEditing(d, false);
+        if(d.dataset.detail === 'new' && !document.querySelector('[data-finding="new"]')) chooseFinding('idor');
+      }
+      if(e.target.closest('[data-edit-save]')){
+        const sev = d.querySelector('[data-sevsel]').value, h = d.querySelector('h2'), name = h.textContent.trim() || 'Untitled finding';
+        h.textContent = name;
+        d.querySelector('[data-sev]').textContent = sev;
+        setEditing(d, false);
+        let row = document.querySelector('[data-finding="' + d.dataset.detail + '"]');
+        if(!row){
+          row = document.querySelector('[data-finding="stack"]').cloneNode(true);
+          row.dataset.finding = d.dataset.detail;
+          row.querySelector('.f-meta').textContent = 'Written by you';
+          setIcon(row.querySelector('.st'), 'i-user', 'Confirmed by you');
+          $('findingsListCol').appendChild(row);
+          countFindings(); chooseFinding(d.dataset.detail);
+        }
+        row.querySelector('.f-name').textContent = name;
+        row.querySelector('.sev').lastChild.textContent = sev;
+        addHistory(d, 'i-pencil', 'Just now · Edited by you');
+      }
+      const rt = e.target.closest('[data-retest]');
+      if(rt){ enqueue('Retest: ' + d.querySelector('h2').textContent, 'You'); addHistory(d, 'i-reload', 'Just now · Retest added to the queue. Checks User A and User B first'); }
+    });
+  });
+  $('newFindingBtn').addEventListener('click', function(){ chooseFinding('new'); setEditing(detailOf('new'), true); });
+  $('mergeBtn').addEventListener('click', function(){
+    document.querySelector('[data-finding="dup"]').remove();
+    $('repDup').remove();
+    chooseFinding('idor'); countFindings();
+    addHistory(detailOf('idor'), 'i-fork', 'Just now · Merged with “Orders API returns other users’ data”. Its text and proof are kept');
+  });
+  document.querySelectorAll('[data-open-finding]').forEach(function(b){ b.addEventListener('click', function(){ openFinding(b.dataset.openFinding); }); });
+
+  /* Report: the switches decide what the preview shows */
+  document.querySelectorAll('[data-rep]').forEach(function(sw){
+    sw.addEventListener('click', function(){
+      const on = sw.getAttribute('aria-checked') !== 'true';
+      sw.setAttribute('aria-checked', String(on));
+      document.querySelector('[data-rep-sec="' + sw.dataset.rep + '"]').classList.toggle('hide', !on);
     });
   });
 
@@ -2663,9 +3136,10 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     tab.addEventListener('click', function(){
       const k = tab.getAttribute('data-dtab');
       document.querySelectorAll('[data-dtab]').forEach(function(t){ t.classList.toggle('active', t === tab); });
-      ['logins','files','hosts'].forEach(function(id){
+      ['logins','files'].forEach(function(id){
         document.getElementById('dtab-' + id).classList.toggle('hide', id !== k);
       });
+      $('assetAdd').querySelector('span').textContent = k === 'files' ? 'Upload file' : 'Add login';
     });
   });
 
@@ -2813,6 +3287,8 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
   });
 
   const compInput = $('compInput');
+  const composerHint = compInput.placeholder;
+  const ctxChips = $('ctxChips');
   compInput.addEventListener('input', function(){
     compInput.style.height = 'auto';
     compInput.style.height = compInput.scrollHeight + 'px';
@@ -2839,10 +3315,10 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     permEdit.focus();
   });
   const permResult = {
-    once: 'Allowed once. ffuf is running in the terminal.',
-    engagement: 'ffuf is running and stays allowed in Acme Staging. Revoke it anytime in Scope & rules.',
-    always: 'ffuf is running and stays allowed for in-scope targets in every engagement. Revoke it anytime in Scope & rules.',
-    deny: 'Denied. Nothing was sent. Tell me what to try instead, or run it yourself in the terminal.'
+    once: 'Allowed once. ffuf is next in the queue and starts when the current scan finishes.',
+    engagement: 'ffuf is next in the queue and stays allowed in Acme Staging. Revoke it anytime in Scope & rules.',
+    always: 'ffuf is next in the queue and stays allowed for in-scope targets in every engagement. Revoke it anytime in Scope & rules.',
+    deny: 'Denied. Nothing was sent.'
   };
   function resolvePerm(kind){
     if(editing()) endEdit();
@@ -2851,17 +3327,24 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     $('chatApprovalBadge').classList.add('hide');
     $('permNote').textContent = permResult[kind];
     const icon = $('fuzzIcon');
-    setIcon(icon, denied ? 'i-blocked' : 'i-run', denied ? 'Denied' : 'Running');
+    setIcon(icon, denied ? 'i-blocked' : 'i-circle', denied ? 'Denied' : 'Next in the queue');
     icon.classList.remove('st-warn');
-    icon.classList.add(denied ? 'st-quiet' : 'st-accent');
-    $('fuzzSub').textContent = denied ? 'ffuf · Denied, nothing was sent' : 'ffuf · Fuzzing /api/v2/orders';
+    icon.classList.add('st-quiet');
+    $('fuzzSub').textContent = denied ? 'ffuf · Denied, nothing was sent' : 'ffuf · Next in the queue';
     const fb = $('fuzzBtn');
     fb.className = 'pbtn row-act';
     fb.innerHTML = '<svg class="ic"><use href="#i-chat"/></svg>';
     fb.title = 'Open in Chat';
     fb.setAttribute('aria-label', 'Open in Chat');
     $('continueBtn').classList.add('pbtn-primary');
+    const i = waiting.findIndex(function(q){ return q.id === 'ffuf'; });
+    if(i > -1){
+      const q = waiting.splice(i, 1)[0];
+      if(!denied){ q.why = 'After the current scan'; q.icon = 'i-circle'; q.need = null; waiting.unshift(q); }
+    }
+    renderQueue();
     syncWait();
+    if(denied){ addContext('Denied: ffuf on /api/v2/orders'); compInput.placeholder = 'Say what to do instead, or leave it…'; compInput.focus(); }
     if((kind === 'engagement' || kind === 'always') && !grants.includes('ffuf')){ grants.push('ffuf'); renderGrants(); }
   }
   document.querySelectorAll('[data-resolve-perm]').forEach(function(b){
@@ -2875,12 +3358,69 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     resolvePerm('once');
   });
 
-  const micBtn = document.getElementById('micBtn');
-  const micStatus = document.getElementById('micStatus');
-  micBtn.addEventListener('click', function(){
-    const rec = micBtn.classList.toggle('recording');
-    micBtn.setAttribute('aria-pressed', String(rec));
-    micStatus.classList.toggle('hide', !rec);
+  /* Messages: while the agent works, a new message waits and is delivered at the next step */
+  const nextMsgs = $('nextMsgs');
+  function addNext(text){
+    const row = document.createElement('div');
+    row.className = 'next-msg';
+    row.innerHTML = '<svg class="ic ic-sm ic-muted"><use href="#i-clock"/></svg><span></span><button type="button" class="icon-btn" title="Edit message" aria-label="Edit message"><svg class="ic ic-sm"><use href="#i-pencil"/></svg></button><button type="button" class="icon-btn" title="Remove message" aria-label="Remove message"><svg class="ic ic-sm"><use href="#i-x"/></svg></button>';
+    row.querySelector('span').textContent = 'After this step: ' + text;
+    const b = row.querySelectorAll('button');
+    b[0].addEventListener('click', function(){ if(!compInput.value.trim()) { compInput.value = text; row.remove(); } compInput.focus(); });
+    b[1].addEventListener('click', function(){ row.remove(); });
+    nextMsgs.appendChild(row);
+  }
+  addNext('Also check invoices, they use the same kind of ID.');
+  function send(){
+    const text = compInput.value.trim();
+    if(!text) return;
+    addNext(text);
+    compInput.value = ''; compInput.style.height = 'auto';
+    compInput.placeholder = composerHint;
+    ctxChips.replaceChildren(); ctxChips.classList.add('hide');
+  }
+  $('sendBtn').addEventListener('click', send);
+  compInput.addEventListener('keydown', function(e){
+    if(e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.isComposing){ e.preventDefault(); send(); }
+  });
+
+  /* Ask in Chat attaches the item to the message */
+  function addContext(label){
+    const have = Array.from(ctxChips.children).some(function(c){ return c.firstChild.textContent === label; });
+    if(have) return;
+    const c = document.createElement('span');
+    c.className = 'ctx-chip';
+    const t = document.createElement('span'); t.className = 'h-clip'; t.textContent = label;
+    const x = document.createElement('button'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + label);
+    x.innerHTML = '<svg class="ic ic-sm"><use href="#i-x"/></svg>';
+    x.addEventListener('click', function(){ c.remove(); ctxChips.classList.toggle('hide', !ctxChips.children.length); compInput.focus(); });
+    c.append(t, x);
+    ctxChips.appendChild(c);
+    ctxChips.classList.remove('hide');
+  }
+  function askInChat(label){ $('threadSel').selectedIndex = 0; showThread(); setView('chat'); addContext(label); compInput.focus(); }
+  document.querySelectorAll('[data-ask]').forEach(function(b){ b.addEventListener('click', function(){ askInChat(b.dataset.ask); }); });
+
+  function showThread(){
+    const run = $('threadSel').value === 'run';
+    $('streamMain').classList.toggle('hide', run);
+    $('streamRun').classList.toggle('hide', !run);
+    nextMsgs.classList.toggle('hide', run);
+  }
+  $('threadSel').addEventListener('change', showThread);
+
+  /* Models from every connection; Local AI only leaves just the ones on the user's own devices */
+  const modelBtn = $('modelBtn'), modelOpts = document.querySelectorAll('[data-model]');
+  function chooseModel(o){
+    modelOpts.forEach(function(x){ x.setAttribute('aria-pressed', String(x === o)); });
+    modelBtn.textContent = o.dataset.model + ' ▾';
+  }
+  modelOpts.forEach(function(o){ o.addEventListener('click', function(){ chooseModel(o); closePops(); modelBtn.focus(); }); });
+  $('localOnly').addEventListener('click', function(){
+    const on = $('localOnly').getAttribute('aria-checked') !== 'true';
+    $('localOnly').setAttribute('aria-checked', String(on));
+    modelOpts.forEach(function(o){ o.disabled = on && o.dataset.where === 'cloud'; });
+    chooseModel(modelOpts[on ? 2 : 0]);
   });
 
   /* One Pause for the whole agent, reachable from every screen */
@@ -2897,6 +3437,194 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
     $('termPip').classList.toggle('hide', paused);
   });
 
+  /* Queue */
+  const queueBtn = $('queueBtn'), queueList = $('queueList');
+  let queuePaused = false;
+  let running = [{id: 'jwt', title: 'JWT and role checks on /auth/login', who: 'Agent', meta: '214 requests · 1 min', jump: 'http'}];
+  let waiting = [
+    {id: 'ffuf', title: 'ffuf on /api/v2/orders', who: 'Agent', why: 'Needs your approval', icon: 'i-lock', need: 'approve'},
+    {id: 'nuclei', title: 'Nuclei baseline checks', who: 'You', why: 'After the current scan', icon: 'i-circle', web: true},
+    {id: 'admin', title: 'Access check on /api/v2/admin/users', who: 'Agent', why: 'Needs Admin to sign in', icon: 'i-key', need: 'signin'}
+  ];
+  function el(tag, cls, text){ const n = document.createElement(tag); if(cls) n.className = cls; if(text) n.textContent = text; return n; }
+  function iconBtn(icon, label, fn){
+    const b = el('button', 'pbtn row-act'); b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
+    b.innerHTML = '<svg class="ic ic-sm"><use href="#' + icon + '"/></svg>';
+    b.addEventListener('click', fn);
+    return b;
+  }
+  function queueRow(q, icon, tone, sub, acts){
+    const row = el('div', 'q-item');
+    const st = el('span', 'st ' + tone); st.innerHTML = '<svg class="ic"><use href="#' + icon + '"/></svg>';
+    const main = el('div', 'q-main'); main.append(el('div', 'q-title', q.title), el('div', 'q-why', sub));
+    const a = el('div', 'q-acts'); a.append.apply(a, acts);
+    row.append(st, main, a);
+    return row;
+  }
+  function renderQueue(){
+    const refocus = queueList.contains(document.activeElement);
+    queueList.replaceChildren();
+    if(running.length) queueList.appendChild(el('div', 'q-label', 'Running'));
+    running.forEach(function(q){
+      queueList.appendChild(queueRow(q, 'i-run', 'st-accent', q.who + ' · ' + q.meta, [
+        iconBtn('i-http', 'Watch', function(){ closePops(); selectTab(q.jump, false); }),
+        iconBtn('i-stop', 'Stop', function(){ running = running.filter(function(x){ return x !== q; }); renderQueue(); })
+      ]));
+    });
+    queueList.appendChild(el('div', 'q-label', waiting.length ? (queuePaused ? 'Waiting, paused' : 'Waiting') : 'Nothing waiting'));
+    waiting.forEach(function(q, i){
+      const acts = [];
+      if(q.need){
+        const b = el('button', 'pbtn pbtn-primary', q.need === 'approve' ? 'Review' : 'Sign in'); b.type = 'button';
+        b.addEventListener('click', function(){ closePops(); if(q.need === 'approve') setView('chat'); else signIn(); });
+        acts.push(b);
+      }
+      if(q.web && running.length === 1) acts.push(iconBtn('i-together', 'Run alongside the current scan', function(){
+        waiting.splice(waiting.indexOf(q), 1); q.meta = 'sharing the speed limit'; q.jump = 'terminal'; running.push(q); renderQueue();
+      }));
+      if(i > 0) acts.push(iconBtn('i-up', 'Move up', function(){ waiting.splice(i, 1); waiting.splice(i - 1, 0, q); renderQueue(); }));
+      acts.push(iconBtn('i-x', 'Remove from the queue', function(){ if(q.id === 'ffuf' && q.need) resolvePerm('deny'); else { waiting.splice(waiting.indexOf(q), 1); renderQueue(); } }));
+      queueList.appendChild(queueRow(q, q.icon, q.need ? 'st-warn' : 'st-quiet', q.who + ' · ' + q.why, acts));
+    });
+    const text = $('queueText');
+    text.replaceChildren();
+    if(!running.length && !waiting.length) text.textContent = 'Queue empty';
+    else {
+      const r = el('span', 'q-run', queuePaused ? 'Paused · ' : running.length + ' running · ');
+      text.append(r, document.createTextNode(waiting.length), el('span', 'q-word', ' waiting'));
+    }
+    $('queueSpeed').textContent = running.length ? (running.length > 1 ? '15' : '11') + ' of 15 req/s' : '0 of 15 req/s';
+    if(refocus) $('queuePause').focus();
+  }
+  function enqueue(title, who){
+    waiting.push({id: 'q' + Date.now(), title: title, who: who || 'You', why: 'Waiting its turn', icon: 'i-circle', web: true});
+    renderQueue();
+    queueBtn.classList.add('flash');
+    setTimeout(function(){ queueBtn.classList.remove('flash'); }, 900);
+  }
+  $('queuePause').addEventListener('click', function(){
+    queuePaused = !queuePaused;
+    setIcon($('queuePause'), queuePaused ? 'i-play' : 'i-pause', queuePaused ? 'Resume the queue' : 'Pause the queue');
+    $('queuePause').removeAttribute('title');
+    renderQueue();
+  });
+  wirePop(queueBtn, $('queuePop'));
+  document.querySelectorAll('[data-enqueue]').forEach(function(b){
+    b.addEventListener('click', function(){
+      enqueue(b.dataset.enqueue);
+      const row = b.closest('.check-row');
+      if(row){ setIcon(row.querySelector('.check-left .st'), 'i-queue', 'In the queue'); }
+      b.disabled = true;
+    });
+  });
+  $('testRestBtn').addEventListener('click', function(){ enqueue('Test 16 untested endpoints'); $('testRestBtn').disabled = true; });
+  renderQueue();
+
+  /* Testing hours banner (preview button cycles through it) */
+  const hours = [null,
+    {text: 'Acme Staging: testing hours end at 06:00, in 10 minutes. Running scans will pause.', acts: ['Change hours', 'OK']},
+    {text: 'Acme Staging: testing hours have ended. 1 scan is paused and its results so far are saved.', acts: ['Resume at 22:00', 'Stop it']}];
+  let hoursAt = 0;
+  function setHours(i){
+    hoursAt = i;
+    const h = hours[i];
+    $('hoursBanner').classList.toggle('hide', !h);
+    if(!h) return;
+    $('hoursText').textContent = h.text;
+    $('hoursActs').replaceChildren.apply($('hoursActs'), h.acts.map(function(t, k){
+      const b = el('button', 'pbtn' + (i === 2 && k === 0 ? ' pbtn-primary' : ''), t); b.type = 'button';
+      b.addEventListener('click', function(){ setHours(0); if(t === 'Change hours') setView('scope'); });
+      return b;
+    }));
+  }
+  $('hoursBtn').addEventListener('click', function(){ setHours((hoursAt + 1) % 3); });
+
+  /* Related items: the same menu on every row, so no screen is a dead end */
+  function toEp(id){ return function(){ setView('targets'); filterEp('all'); const d = $(id); d.open = true; d.scrollIntoView({block: 'nearest'}); d.querySelector('summary').focus(); }; }
+  function go(v){ return function(){ setView(v); }; }
+  function http(k){ return function(){ openHttp(k); }; }
+  function fin(k){ return function(){ openFinding(k); }; }
+  const related = {
+    hosts: ['2 hosts, 32 endpoints', [['i-target', 'Targets', go('targets')], ['i-graph', 'Graph', function(){ selectTab('graph', false); }], ['i-term', 'Command that found them', function(){ selectTab('terminal', false); }]]],
+    'ep-order': ['GET /api/v2/orders/{id}', [['i-target', 'Target and test results', toEp('ep-order')], ['i-http', '3 requests', http('idor')], ['i-flag', 'IDOR on Order Details API', fin('idor')], ['i-list', 'Plan step', go('plan')]]],
+    'ep-checkout': ['POST /api/v2/checkout', [['i-target', 'Target and test results', toEp('ep-checkout')], ['i-http', '4 requests', http('checkout')], ['i-flag', 'Verbose Express stack trace', fin('stack')]]],
+    'ep-admin': ['GET /api/v2/admin/users', [['i-key', 'Admin login', go('assets')], ['i-queue', 'Waiting in the queue', function(){ setTimeout(function(){ queueBtn.click(); }); }]]],
+    'ep-login': ['POST /api/v2/auth/login', [['i-target', 'Target and test results', toEp('ep-login')], ['i-http', '8 requests', http('login')], ['i-list', 'Plan step', go('plan')]]],
+    'ep-me': ['GET /api/v2/users/me', [['i-http', '4 requests', http('own')], ['i-key', 'Logins checked with it', go('assets')]]],
+    'ep-reset': ['POST /api/v2/auth/reset', [['i-target', 'Target and test results', toEp('ep-reset')], ['i-list', 'Plan step', go('plan')]]],
+    'ep-invoice': ['GET /api/v2/invoices/{id}', [['i-file', 'openapi.yaml, where it came from', go('assets')]]],
+    'finding-idor': ['IDOR on Order Details API', [['i-target', 'GET /api/v2/orders/{id}', toEp('ep-order')], ['i-http', 'Proof in HTTP', http('idor')], ['i-list', 'Plan step', go('plan')], ['i-pulse', 'AI calls that led here', go('activity')], ['i-export', 'Create report', go('report')]]],
+    'finding-dup': ['Orders API returns other users’ data', [['i-target', 'GET /api/v2/orders/{id}', toEp('ep-order')], ['i-http', 'Request', http('idor')]]],
+    'finding-stack': ['Verbose Express stack trace', [['i-target', 'POST /api/v2/checkout', toEp('ep-checkout')], ['i-http', 'Request', http('checkout')]]],
+    'finding-new': ['Your finding', []],
+    'login-a': ['User A', [['i-target', 'Endpoints tested as User A', go('targets')], ['i-http', 'Requests', http('own')]]],
+    'login-b': ['User B', [['i-target', 'Endpoints tested as User B', go('targets')], ['i-http', 'Requests', http('idor')], ['i-globe', 'Open in Browser', function(){ selectTab('browser', false); }]]],
+    'login-admin': ['Admin', [['i-target', 'Endpoint waiting for this login', toEp('ep-admin')]]],
+    http: ['This request', [['i-target', 'Target and test results', function(){ toEp({login: 'ep-login', own: 'ep-order', idor: 'ep-order', checkout: 'ep-checkout'}[httpKey])(); }], ['i-key', 'User B login', go('assets')], ['i-globe', 'Page it came from', function(){ selectTab('browser', false); }]]]
+  };
+  const relPop = el('div', 'pop rel-pop hide');
+  relPop.setAttribute('role', 'group');
+  document.querySelector('.app').appendChild(relPop);
+  let relBtn = null;
+  const relEntry = {pop: relPop, get btn(){ return relBtn || queueBtn; }};
+  pops.push(relEntry);
+  relPop.addEventListener('click', function(e){ e.stopPropagation(); });
+  document.querySelectorAll('[data-rel]').forEach(function(b){
+    b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', function(e){
+      e.stopPropagation(); e.preventDefault();
+      const same = relBtn === b && !relPop.classList.contains('hide');
+      closePops(); hideTip();
+      if(same) return;
+      relBtn = b;
+      const r = related[b.dataset.rel];
+      relPop.setAttribute('aria-label', 'Related to ' + r[0]);
+      const rows = r[1].filter(function(x){ return !(activeView === 'targets' && x[1] === 'Target and test results'); }).concat([['i-chat', 'Ask in Chat', function(){ askInChat(b.dataset.rel === 'http' ? httpName() : r[0]); }]]);
+      relPop.replaceChildren.apply(relPop, rows.map(function(x){
+        const o = el('button', 'pop-opt'); o.type = 'button';
+        o.innerHTML = '<svg class="ic ic-sm"><use href="#' + x[0] + '"/></svg>';
+        o.appendChild(document.createTextNode(x[1]));
+        o.addEventListener('click', function(){ closePops(); x[2](); });
+        return o;
+      }));
+      relPop.classList.remove('hide');
+      b.setAttribute('aria-expanded', 'true');
+      const a = b.getBoundingClientRect(), p = relPop.getBoundingClientRect();
+      relPop.style.left = Math.max(8, Math.min(innerWidth - p.width - 8, b.textContent.trim() ? a.left : a.right - p.width)) + 'px';
+      relPop.style.top = (a.bottom + 4 + p.height < innerHeight ? a.bottom + 4 : a.top - p.height - 4) + 'px';
+      relPop.firstChild.focus();
+    });
+  });
+  document.addEventListener('scroll', function(e){ if(!relPop.classList.contains('hide') && !relPop.contains(e.target)) closePops(); }, true);
+
+  /* Targets filter */
+  function filterEp(k){
+    document.querySelectorAll('[data-ep]').forEach(function(b){ b.classList.toggle('active', b.dataset.ep === k); b.setAttribute('aria-pressed', String(b.dataset.ep === k)); });
+    document.querySelectorAll('.ep').forEach(function(d){ d.classList.toggle('hide', k !== 'all' && d.dataset.f !== k); });
+    $('epMore').classList.toggle('hide', k === 'finding' || k === 'cant');
+    $('epMore').firstChild.textContent = {all: 'Show 25 more', tested: 'Show 11 more', untested: 'Show 14 more'}[k] || '';
+  }
+  document.querySelectorAll('[data-ep]').forEach(function(b){ b.addEventListener('click', function(){ filterEp(b.dataset.ep); }); });
+  filterEp('all');
+
+  /* Settings: add an AI connection */
+  function connForm(open){ $('connForm').classList.toggle('hide', !open); $('addConnBtn').setAttribute('aria-expanded', String(open)); if(open) $('connKind').focus(); else $('addConnBtn').focus(); }
+  $('addConnBtn').addEventListener('click', function(){ connForm($('connForm').classList.contains('hide')); });
+  $('connCancel').addEventListener('click', function(){ connForm(false); });
+  $('connKind').addEventListener('change', function(){
+    const k = $('connKind').value;
+    $('connAddr').value = {Orbit: 'http://localhost:8768', OpenRouter: 'https://openrouter.ai/api/v1', 'Own server': 'http://localhost:11434/v1'}[k] || '';
+    $('connKey').placeholder = {Orbit: 'Paste the key from Orbit', 'Own server': 'Only if your server needs one'}[k] || 'Paste your key';
+    $('connWhere').selectedIndex = k === 'Own server' ? 1 : 0;
+  });
+
+  document.querySelectorAll('[data-check]').forEach(function(b){
+    b.addEventListener('click', function(){
+      const sub = b.closest('.drow').querySelector('.drow-sub');
+      sub.textContent = sub.textContent.replace(/Working.*/, 'Working, checked just now');
+    });
+  });
+
   document.querySelectorAll('[data-ttab]').forEach(function(t){
     t.addEventListener('click', function(){
       const k = t.getAttribute('data-ttab');
@@ -2909,27 +3637,101 @@ HTTP/1.1 200 OK · 41 ms · Diff vs #209
   /* Browser takeover toggle */
   const browserControlBtn = document.getElementById('browserControlBtn');
   const browserOwner = document.getElementById('browserOwner');
-  let humanBrowser = false;
+  let humanBrowser = false, signingIn = false;
+  function siteText(a, b, c){ $('siteTitle').textContent = a; $('siteLine1').textContent = b; $('siteLine2').textContent = c; }
+  function setBrowserControl(on){
+    humanBrowser = on;
+    browserControlBtn.textContent = on ? (signingIn ? 'Done, hand back' : 'Hand back to agent') : 'Take browser control';
+    browserOwner.textContent = 'Profile: ' + (signingIn ? 'Admin' : 'User B') + (on ? ' · You have control' : ' · Agent viewing');
+  }
+  function signIn(){
+    signingIn = true;
+    siteText('Acme Staging · Sign in', 'admin@acme.test', 'Enter the 6-digit code');
+    selectTab('browser', false);
+    setBrowserControl(true);
+  }
+  document.querySelectorAll('[data-signin]').forEach(function(b){ b.addEventListener('click', signIn); });
   browserControlBtn.addEventListener('click', function(){
-    humanBrowser = !humanBrowser;
-    browserControlBtn.textContent = humanBrowser ? 'Hand back to agent' : 'Take browser control';
-    browserOwner.textContent = humanBrowser
-      ? 'Profile: User B · You have control'
-      : 'Profile: User B · Agent viewing';
+    const finished = signingIn && humanBrowser;
+    if(finished){
+      signingIn = false;
+      siteText('Acme Staging · Orders', 'Signed in as user_b@acme.test', 'Viewing Order #104 (Owner: user_a)');
+      const row = $('login-admin');
+      const st = row.querySelector('.st'); setIcon(st, 'i-check', 'Working'); st.className = 'st st-quiet';
+      row.querySelector('.drow-sub').textContent = 'admin@acme.test · Working, checked just now';
+      const b = row.querySelector('[data-signin]'); if(b) b.remove();
+      const ep = $('ep-admin');
+      ep.dataset.f = 'untested';
+      document.querySelector('.cov-warn').remove(); document.querySelector('.cov-none').style.flex = '17';
+      document.querySelector('.cov').setAttribute('aria-label', 'Of 32 endpoints: 2 with findings, 13 tested with nothing found, 17 not tested');
+      ep.querySelectorAll('.st[aria-label="Couldn’t test"]').forEach(function(x){ setIcon(x, 'i-circle', 'Not tested'); x.className = 'st st-faint'; });
+      ep.querySelector('.ep-res').textContent = 'Waiting in the queue';
+      ep.querySelector('[data-signin]').remove();
+      document.querySelector('[data-ep="cant"]').textContent = 'Couldn’t test 0';
+      document.querySelector('[data-ep="untested"]').textContent = 'Not tested 17';
+      const q = waiting.find(function(x){ return x.id === 'admin'; });
+      if(q){ q.why = 'Waiting its turn'; q.icon = 'i-circle'; q.need = null; q.web = true; renderQueue(); }
+    }
+    setBrowserControl(finished ? false : !humanBrowser);
   });
 
-  /* HTTP Inspector row switching */
+  /* HTTP: request and response apart; hold; several at once */
+  const auth = 'Host: api.staging.acme.test\nAuthorization: Bearer eyJhbGciOi… (shown only here)';
   const httpSamples = {
-    login: 'POST /api/v2/auth/login HTTP/1.1\nHost: api.staging.acme.test\nContent-Type: application/json\n\n{"email":"user_b@acme.test","password":"[OS Keychain]"}\n\nHTTP/1.1 200 OK · 68 ms\n{"token":"eyJhbGciOi... (local view)"}',
-    own: 'GET /api/v2/orders/209 HTTP/1.1\nHost: api.staging.acme.test\nAuthorization: Bearer eyJhbGciOi... (local view)\n\nHTTP/1.1 200 OK · 38 ms\n{\n  "order_id": 209,\n  "owner": "user_b@acme.test",\n  "total": "$54.00"\n}',
-    idor: 'GET /api/v2/orders/104 HTTP/1.1\nHost: api.staging.acme.test\nAuthorization: Bearer eyJhbGciOi... (local view)\n\nHTTP/1.1 200 OK · 41 ms · Diff vs #209\n{\n  "order_id": 104,\n  "owner": "user_a@acme.test",\n  "total": "$142.00"\n}'
+    login: ['POST /api/v2/auth/login', 'POST /api/v2/auth/login HTTP/1.1\nHost: api.staging.acme.test\nContent-Type: application/json\n\n{"email":"user_b@acme.test","password":"(saved login)"}', '200 OK · 68 ms', '{\n  "token": "eyJhbGciOi… (shown only here)"\n}'],
+    own: ['GET /api/v2/orders/209', 'GET /api/v2/orders/209 HTTP/1.1\n' + auth, '200 OK · 38 ms', '{\n  "order_id": 209,\n  "owner": "user_b@acme.test",\n  "total": "$54.00"\n}'],
+    idor: ['GET /api/v2/orders/104', 'GET /api/v2/orders/104 HTTP/1.1\n' + auth, '200 OK · 41 ms', '{\n  "order_id": 104,\n  "owner": "user_a@acme.test",\n  "total": "$142.00"\n}'],
+    checkout: ['POST /api/v2/checkout', 'POST /api/v2/checkout HTTP/1.1\n' + auth + '\nContent-Type: application/json\n\n{\n  "cart": 88,\n  "coupon": "WELCOME10",\n  "total": 54.00\n}', '200 OK · 93 ms', '{\n  "paid": 44.00,\n  "coupon": "used"\n}']
   };
-  const httpRawView = document.getElementById('httpRawView');
-  document.querySelectorAll('[data-http]').forEach(function(r){
-    r.addEventListener('click', function(){
-      document.querySelectorAll('[data-http]').forEach(function(x){ x.classList.toggle('sel', x === r); });
-      httpRawView.textContent = httpSamples[r.getAttribute('data-http')];
-    });
+  let httpKey = 'idor';
+  const httpReq = $('httpReq'), httpRes = $('httpRes'), httpResMeta = $('httpResMeta');
+  function httpName(){ return httpSamples[httpKey][0]; }
+  function chooseHttp(k){
+    httpKey = k;
+    document.querySelectorAll('[data-http]').forEach(function(x){ x.classList.toggle('sel', x.dataset.http === k); });
+    httpReq.value = httpSamples[k][1];
+    httpResMeta.textContent = httpSamples[k][2];
+    httpRes.textContent = httpSamples[k][3];
+  }
+  function openHttp(k){ chooseHttp(k); selectTab('http', false); }
+  document.querySelectorAll('[data-http]').forEach(function(r){ r.addEventListener('click', function(){ if(held()) return; chooseHttp(r.dataset.http); }); });
+  document.querySelectorAll('[data-open-http]').forEach(function(b){ b.addEventListener('click', function(){ openHttp(b.dataset.openHttp); }); });
+  chooseHttp('idor');
+  $('httpSend').addEventListener('click', function(){ httpResMeta.textContent = httpSamples[httpKey][2] + ' · sent just now'; });
+
+  const holdBtn = $('holdBtn'), heldBar = $('heldBar');
+  function held(){ return !heldBar.classList.contains('hide'); }
+  function endHeld(note, body){ heldBar.classList.add('hide'); $('httpSend').classList.remove('hide'); httpResMeta.textContent = note; httpRes.textContent = body; }
+  holdBtn.addEventListener('click', function(){
+    const on = holdBtn.getAttribute('aria-pressed') !== 'true';
+    holdBtn.setAttribute('aria-pressed', String(on));
+    if(on){
+      chooseHttp('checkout');
+      heldBar.classList.remove('hide');
+      $('httpSend').classList.add('hide');
+      httpResMeta.textContent = 'Not sent yet'; httpRes.textContent = '';
+      httpReq.focus();
+    } else if(held()) endHeld(httpSamples.checkout[2] + ' · sent unchanged', httpSamples.checkout[3]);
+  });
+  $('heldSend').addEventListener('click', function(){ endHeld(httpSamples.checkout[2] + ' · sent just now', httpSamples.checkout[3]); });
+  $('heldDrop').addEventListener('click', function(){ endHeld('Dropped', 'Nothing was sent.'); });
+
+  wirePop($('togetherBtn'), $('togetherPop'));
+  function copies(){ return Math.max(2, Math.min(50, parseInt($('togetherN').value, 10) || 10)); }
+  $('togetherN').addEventListener('input', function(){ $('togetherGo').textContent = 'Send ' + copies() + ' at once'; });
+  $('togetherGo').addEventListener('click', function(){
+    const n = copies();
+    closePops();
+    if(held()) return;
+    chooseHttp('checkout');
+    httpResMeta.textContent = n + ' responses within 4 ms';
+    const good = el('strong', 'race-ok', '2 × 200 OK');
+    httpRes.replaceChildren(good, document.createTextNode('   {"paid": 44.00, "coupon": "used"}\n' + (n - 2) + ' × 409      {"error": "coupon already used"}\n\nThe coupon should work once. It worked twice.'));
+  });
+  $('saveFindingBtn').addEventListener('click', function(){
+    setView('findings'); chooseFinding('new');
+    const d = detailOf('new'); setEditing(d, true);
+    d.querySelector('h2').textContent = 'Issue in ' + httpName();
   });
 
   small.addEventListener('change', function(){ showPane(!hidesPane.has(activeView) && paneWanted && !small.matches, false); });

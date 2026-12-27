@@ -1,12 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowClockwise,
   ArrowSquareOut,
   ArrowsClockwise,
   Check,
+  CheckCircle,
+  Circle,
+  CircleNotch,
+  Flag,
+  Flask,
+  LockSimple,
+  MinusCircle,
+  NotePencil,
   Play,
   Plus,
+  Prohibit,
   TerminalWindow,
+  Trash,
+  X,
 } from "@phosphor-icons/react";
+import { Fold } from "../../components/Fold";
+import { IconButton } from "../../components/IconButton";
+import { MenuButton } from "../../components/MenuButton";
+import { StateIcon, type StateTone } from "../../components/StateIcon";
 import { api, toUserError } from "../../lib/api";
 import type {
   Engagement,
@@ -28,29 +44,44 @@ interface PlanChecklistViewProps {
   onResetLab: (engagementId: string) => Promise<void>;
 }
 
-const STATUS_LABELS: Record<PlanCheckStatus, string> = {
-  queued: "Queued",
-  running: "Running",
-  needs_approval: "Needs approval",
-  done: "Done",
-  skipped: "Skipped",
-  dead_end: "Dead end",
-  confirmed_finding: "Confirmed",
+const STATUS: Record<
+  PlanCheckStatus,
+  { label: string; tone: StateTone; icon: ReactNode }
+> = {
+  queued: { label: "Queued", tone: "quiet", icon: <Circle size={16} /> },
+  running: {
+    label: "Running",
+    tone: "accent",
+    icon: <CircleNotch size={16} className="spin" />,
+  },
+  needs_approval: { label: "Needs approval", tone: "warn", icon: <LockSimple size={16} /> },
+  done: { label: "Done", tone: "quiet", icon: <CheckCircle size={16} /> },
+  skipped: { label: "Skipped", tone: "quiet", icon: <MinusCircle size={16} /> },
+  dead_end: { label: "Dead end", tone: "quiet", icon: <Prohibit size={16} /> },
+  confirmed_finding: { label: "Confirmed", tone: "red", icon: <Flag size={16} /> },
 };
 
-function statusTagClass(status: PlanCheckStatus): string {
-  switch (status) {
-    case "done":
-    case "confirmed_finding":
-      return "tag tag-allow";
-    case "running":
-    case "needs_approval":
-      return "tag tag-warn";
-    case "dead_end":
-      return "tag tag-deny";
-    default:
-      return "tag";
+const LAB_STATE: Record<PracticeLabRecord["status"], string> = {
+  running: "Running",
+  provisioning: "Starting",
+  stopped: "Not running",
+  error: "Didn’t start",
+};
+
+const isComplete = (c: PlanCheck) =>
+  c.status === "done" || c.status === "confirmed_finding";
+const isSettled = (c: PlanCheck) =>
+  c.status === "done" || c.status === "skipped" || c.status === "dead_end";
+
+/** Steps grouped under their phase, in the order the plan lists them. */
+function groupByPhase(checks: PlanCheck[]): [string, PlanCheck[]][] {
+  const phases = new Map<string, PlanCheck[]>();
+  for (const check of checks) {
+    const list = phases.get(check.phaseName);
+    if (list) list.push(check);
+    else phases.set(check.phaseName, [check]);
   }
+  return [...phases];
 }
 
 export function PlanChecklistView({
@@ -73,6 +104,12 @@ export function PlanChecklistView({
   const [newToolId, setNewToolId] = useState("");
   const [editingNotesId, setEditingNotesId] = useState<string | null>(null);
   const [notesDraft, setNotesDraft] = useState("");
+  const [addForm, setAddForm] = useState<"closed" | "open" | "closing">("closed");
+  const addFormRef = useRef<HTMLFormElement | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [startingId, setStartingId] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadChecks = useCallback(async () => {
@@ -81,6 +118,8 @@ export function PlanChecklistView({
       setChecks(list);
     } catch (err) {
       setError(toUserError(err, "Could not load Plan & Checklist."));
+    } finally {
+      setLoaded(true);
     }
   }, [engagement.id]);
 
@@ -93,14 +132,10 @@ export function PlanChecklistView({
     void loadChecks();
   }, [loadChecks, refreshToken]);
 
-  const completedCount = checks.filter(
-    (c) => c.status === "done" || c.status === "confirmed_finding",
-  ).length;
+  const completedCount = checks.filter(isComplete).length;
   const totalCount = checks.length;
-  const percent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
-
-  const filtered =
-    filter === "all" ? checks : checks.filter((c) => c.status === filter);
+  const phases = groupByPhase(checks);
+  const visible = (c: PlanCheck) => filter === "all" || c.status === filter;
 
   const handleStatusChange = async (checkId: string, next: PlanCheckStatus) => {
     try {
@@ -141,12 +176,46 @@ export function PlanChecklistView({
       setNewTitle("");
       setNewSubtitle("");
       setNewToolId("");
+      setAddForm("closing");
     } catch (err) {
       setError(toUserError(err, "Could not add checklist step."));
     }
   };
 
+  const handleDelete = async (checkId: string) => {
+    setConfirmDeleteId(null);
+    setError(null);
+    try {
+      await api.deletePlanCheck(engagement.id, checkId);
+      setChecks((prev) => prev.filter((c) => c.id !== checkId));
+    } catch (err) {
+      setError(toUserError(err, "Could not delete that step."));
+    }
+  };
+
+  const cancelAdd = () => {
+    setNewTitle("");
+    setNewSubtitle("");
+    setNewToolId("");
+    setAddForm("closing");
+    addButtonRef.current?.focus();
+  };
+
+  // Clicking elsewhere closes the form while nothing has been typed; typed text is kept.
+  const addFormEmpty = !newTitle.trim() && !newSubtitle.trim();
+  useEffect(() => {
+    if (addForm !== "open" || !addFormEmpty) return;
+    const onPointer = (e: PointerEvent) => {
+      const at = e.target as Node;
+      if (addFormRef.current?.contains(at) || addButtonRef.current?.contains(at)) return;
+      setAddForm("closing");
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [addForm, addFormEmpty]);
+
   const handleRun = async (check: PlanCheck) => {
+    setStartingId(check.id);
     setError(null);
     try {
       const result = await api.runPlanCheck({
@@ -158,7 +227,132 @@ export function PlanChecklistView({
       void loadChecks();
     } catch (err) {
       setError(toUserError(err, "Could not start that step."));
+    } finally {
+      setStartingId(null);
     }
+  };
+
+  const renderStep = (check: PlanCheck) => {
+    const status = STATUS[check.status];
+    return (
+      <div key={check.id} className={`plan-step ${isSettled(check) ? "settled" : ""}`}>
+        <div className="drow">
+          <div className="drow-left">
+            <StateIcon label={status.label} tone={status.tone}>
+              {status.icon}
+            </StateIcon>
+            <div className="drow-main">
+              <div className="drow-name">{check.title}</div>
+              {check.subtitle && <div className="drow-sub">{check.subtitle}</div>}
+            </div>
+          </div>
+          {confirmDeleteId === check.id ? (
+            <div className="row-acts confirm">
+              <button
+                type="button"
+                className="pbtn pbtn-danger"
+                onClick={() => void handleDelete(check.id)}
+              >
+                <Trash size={14} />
+                Delete step
+              </button>
+              <IconButton
+                label="Keep it"
+                autoFocus
+                onClick={() => setConfirmDeleteId(null)}
+              >
+                <X size={15} />
+              </IconButton>
+            </div>
+          ) : (
+            <div className="row-acts">
+              {check.lastBlockId && (
+                <IconButton
+                  label="Show output in Terminal"
+                  onClick={() => onJumpToBlock(check.lastBlockId!)}
+                >
+                  <TerminalWindow size={16} />
+                </IconButton>
+              )}
+              {check.toolId && (
+                <IconButton
+                  label={`Run ${check.toolId}`}
+                  disabled={!containerRunning || startingId !== null}
+                  onClick={() => void handleRun(check)}
+                >
+                  <Play size={16} />
+                </IconButton>
+              )}
+              <MenuButton
+                label={`More for ${check.title}`}
+                items={[
+                  {
+                    label: "Mark as done",
+                    icon: <CheckCircle size={15} />,
+                    onSelect: () => void handleStatusChange(check.id, "done"),
+                  },
+                  {
+                    label: "Skip",
+                    icon: <MinusCircle size={15} />,
+                    onSelect: () => void handleStatusChange(check.id, "skipped"),
+                  },
+                  {
+                    label: "Dead end",
+                    icon: <Prohibit size={15} />,
+                    onSelect: () => void handleStatusChange(check.id, "dead_end"),
+                  },
+                  {
+                    label: check.notes ? "Edit note" : "Add note",
+                    icon: <NotePencil size={15} />,
+                    onSelect: () => {
+                      setNotesDraft(check.notes);
+                      setEditingNotesId(check.id);
+                    },
+                  },
+                  {
+                    label: "Delete step",
+                    icon: <Trash size={15} />,
+                    danger: true,
+                    onSelect: () => setConfirmDeleteId(check.id),
+                  },
+                ]}
+              />
+            </div>
+          )}
+        </div>
+
+        {editingNotesId === check.id ? (
+          <div className="plan-note editing">
+            <textarea
+              className="field-area"
+              value={notesDraft}
+              autoFocus
+              onChange={(e) => setNotesDraft(e.target.value)}
+              aria-label={`Note for ${check.title}`}
+            />
+            <div className="btn-group">
+              <button
+                type="button"
+                className="pbtn pbtn-primary"
+                onClick={() => void handleSaveNotes(check.id)}
+              >
+                <Check size={14} />
+                Save note
+              </button>
+              <IconButton label="Cancel" onClick={() => setEditingNotesId(null)}>
+                <X size={15} />
+              </IconButton>
+            </div>
+          </div>
+        ) : (
+          check.notes && (
+            <div className="plan-note">
+              <div className="plan-note-text">{check.notes}</div>
+            </div>
+          )
+        )}
+      </div>
+    );
   };
 
   return (
@@ -168,64 +362,86 @@ export function PlanChecklistView({
           <div>
             <h1 className="sheet-title">Plan &amp; checklist</h1>
             <p className="sheet-sub">
-              {completedCount} of {totalCount} steps complete ({percent}%). Counts update directly from real checklist states.
+              {containerRunning
+                ? "Run a step, or mark it yourself."
+                : "Start the container in Scope & rules to run steps."}
             </p>
           </div>
-          <button type="button" className="pbtn" onClick={() => void loadChecks()}>
-            Refresh
-          </button>
+          <div className="btn-group">
+            <select
+              className="field-select"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as PlanCheckStatus | "all")}
+              aria-label="Show steps"
+            >
+              <option value="all">All steps</option>
+              {(Object.keys(STATUS) as PlanCheckStatus[]).map((key) => (
+                <option key={key} value={key}>
+                  {STATUS[key].label}
+                </option>
+              ))}
+            </select>
+            <IconButton label="Refresh" onClick={() => void loadChecks()}>
+              <ArrowClockwise size={16} />
+            </IconButton>
+            <button
+              ref={addButtonRef}
+              type="button"
+              className="pbtn"
+              aria-expanded={addForm === "open"}
+              onClick={() => setAddForm(addForm === "open" ? "closing" : "open")}
+            >
+              <Plus size={13} />
+              Add step
+            </button>
+          </div>
         </div>
 
-        <progress
-          className="prog-native"
-          value={completedCount}
-          max={Math.max(1, totalCount)}
-          aria-label="Engagement checklist progress"
-        />
-
-        <div className="tool-run-bar">
-          <input
-            type="text"
-            className="field-in field-mono"
-            placeholder={
-              engagement.scope.allowedTargets[0]?.startsWith("*.")
-                ? "Enter a concrete host inside scope (e.g. api.example.test)"
-                : engagement.scope.allowedTargets[0] ?? "Target host, domain, or URL"
-            }
-            value={targetOverride}
-            onChange={(e) => setTargetOverride(e.target.value)}
-            aria-label="Target for checklist tool runs"
+        <div className="progress-row">
+          <progress
+            className="prog-native"
+            value={completedCount}
+            max={Math.max(1, totalCount)}
+            aria-label="Engagement checklist progress"
           />
+          <span className="prog-meta">
+            <StateIcon label="Steps complete">
+              <CheckCircle size={15} />
+            </StateIcon>
+            {completedCount}/{totalCount}
+          </span>
         </div>
 
         {lab && (
-          <div className="notice notice-ok">
-            <div className="notice-body">
-              <div className="notice-title">
-                OWASP Juice Shop lab active ({lab.internalTarget})
-              </div>
-              <div className="notice-sub">
-                Dedicated isolated container · Local preview {lab.previewUrl ?? "starting"}
+          <div className="drow">
+            <div className="drow-left">
+              <Flask size={16} />
+              <div className="drow-main">
+                <div className="drow-name">OWASP Juice Shop lab</div>
+                <div className="drow-sub">
+                  {lab.internalTarget} · {labBusy ? "Restarting…" : LAB_STATE[lab.status]}
+                  {lab.status === "running" && lab.previewUrl ? ` · ${lab.previewUrl}` : ""}
+                </div>
               </div>
             </div>
             <div className="btn-group">
-              {lab.previewUrl && (
+              {lab.status === "running" && lab.previewUrl && (
                 <button
                   type="button"
-                  className="pbtn btn-tight"
+                  className="pbtn pbtn-quiet"
                   onClick={() => void onOpenBrowser(lab.previewUrl!)}
                 >
-                  <ArrowSquareOut size={13} />
-                  Open lab in browser
+                  <ArrowSquareOut size={14} />
+                  Open in browser
                 </button>
               )}
               <button
                 type="button"
-                className="pbtn btn-tight"
+                className="pbtn pbtn-quiet"
                 disabled={labBusy}
                 onClick={() => void onResetLab(engagement.id)}
               >
-                <ArrowsClockwise size={13} />
+                <ArrowsClockwise size={14} />
                 {labBusy ? "Resetting…" : "Reset lab"}
               </button>
             </div>
@@ -233,169 +449,31 @@ export function PlanChecklistView({
         )}
 
         {error && (
-          <div className="notice notice-err">
-            <div className="notice-body">
-              <div className="notice-sub">{error}</div>
-            </div>
+          <div className="notice notice-err" role="alert">
+            <div className="notice-sub">{error}</div>
           </div>
         )}
 
-        <div className="filter-row" role="tablist" aria-label="Filter checklist status">
-          {(
-            [
-              "all",
-              "queued",
-              "running",
-              "needs_approval",
-              "done",
-              "confirmed_finding",
-              "skipped",
-              "dead_end",
-            ] as const
-          ).map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={filter === key}
-              className={`chip-btn ${filter === key ? "active" : ""}`}
-              onClick={() => setFilter(key)}
-            >
-              {key === "all" ? `All (${checks.length})` : STATUS_LABELS[key]}
-            </button>
-          ))}
-        </div>
-
-        <div className="data-list">
-          {filtered.length === 0 ? (
-            <div className="drow">
-              <span className="drow-sub">No checklist steps match this filter.</span>
-            </div>
-          ) : (
-            filtered.map((check) => (
-              <div key={check.id} className="plan-row">
-                <div className="plan-row-top">
-                  <div>
-                    <div className="drow-name">
-                      {check.title}{" "}
-                      <span className={statusTagClass(check.status)}>
-                        {STATUS_LABELS[check.status]}
-                      </span>{" "}
-                      <span className="tag">{check.phaseName}</span>
-                    </div>
-                    {check.subtitle && (
-                      <div className="drow-sub">{check.subtitle}</div>
-                    )}
-                  </div>
-
-                  <div className="btn-group">
-                    {check.toolId && (
-                      <button
-                        type="button"
-                        className="pbtn pbtn-primary btn-tight"
-                        disabled={!containerRunning}
-                        onClick={() => void handleRun(check)}
-                      >
-                        <Play size={12} />
-                        Run {check.toolId}
-                      </button>
-                    )}
-                    {check.lastBlockId && (
-                      <button
-                        type="button"
-                        className="pbtn btn-tight"
-                        onClick={() => onJumpToBlock(check.lastBlockId!)}
-                      >
-                        <TerminalWindow size={12} />
-                        View output
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="pbtn btn-tight"
-                      onClick={() => void handleStatusChange(check.id, "done")}
-                    >
-                      <Check size={12} />
-                      Done
-                    </button>
-                    <button
-                      type="button"
-                      className="pbtn btn-tight"
-                      onClick={() => void handleStatusChange(check.id, "skipped")}
-                    >
-                      Skip
-                    </button>
-                    <button
-                      type="button"
-                      className="pbtn btn-tight"
-                      onClick={() => void handleStatusChange(check.id, "dead_end")}
-                    >
-                      Dead end
-                    </button>
-                  </div>
-                </div>
-
-                {editingNotesId === check.id ? (
-                  <div className="sec-block">
-                    <textarea
-                      className="plan-notes"
-                      value={notesDraft}
-                      onChange={(e) => setNotesDraft(e.target.value)}
-                      aria-label="Checklist notes"
-                    />
-                    <div className="btn-group">
-                      <button
-                        type="button"
-                        className="pbtn pbtn-primary btn-tight"
-                        onClick={() => void handleSaveNotes(check.id)}
-                      >
-                        Save note
-                      </button>
-                      <button
-                        type="button"
-                        className="pbtn btn-tight"
-                        onClick={() => setEditingNotesId(null)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="btn-group">
-                    {check.notes && <span className="drow-sub">{check.notes}</span>}
-                    <button
-                      type="button"
-                      className="pbtn pbtn-ghost btn-tight"
-                      onClick={() => {
-                        setNotesDraft(check.notes);
-                        setEditingNotesId(check.id);
-                      }}
-                    >
-                      {check.notes ? "Edit note" : "+ Note"}
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-
-        <form className="info-card" onSubmit={(e) => void handleAddStep(e)}>
-          <div className="sec-label">Add custom step</div>
-          <div className="add-step-form">
-            <input
-              type="text"
-              className="field-in"
-              placeholder="Phase"
-              value={newPhase}
-              onChange={(e) => setNewPhase(e.target.value)}
-            />
+        {addForm !== "closed" && (
+          <form
+            ref={addFormRef}
+            className={`inline-form ${addForm === "closing" ? "closing" : ""}`}
+            onSubmit={(e) => void handleAddStep(e)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") cancelAdd();
+            }}
+            onAnimationEnd={(e) => {
+              if (e.target === e.currentTarget && addForm === "closing") setAddForm("closed");
+            }}
+          >
             <input
               type="text"
               className="field-in"
               placeholder="Step title"
               value={newTitle}
+              autoFocus
               onChange={(e) => setNewTitle(e.target.value)}
+              aria-label="Step title"
             />
             <input
               type="text"
@@ -403,12 +481,21 @@ export function PlanChecklistView({
               placeholder="Short description"
               value={newSubtitle}
               onChange={(e) => setNewSubtitle(e.target.value)}
+              aria-label="Short description"
+            />
+            <input
+              type="text"
+              className="field-in"
+              placeholder="Phase"
+              value={newPhase}
+              onChange={(e) => setNewPhase(e.target.value)}
+              aria-label="Phase"
             />
             <select
               className="field-select"
               value={newToolId}
               onChange={(e) => setNewToolId(e.target.value)}
-              aria-label="Optional linked tool"
+              aria-label="Tool to run"
             >
               <option value="">Manual step</option>
               <option value="subfinder">subfinder</option>
@@ -418,12 +505,51 @@ export function PlanChecklistView({
               <option value="ffuf">ffuf</option>
               <option value="nuclei">nuclei</option>
             </select>
-            <button type="submit" className="pbtn pbtn-primary">
+            <button type="submit" className="pbtn pbtn-primary" disabled={!newTitle.trim()}>
               <Plus size={14} />
-              Add step
+              Add
             </button>
-          </div>
-        </form>
+            <IconButton label="Cancel" onClick={cancelAdd}>
+              <X size={15} />
+            </IconButton>
+          </form>
+        )}
+
+        <label className="run-target">
+          Run steps against
+          <input
+            type="text"
+            className="field-in wide field-mono"
+            placeholder={
+              engagement.scope.allowedTargets[0]?.startsWith("*.")
+                ? "A host inside your scope, such as api.example.test"
+                : engagement.scope.allowedTargets[0] ?? "Host, domain or URL"
+            }
+            value={targetOverride}
+            onChange={(e) => setTargetOverride(e.target.value)}
+          />
+        </label>
+
+        {!loaded ? (
+          <p className="hint">Loading…</p>
+        ) : checks.length === 0 ? (
+          <p className="hint">No steps yet. Use Add step to write the first one.</p>
+        ) : !checks.some(visible) ? (
+          <p className="hint">No steps are marked “{STATUS[filter as PlanCheckStatus].label}”.</p>
+        ) : (
+          phases.map(([phase, steps]) =>
+            steps.some(visible) ? (
+              <Fold
+                key={phase}
+                title={phase}
+                meta={`${steps.filter(isComplete).length} / ${steps.length}`}
+                defaultOpen
+              >
+                {steps.filter(visible).map(renderStep)}
+              </Fold>
+            ) : null,
+          )
+        )}
       </div>
     </section>
   );

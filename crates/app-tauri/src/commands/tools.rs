@@ -92,7 +92,10 @@ pub async fn list_tools(
             let st = version_map.get(&skill.id);
             ToolInventoryItem {
                 available: st.map(|s| s.available).unwrap_or(false),
-                version: st.and_then(|s| s.version.clone()),
+                // Some tools print a drawn banner first; that is not a version.
+                version: st
+                    .and_then(|s| s.version.clone())
+                    .filter(|v| v.chars().any(|c| c.is_ascii_digit())),
                 checked_runtime,
                 skill,
             }

@@ -13,19 +13,40 @@ pub struct VaultBackendStatus {
     pub notice: String,
 }
 
+#[cfg(target_os = "macos")]
+const KEY_STORE: &str = "macOS Keychain";
+#[cfg(target_os = "windows")]
+const KEY_STORE: &str = "Windows Credential Manager";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const KEY_STORE: &str = "system keyring";
+
 #[tauri::command]
 pub fn get_vault_status(state: State<'_, AppState>) -> VaultBackendStatus {
-    let label = state.vault.backend_label().to_string();
-    let using_fallback = label != "OS Native Keychain";
-    let notice = if using_fallback {
-        "OS Keychain was unavailable at startup. Saved logins are sealed inside an encrypted local vault protected by an owner-only fallback key."
-            .to_string()
-    } else {
-        "A single master key in your OS Keychain seals all per-engagement logins inside an encrypted local vault."
-            .to_string()
+    let (label, using_fallback, notice) = match state.vault.sealed_by().as_deref() {
+        None => (
+            "Nothing saved yet",
+            false,
+            format!("When you save a login it is encrypted, with its key in your {KEY_STORE}."),
+        ),
+        Some("OS Native Keychain") => (
+            "Protected",
+            false,
+            format!("Saved logins are encrypted, with their key in your {KEY_STORE}."),
+        ),
+        Some("Argon2id Encrypted Vault Fallback") => (
+            "Protected by a passphrase",
+            false,
+            "Saved logins are encrypted with the passphrase Rift was started with.".to_string(),
+        ),
+        Some(_) => (
+            "Protected by a local file",
+            true,
+            "This computer has no system keyring, so the key is in a file only your user can read. Anyone who can copy your files can open the logins."
+                .to_string(),
+        ),
     };
     VaultBackendStatus {
-        backend_label: label,
+        backend_label: label.to_string(),
         using_fallback,
         notice,
     }

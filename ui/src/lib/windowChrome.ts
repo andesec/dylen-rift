@@ -16,6 +16,18 @@ export function useSystemThemeMode(): ResolvedThemeMode {
   );
 }
 
+const narrowQuery = window.matchMedia("(max-width: 1200px)");
+
+function subscribeToNarrowWindow(onChange: () => void) {
+  narrowQuery.addEventListener("change", onChange);
+  return () => narrowQuery.removeEventListener("change", onChange);
+}
+
+/** True when the window is too narrow for the full sidebar beside an open terminal. */
+export function useNarrowWindow(): boolean {
+  return useSyncExternalStore(subscribeToNarrowWindow, () => narrowQuery.matches);
+}
+
 const IS_MACOS = navigator.userAgent.includes("Macintosh");
 
 /**

@@ -4,19 +4,21 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import {
+  ArrowsInSimple,
+  ArrowsOutSimple,
   ClockCounterClockwise,
   Pause,
   Play,
+  PlugsConnected,
   Plus,
-  TerminalWindow,
+  Prohibit,
+  User,
+  Wrench,
   X,
 } from "@phosphor-icons/react";
+import { IconButton } from "../../components/IconButton";
 import { api, toUserError } from "../../lib/api";
-import type {
-  TerminalCommandBlock,
-  TerminalEventPayload,
-  ResolvedThemeMode,
-} from "../../lib/types";
+import type { TerminalCommandBlock, TerminalEventPayload } from "../../lib/types";
 
 interface TabEntry {
   sessionId: string;
@@ -41,44 +43,48 @@ export interface TerminalPaneHandle {
 
 interface TerminalPaneProps {
   engagementId: string;
-  engagementName: string;
   containerRunning: boolean;
   isOpen: boolean;
-  themeMode: ResolvedThemeMode;
+  /** Changes whenever the theme, light/dark or Monochrome does. */
+  themeKey: string;
   onBlockFinished: () => void;
   onClose: () => void;
 }
 
-function xtermThemeForMode(mode: ResolvedThemeMode) {
-  if (mode === "dark") {
-    return {
-      background: "rgb(21, 22, 25)",
-      foreground: "rgb(240, 242, 245)",
-      cursor: "rgb(104, 172, 252)",
-      selectionBackground: "rgb(38, 54, 78)",
-      black: "rgb(29, 30, 34)",
-      red: "rgb(252, 132, 132)",
-      green: "rgb(62, 216, 120)",
-      yellow: "rgb(252, 182, 72)",
-      blue: "rgb(104, 172, 252)",
-      magenta: "rgb(168, 142, 252)",
-      cyan: "rgb(68, 196, 248)",
-      white: "rgb(240, 242, 245)",
-    };
-  }
+/** The terminal uses the same colors as the rest of the window, read from the active theme. */
+function xtermThemeFromTokens() {
+  const tokens = getComputedStyle(document.body);
+  const color = (name: string) => tokens.getPropertyValue(`--${name}`).trim();
+  const ink = color("ink-1");
+  const [red, green, yellow, blue, cyan] = [
+    color("red"),
+    color("ok"),
+    color("warn"),
+    color("accent"),
+    color("accent-hi"),
+  ];
   return {
-    background: "rgb(246, 247, 249)",
-    foreground: "rgb(15, 17, 20)",
-    cursor: "rgb(29, 78, 216)",
-    selectionBackground: "rgb(222, 232, 250)",
-    black: "rgb(15, 17, 20)",
-    red: "rgb(185, 28, 28)",
-    green: "rgb(21, 128, 61)",
-    yellow: "rgb(154, 82, 8)",
-    blue: "rgb(29, 78, 216)",
-    magenta: "rgb(109, 40, 217)",
-    cyan: "rgb(3, 105, 161)",
-    white: "rgb(238, 241, 245)",
+    background: color("bg-1"),
+    foreground: ink,
+    cursor: color("accent"),
+    cursorAccent: color("bg-1"),
+    selectionBackground: color("bg-active"),
+    black: color("bg-3"),
+    red,
+    green,
+    yellow,
+    blue,
+    magenta: cyan,
+    cyan,
+    white: color("ink-2"),
+    brightBlack: color("ink-4"),
+    brightRed: red,
+    brightGreen: green,
+    brightYellow: yellow,
+    brightBlue: blue,
+    brightMagenta: cyan,
+    brightCyan: cyan,
+    brightWhite: ink,
   };
 }
 
@@ -86,10 +92,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
   function TerminalPane(
     {
       engagementId,
-      engagementName,
       containerRunning,
       isOpen,
-      themeMode,
+      themeKey,
       onBlockFinished,
       onClose,
     },
@@ -98,7 +103,12 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const [tabs, setTabs] = useState<TabEntry[]>([]);
     const [activeTabId, setActiveTabId] = useState<string | null>(null);
     const [viewMode, setViewMode] = useState<"live" | "history">("live");
-    const [widthPreset, setWidthPreset] = useState<"compact" | "normal" | "wide">("normal");
+    const [wide, setWide] = useState(false);
+    // Slides in when opened, but not when switching to an engagement with it already open.
+    const [slides, setSlides] = useState(!isOpen);
+    useEffect(() => {
+      if (!isOpen) setSlides(true);
+    }, [isOpen]);
     const [opening, setOpening] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [historyBlocks, setHistoryBlocks] = useState<TerminalCommandBlock[]>([]);
@@ -117,7 +127,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       >
     >({});
     const tabCounterRef = useRef(0);
-    const activeEngagementRef = useRef(engagementId);
+    const aliveRef = useRef(true);
 
     const loadHistory = useCallback(async () => {
       try {
@@ -129,12 +139,16 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     }, [engagementId]);
 
     useEffect(() => {
-      if (activeEngagementRef.current !== engagementId) {
-        activeEngagementRef.current = engagementId;
-        // Close previous engagement's active PTY sessions cleanly so no hidden shells stay alive.
-        const previousIds = Object.keys(instancesRef.current);
-        for (const sid of previousIds) {
-          const inst = instancesRef.current[sid];
+      void loadHistory();
+    }, [loadHistory]);
+
+    // Rendered with `key={engagementId}`: leaving an engagement closes its shells, so none
+    // keeps running out of sight and nothing carries over to the next engagement.
+    useEffect(() => {
+      aliveRef.current = true;
+      return () => {
+        aliveRef.current = false;
+        for (const [sid, inst] of Object.entries(instancesRef.current)) {
           try {
             inst.webgl?.dispose();
           } catch {
@@ -144,13 +158,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           void api.closeTerminalSession(sid).catch(() => {});
         }
         instancesRef.current = {};
-        setTabs([]);
-        setActiveTabId(null);
-        setError(null);
-        setHighlightedBlockId(null);
-      }
-      void loadHistory();
-    }, [engagementId, loadHistory]);
+      };
+    }, []);
 
     // Pool a single WebGL context strictly for the currently visible active tab so
     // Linux / Chromebook WebView instances never exhaust WebGL contexts.
@@ -190,35 +199,36 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       }
     }, [activeTabId, isOpen, viewMode, tabs.length]);
 
-    // Keep xterm theme synced with Dylen Orbit Dark/Light mode.
+    // Keep open terminals in the active theme's colors.
     useEffect(() => {
-      const nextTheme = xtermThemeForMode(themeMode);
+      const nextTheme = xtermThemeFromTokens();
       for (const inst of Object.values(instancesRef.current)) {
         inst.term.options.theme = nextTheme;
       }
-    }, [themeMode]);
+    }, [themeKey]);
 
-    // Resize active terminal cleanly when pane visibility, width preset, or window changes.
+    const fitActive = useCallback(() => {
+      if (!isOpen || viewMode !== "live" || !activeTabId) return;
+      const inst = instancesRef.current[activeTabId];
+      if (!inst) return;
+      try {
+        inst.fit.fit();
+        void api.resizeTerminal(activeTabId, inst.term.cols, inst.term.rows);
+      } catch {
+        // ignore
+      }
+    }, [activeTabId, isOpen, viewMode]);
+
+    // Refit when the pane opens, its tab changes, or the window resizes. The wide toggle
+    // animates, so that one refits when the pane reaches its new width (onTransitionEnd).
     useEffect(() => {
-      if (!isOpen) return;
-      const handleResize = () => {
-        if (viewMode !== "live" || !activeTabId) return;
-        const inst = instancesRef.current[activeTabId];
-        if (!inst) return;
-        try {
-          inst.fit.fit();
-          void api.resizeTerminal(activeTabId, inst.term.cols, inst.term.rows);
-        } catch {
-          // ignore
-        }
-      };
-      const raf = requestAnimationFrame(handleResize);
-      window.addEventListener("resize", handleResize);
+      const raf = requestAnimationFrame(fitActive);
+      window.addEventListener("resize", fitActive);
       return () => {
         cancelAnimationFrame(raf);
-        window.removeEventListener("resize", handleResize);
+        window.removeEventListener("resize", fitActive);
       };
-    }, [activeTabId, isOpen, widthPreset, viewMode]);
+    }, [fitActive]);
 
     const handlePtyEvent = useCallback(
       (payload: TerminalEventPayload) => {
@@ -250,7 +260,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           void loadHistory();
           onBlockFinished();
           if (assetsIngested && assetsIngested > 0) {
-            setStatusToast(`Added/updated ${assetsIngested} asset(s) in Files & Logins.`);
+            setStatusToast(`Added or updated ${assetsIngested} ${assetsIngested === 1 ? "item" : "items"} in Files & logins.`);
           }
         } else if (event.event === "exited") {
           onBlockFinished();
@@ -290,6 +300,12 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           onEvent: handlePtyEvent,
         });
 
+        // The user may have moved to another engagement while the shell was opening.
+        if (!aliveRef.current) {
+          void api.closeTerminalSession(record.id).catch(() => {});
+          return null;
+        }
+
         assignedSessionId = record.id;
 
         setTabs((prev) => [
@@ -309,6 +325,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
         // Initialize xterm once its container element mounts on next frame.
         requestAnimationFrame(() => {
+          if (!aliveRef.current) {
+            void api.closeTerminalSession(record.id).catch(() => {});
+            return;
+          }
           const el = mountRefs.current[record.id];
           if (!el || instancesRef.current[record.id]) return;
 
@@ -318,7 +338,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             fontSize: 12.5,
             cursorBlink: true,
             scrollback: 10000,
-            theme: xtermThemeForMode(themeMode),
+            // Programs may pick colors that are hard to read on some themes; xterm corrects them.
+            minimumContrastRatio: 4.5,
+            theme: xtermThemeFromTokens(),
           });
           const fit = new FitAddon();
           term.loadAddon(fit);
@@ -344,7 +366,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       } finally {
         setOpening(false);
       }
-    }, [containerRunning, engagementId, handlePtyEvent, themeMode]);
+    }, [containerRunning, engagementId, handlePtyEvent]);
 
     const closeTab = async (sessionId: string) => {
       const inst = instancesRef.current[sessionId];
@@ -408,17 +430,22 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
     const activeTab = tabs.find((t) => t.sessionId === activeTabId) ?? null;
 
-    const cycleWidth = () => {
-      setWidthPreset((prev) =>
-        prev === "compact" ? "normal" : prev === "normal" ? "wide" : "compact",
-      );
-    };
+    const ownerState = activeTab?.paused
+      ? { label: "Paused", icon: <Pause size={13} /> }
+      : activeTab?.exited
+        ? { label: "Disconnected", icon: <Prohibit size={13} /> }
+        : activeTab?.interactive
+          ? { label: "Interactive stream", icon: <PlugsConnected size={13} /> }
+          : { label: "Human-owned", icon: <User size={13} /> };
 
     return (
       <aside
-        className={`terminal-pane ${widthPreset === "wide" ? "wide" : widthPreset === "compact" ? "compact" : ""} ${isOpen ? "" : "closed"}`}
+        className={`terminal-pane ${wide ? "wide" : ""} ${slides ? "slides" : ""} ${isOpen ? "" : "closed"}`}
         aria-label="Shared Terminal"
         aria-hidden={!isOpen}
+        onTransitionEnd={(e) => {
+          if (e.target === e.currentTarget && e.propertyName === "width") fitActive();
+        }}
       >
         <div className="term-header">
           <div className="term-tabs">
@@ -429,7 +456,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               >
                 <button
                   type="button"
-                  className="term-tab-close"
+                  className="term-tab-name"
                   onClick={() => {
                     setActiveTabId(tab.sessionId);
                     setViewMode("live");
@@ -441,6 +468,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                   type="button"
                   className="term-tab-close"
                   aria-label={`Close ${tab.title}`}
+                  data-tip="Close tab"
                   onClick={() => void closeTab(tab.sessionId)}
                 >
                   ×
@@ -448,145 +476,97 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               </div>
             ))}
 
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="New terminal tab"
-              title="New terminal tab"
+            <IconButton
+              label="New terminal tab"
               disabled={opening || !containerRunning}
               onClick={() => void openNewTab()}
             >
               <Plus size={14} />
-            </button>
+            </IconButton>
           </div>
 
           <div className="term-actions">
-            <button
-              type="button"
-              className={`icon-btn ${viewMode === "history" ? "active" : ""}`}
-              aria-label="Toggle command block history"
+            <IconButton
+              label="Saved commands (secrets removed)"
+              active={viewMode === "history"}
               aria-pressed={viewMode === "history"}
-              title="Saved command blocks (secret-scrubbed)"
               onClick={() => {
                 setViewMode((v) => (v === "history" ? "live" : "history"));
                 void loadHistory();
               }}
             >
               <ClockCounterClockwise size={15} />
-            </button>
-            <button
-              type="button"
-              className="pbtn btn-tight"
-              title="Cycle terminal pane width"
-              onClick={cycleWidth}
+            </IconButton>
+            <IconButton
+              label={wide ? "Make terminal narrower" : "Make terminal wider"}
+              onClick={() => setWide((v) => !v)}
             >
-              {widthPreset === "compact" ? "S" : widthPreset === "normal" ? "M" : "L"}
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Close terminal pane"
-              title="Close terminal pane"
-              onClick={onClose}
-            >
+              {wide ? <ArrowsInSimple size={15} /> : <ArrowsOutSimple size={15} />}
+            </IconButton>
+            <IconButton label="Hide Shared Terminal" onClick={onClose}>
               <X size={15} />
-            </button>
+            </IconButton>
           </div>
         </div>
 
-        <div className="term-status-bar">
-          <div className="sb-left">
-            <span
-              className={`term-state-pill ${
-                activeTab?.paused
-                  ? "paused"
-                  : activeTab?.interactive
-                    ? "interactive"
-                    : ""
-              }`}
-            >
-              <span
-                className={`live-dot ${activeTab?.paused ? "warn" : ""}`}
-              />
-              {activeTab?.paused
-                ? "Paused"
-                : activeTab?.exited
-                  ? "Disconnected"
-                  : activeTab?.interactive
-                    ? "Interactive stream"
-                    : activeTab
-                      ? "Human-owned"
-                      : engagementName}
-            </span>
-            {activeTab?.cwd && <span className="mono">{activeTab.cwd}</span>}
-          </div>
-
-          {activeTab && activeTab.exited && containerRunning && (
-            <div className="term-actions">
+        {activeTab && viewMode === "live" && (
+          <div className="term-status-bar">
+            <div className="term-status-left">
+              <span className={`term-state ${activeTab.paused ? "paused" : ""}`}>
+                {ownerState.icon}
+                {ownerState.label}
+              </span>
+              {activeTab.cwd && <span className="term-cwd">{activeTab.cwd}</span>}
+            </div>
+            {activeTab.exited ? (
+              containerRunning && (
+                <button
+                  type="button"
+                  className="pbtn pbtn-quiet"
+                  onClick={() => void openNewTab()}
+                >
+                  <Plus size={12} />
+                  New shell
+                </button>
+              )
+            ) : activeTab.paused ? (
               <button
                 type="button"
-                className="pbtn btn-tight"
-                onClick={() => void openNewTab()}
+                className="pbtn pbtn-quiet"
+                onClick={() => void api.resumeTerminal(activeTab.sessionId)}
               >
-                <Plus size={12} />
-                New shell
+                <Play size={12} />
+                Resume
               </button>
-            </div>
-          )}
-
-          {activeTab && !activeTab.exited && (
-            <div className="term-actions">
-              {activeTab.paused ? (
-                <button
-                  type="button"
-                  className="pbtn btn-tight"
-                  onClick={() => void api.resumeTerminal(activeTab.sessionId)}
-                >
-                  <Play size={12} />
-                  Resume
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pbtn btn-tight"
-                  title="Send Ctrl+C and pause queued runs"
-                  onClick={() => void api.pauseTerminal(activeTab.sessionId)}
-                >
-                  <Pause size={12} />
-                  Pause
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+            ) : (
+              <button
+                type="button"
+                className="pbtn pbtn-quiet"
+                data-tip="Sends Ctrl+C and pauses queued runs"
+                onClick={() => void api.pauseTerminal(activeTab.sessionId)}
+              >
+                <Pause size={12} />
+                Pause
+              </button>
+            )}
+          </div>
+        )}
 
         {error && (
-          <div className="notice notice-err">
-            <div className="notice-body">
-              <div className="notice-sub">{error}</div>
-            </div>
-            <button
-              type="button"
-              className="pbtn btn-tight"
-              onClick={() => setError(null)}
-            >
-              Dismiss
-            </button>
+          <div className="notice notice-err" role="alert">
+            <div className="notice-sub">{error}</div>
+            <IconButton label="Dismiss" onClick={() => setError(null)}>
+              <X size={15} />
+            </IconButton>
           </div>
         )}
 
         {statusToast && (
-          <div className="notice notice-ok">
-            <div className="notice-body">
-              <div className="notice-sub">{statusToast}</div>
-            </div>
-            <button
-              type="button"
-              className="pbtn btn-tight"
-              onClick={() => setStatusToast(null)}
-            >
-              OK
-            </button>
+          <div className="notice" role="status">
+            <div className="notice-sub">{statusToast}</div>
+            <IconButton label="Dismiss" onClick={() => setStatusToast(null)}>
+              <X size={15} />
+            </IconButton>
           </div>
         )}
 
@@ -603,7 +583,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
           {viewMode === "live" && tabs.length === 0 && (
             <div className="term-empty">
-              <TerminalWindow size={28} />
               <div>
                 {containerRunning
                   ? "Open a shell tab to run scoped tools visibly."
@@ -627,7 +606,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             <div className="term-history">
               {historyBlocks.length === 0 ? (
                 <div className="term-empty">
-                  Saved command blocks appear here after commands finish. Known vault secrets and tokens are redacted before saving.
+                  Saved command blocks appear here after commands finish. Known saved logins and tokens are removed before saving.
                 </div>
               ) : (
                 historyBlocks.map((block) => (
@@ -636,10 +615,15 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                     className={`cmd-card ${highlightedBlockId === block.id ? "highlighted" : ""}`}
                   >
                     <div className="cmd-card-head">
-                      <span className="tag tag-blue">
+                      <span>
+                        {block.origin === "dispatch" ? (
+                          <Wrench size={13} />
+                        ) : (
+                          <User size={13} />
+                        )}
                         {block.origin === "dispatch" ? block.toolId ?? "Tool" : "Human"}
                       </span>
-                      <span className="mono">
+                      <span>
                         {block.exitCode !== null ? `exit ${block.exitCode}` : "running"}
                         {block.durationMs !== null ? ` · ${block.durationMs} ms` : ""}
                       </span>

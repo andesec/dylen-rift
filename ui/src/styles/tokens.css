@@ -1,48 +1,42 @@
-/* Dylen Orbit 7-Theme Solid RGB Design System (WCAG AA contrast, zero rgba/opacity/blur) */
+/* Dylen Orbit 7-Theme Solid RGB Design System (WCAG AA contrast, zero rgba/opacity/blur).
+   accent = links, current item, progress. primary = the main button. field-line = the outline of anything you can type in. */
 
 :root {
   color-scheme: light;
   --stage: rgb(234, 237, 241);
   --stage-ink: rgb(15, 17, 20);
   --stage-muted: rgb(82, 88, 96);
-
   --bg-0: rgb(246, 247, 249);
   --bg-1: rgb(255, 255, 255);
   --bg-2: rgb(249, 250, 251);
   --bg-3: rgb(238, 241, 245);
   --bg-hover: rgb(232, 236, 241);
   --bg-active: rgb(222, 232, 250);
-
   --line-1: rgb(226, 230, 235);
   --line-2: rgb(202, 207, 214);
+  --field-line: rgb(138, 144, 151);
   --frame-edge: rgb(186, 192, 200);
-
   --ink-1: rgb(15, 17, 20);
   --ink-2: rgb(54, 60, 68);
   --ink-3: rgb(86, 92, 100);
   --ink-4: rgb(98, 104, 112);
-
   --accent: rgb(29, 78, 216);
   --accent-hi: rgb(3, 105, 161);
   --accent-bg: rgb(230, 238, 254);
   --accent-line: rgb(180, 204, 248);
   --accent-ink: rgb(255, 255, 255);
-
+  --primary: rgb(13, 13, 13);
+  --primary-hi: rgb(52, 52, 52);
+  --primary-ink: rgb(255, 255, 255);
   --ok: rgb(21, 128, 61);
   --ok-bg: rgb(230, 252, 238);
   --ok-line: rgb(162, 230, 188);
-
   --warn: rgb(154, 82, 8);
   --warn-bg: rgb(254, 246, 224);
   --warn-line: rgb(236, 204, 132);
-
   --red: rgb(185, 28, 28);
   --red-bg: rgb(254, 234, 234);
   --red-line: rgb(242, 180, 180);
-
-  --bg-progress-track: rgb(226, 230, 235);
-  --bg-progress-fill: rgb(29, 78, 216);
-
   --scroll-track: rgb(242, 244, 247);
   --scroll-thumb: rgb(198, 203, 210);
 
@@ -55,44 +49,37 @@
   --stage: rgb(11, 12, 14);
   --stage-ink: rgb(238, 240, 242);
   --stage-muted: rgb(150, 156, 164);
-
   --bg-0: rgb(21, 22, 25);
   --bg-1: rgb(29, 30, 34);
   --bg-2: rgb(36, 38, 42);
   --bg-3: rgb(44, 47, 52);
   --bg-hover: rgb(42, 45, 50);
   --bg-active: rgb(38, 54, 78);
-
   --line-1: rgb(43, 46, 51);
   --line-2: rgb(60, 64, 70);
+  --field-line: rgb(100, 105, 112);
   --frame-edge: rgb(64, 68, 75);
-
   --ink-1: rgb(240, 242, 245);
   --ink-2: rgb(194, 198, 205);
   --ink-3: rgb(154, 160, 168);
   --ink-4: rgb(134, 140, 148);
-
   --accent: rgb(104, 172, 252);
   --accent-hi: rgb(68, 196, 248);
   --accent-bg: rgb(26, 44, 68);
   --accent-line: rgb(52, 82, 122);
   --accent-ink: rgb(12, 18, 28);
-
+  --primary: rgb(236, 236, 236);
+  --primary-hi: rgb(208, 208, 208);
+  --primary-ink: rgb(13, 13, 13);
   --ok: rgb(62, 216, 120);
   --ok-bg: rgb(18, 48, 30);
   --ok-line: rgb(36, 88, 54);
-
   --warn: rgb(252, 182, 72);
   --warn-bg: rgb(50, 36, 14);
   --warn-line: rgb(96, 70, 28);
-
   --red: rgb(252, 132, 132);
   --red-bg: rgb(58, 22, 22);
   --red-line: rgb(108, 42, 42);
-
-  --bg-progress-track: rgb(43, 46, 51);
-  --bg-progress-fill: rgb(104, 172, 252);
-
   --scroll-track: rgb(21, 22, 25);
   --scroll-thumb: rgb(56, 60, 68);
 }
@@ -108,9 +95,12 @@
   --bg-active: rgb(32, 47, 66);
   --line-1: rgb(38, 40, 46);
   --line-2: rgb(54, 56, 64);
+  --field-line: rgb(96, 100, 108);
   --accent: rgb(96, 165, 250);
   --accent-bg: rgb(32, 47, 66);
-  --bg-progress-fill: rgb(96, 165, 250);
+  --primary: rgb(37, 99, 235);
+  --primary-hi: rgb(32, 85, 202);
+  --primary-ink: rgb(255, 255, 255);
   --scroll-track: rgb(22, 22, 26);
   --scroll-thumb: rgb(52, 54, 62);
 }
@@ -119,10 +109,13 @@
   --bg-1: rgb(255, 255, 255);
   --bg-2: rgb(250, 251, 252);
   --bg-active: rgb(221, 234, 250);
+  --field-line: rgb(138, 144, 151);
   --ink-1: rgb(31, 35, 40);
-  --accent: rgb(9, 105, 218);
+  --accent: rgb(9, 101, 209);
   --accent-bg: rgb(221, 234, 250);
-  --bg-progress-fill: rgb(9, 105, 218);
+  --primary: rgb(9, 105, 218);
+  --primary-hi: rgb(8, 90, 187);
+  --primary-ink: rgb(255, 255, 255);
 }
 
 /* Forest */
@@ -136,6 +129,7 @@
   --bg-active: rgb(47, 54, 38);
   --line-1: rgb(46, 66, 52);
   --line-2: rgb(64, 88, 70);
+  --field-line: rgb(96, 120, 102);
   --ink-1: rgb(240, 250, 240);
   --ink-2: rgb(196, 214, 198);
   --ink-3: rgb(154, 176, 158);
@@ -145,8 +139,9 @@
   --accent-bg: rgb(47, 48, 34);
   --accent-line: rgb(88, 82, 56);
   --accent-ink: rgb(18, 24, 18);
-  --bg-progress-track: rgb(46, 66, 52);
-  --bg-progress-fill: rgb(196, 156, 108);
+  --primary: rgb(149, 110, 74);
+  --primary-hi: rgb(128, 95, 64);
+  --primary-ink: rgb(255, 255, 255);
   --scroll-track: rgb(30, 45, 35);
   --scroll-thumb: rgb(64, 88, 70);
 }
@@ -160,16 +155,18 @@
   --bg-active: rgb(230, 229, 220);
   --line-1: rgb(208, 226, 208);
   --line-2: rgb(184, 208, 184);
+  --field-line: rgb(119, 146, 122);
   --ink-1: rgb(35, 60, 40);
   --ink-2: rgb(56, 82, 60);
   --ink-3: rgb(76, 104, 80);
-  --ink-4: rgb(92, 118, 96);
+  --ink-4: rgb(90, 116, 94);
   --accent: rgb(124, 88, 52);
   --accent-hi: rgb(28, 118, 68);
   --accent-bg: rgb(236, 232, 222);
   --accent-line: rgb(202, 192, 174);
-  --bg-progress-track: rgb(208, 226, 208);
-  --bg-progress-fill: rgb(124, 88, 52);
+  --primary: rgb(124, 88, 52);
+  --primary-hi: rgb(107, 76, 45);
+  --primary-ink: rgb(255, 255, 255);
   --scroll-track: rgb(233, 244, 233);
   --scroll-thumb: rgb(182, 204, 182);
 }
@@ -185,17 +182,19 @@
   --bg-active: rgb(19, 54, 76);
   --line-1: rgb(34, 58, 82);
   --line-2: rgb(52, 82, 110);
+  --field-line: rgb(85, 115, 142);
   --ink-1: rgb(240, 248, 255);
   --ink-2: rgb(188, 210, 228);
   --ink-3: rgb(144, 174, 198);
   --ink-4: rgb(124, 156, 182);
   --accent: rgb(68, 184, 236);
-  --accent-hi: rgb(96, 206, 248);
+  --accent-hi: rgb(210, 170, 55);
   --accent-bg: rgb(19, 54, 76);
   --accent-line: rgb(42, 96, 128);
   --accent-ink: rgb(8, 20, 32);
-  --bg-progress-track: rgb(34, 58, 82);
-  --bg-progress-fill: rgb(68, 184, 236);
+  --primary: rgb(190, 148, 28);
+  --primary-hi: rgb(199, 163, 60);
+  --primary-ink: rgb(6, 16, 26);
   --scroll-track: rgb(20, 40, 60);
   --scroll-thumb: rgb(52, 82, 110);
 }
@@ -209,16 +208,18 @@
   --bg-active: rgb(214, 232, 239);
   --line-1: rgb(204, 224, 234);
   --line-2: rgb(178, 204, 218);
+  --field-line: rgb(113, 141, 161);
   --ink-1: rgb(25, 55, 82);
   --ink-2: rgb(46, 78, 104);
   --ink-3: rgb(68, 98, 122);
   --ink-4: rgb(82, 110, 132);
-  --accent: rgb(14, 116, 144);
-  --accent-hi: rgb(3, 105, 161);
+  --accent: rgb(13, 111, 138);
+  --accent-hi: rgb(130, 105, 34);
   --accent-bg: rgb(214, 232, 239);
   --accent-line: rgb(168, 208, 224);
-  --bg-progress-track: rgb(204, 224, 234);
-  --bg-progress-fill: rgb(14, 116, 144);
+  --primary: rgb(210, 170, 55);
+  --primary-hi: rgb(216, 182, 83);
+  --primary-ink: rgb(16, 36, 53);
   --scroll-track: rgb(232, 242, 246);
   --scroll-thumb: rgb(174, 202, 216);
 }
@@ -234,6 +235,7 @@
   --bg-active: rgb(34, 54, 56);
   --line-1: rgb(66, 52, 50);
   --line-2: rgb(88, 70, 66);
+  --field-line: rgb(125, 108, 100);
   --ink-1: rgb(250, 242, 230);
   --ink-2: rgb(212, 198, 184);
   --ink-3: rgb(174, 158, 144);
@@ -243,8 +245,9 @@
   --accent-bg: rgb(34, 54, 56);
   --accent-line: rgb(56, 94, 96);
   --accent-ink: rgb(16, 26, 26);
-  --bg-progress-track: rgb(66, 52, 50);
-  --bg-progress-fill: rgb(62, 196, 202);
+  --primary: rgb(246, 90, 68);
+  --primary-hi: rgb(247, 113, 94);
+  --primary-ink: rgb(21, 16, 16);
   --scroll-track: rgb(46, 36, 34);
   --scroll-thumb: rgb(88, 70, 66);
 }
@@ -258,16 +261,18 @@
   --bg-active: rgb(220, 230, 225);
   --line-1: rgb(220, 210, 196);
   --line-2: rgb(196, 184, 168);
+  --field-line: rgb(150, 130, 117);
   --ink-1: rgb(74, 48, 42);
   --ink-2: rgb(96, 68, 60);
   --ink-3: rgb(112, 86, 76);
   --ink-4: rgb(122, 98, 88);
-  --accent: rgb(22, 118, 122);
+  --accent: rgb(20, 112, 116);
   --accent-hi: rgb(18, 108, 112);
   --accent-bg: rgb(220, 234, 232);
   --accent-line: rgb(172, 206, 204);
-  --bg-progress-track: rgb(220, 210, 196);
-  --bg-progress-fill: rgb(22, 118, 122);
+  --primary: rgb(196, 62, 40);
+  --primary-hi: rgb(169, 53, 34);
+  --primary-ink: rgb(255, 255, 255);
   --scroll-track: rgb(240, 233, 220);
   --scroll-thumb: rgb(196, 184, 168);
 }
@@ -283,17 +288,19 @@
   --bg-active: rgb(45, 49, 62);
   --line-1: rgb(58, 52, 44);
   --line-2: rgb(84, 76, 64);
+  --field-line: rgb(121, 112, 97);
   --ink-1: rgb(245, 238, 225);
   --ink-2: rgb(204, 194, 178);
   --ink-3: rgb(168, 158, 140);
-  --ink-4: rgb(148, 138, 122);
+  --ink-4: rgb(151, 142, 126);
   --accent: rgb(124, 154, 236);
   --accent-hi: rgb(217, 168, 78);
   --accent-bg: rgb(45, 49, 62);
   --accent-line: rgb(74, 84, 114);
   --accent-ink: rgb(18, 20, 28);
-  --bg-progress-track: rgb(58, 52, 44);
-  --bg-progress-fill: rgb(124, 154, 236);
+  --primary: rgb(217, 158, 63);
+  --primary-hi: rgb(222, 172, 90);
+  --primary-ink: rgb(20, 18, 14);
   --scroll-track: rgb(44, 40, 32);
   --scroll-thumb: rgb(84, 76, 64);
 }
@@ -307,16 +314,19 @@
   --bg-active: rgb(222, 224, 234);
   --line-1: rgb(216, 210, 194);
   --line-2: rgb(190, 182, 164);
+  --field-line: rgb(144, 132, 113);
   --ink-1: rgb(62, 50, 35);
   --ink-2: rgb(86, 72, 54);
   --ink-3: rgb(104, 90, 70);
   --ink-4: rgb(116, 102, 82);
   --accent: rgb(52, 70, 128);
-  --accent-hi: rgb(154, 104, 24);
+  --accent-hi: rgb(142, 96, 22);
   --accent-bg: rgb(222, 226, 240);
   --accent-line: rgb(182, 190, 218);
-  --bg-progress-track: rgb(216, 210, 194);
-  --bg-progress-fill: rgb(52, 70, 128);
+  --primary: rgb(133, 77, 14);
+  --primary-hi: rgb(114, 66, 12);
+  --primary-ink: rgb(255, 255, 255);
+  --warn: rgb(150, 79, 8);
   --scroll-track: rgb(238, 233, 218);
   --scroll-thumb: rgb(190, 182, 164);
 }
@@ -332,6 +342,7 @@
   --bg-active: rgb(34, 44, 72);
   --line-1: rgb(44, 36, 68);
   --line-2: rgb(66, 54, 96);
+  --field-line: rgb(105, 95, 134);
   --ink-1: rgb(245, 243, 255);
   --ink-2: rgb(198, 194, 220);
   --ink-3: rgb(158, 152, 186);
@@ -341,8 +352,9 @@
   --accent-bg: rgb(34, 44, 72);
   --accent-line: rgb(64, 82, 128);
   --accent-ink: rgb(14, 16, 28);
-  --bg-progress-track: rgb(44, 36, 68);
-  --bg-progress-fill: rgb(108, 174, 252);
+  --primary: rgb(112, 88, 186);
+  --primary-hi: rgb(96, 76, 160);
+  --primary-ink: rgb(255, 255, 255);
   --scroll-track: rgb(26, 20, 42);
   --scroll-thumb: rgb(66, 54, 96);
 }
@@ -356,16 +368,35 @@
   --bg-active: rgb(220, 229, 251);
   --line-1: rgb(220, 222, 238);
   --line-2: rgb(196, 200, 222);
+  --field-line: rgb(140, 139, 163);
   --ink-1: rgb(18, 14, 28);
   --ink-2: rgb(60, 54, 78);
   --ink-3: rgb(90, 84, 110);
   --ink-4: rgb(102, 96, 122);
-  --accent: rgb(37, 99, 235);
+  --accent: rgb(35, 93, 221);
   --accent-hi: rgb(109, 40, 217);
   --accent-bg: rgb(220, 229, 251);
   --accent-line: rgb(178, 198, 246);
-  --bg-progress-track: rgb(220, 222, 238);
-  --bg-progress-fill: rgb(37, 99, 235);
+  --primary: rgb(102, 88, 190);
+  --primary-hi: rgb(88, 76, 163);
+  --primary-ink: rgb(255, 255, 255);
   --scroll-track: rgb(243, 244, 252);
   --scroll-thumb: rgb(196, 200, 222);
+}
+
+/* Monochrome sits on top of any theme: it keeps the background tint and drops accent and status hues.
+   Red (danger) and amber (needs you) stay. */
+body[data-mono][data-mono="on"] {
+  --accent: var(--ink-1);
+  --accent-hi: var(--ink-2);
+  --accent-bg: var(--bg-3);
+  --accent-line: var(--line-2);
+  --accent-ink: var(--bg-1);
+  --primary: var(--ink-1);
+  --primary-hi: var(--ink-2);
+  --primary-ink: var(--bg-1);
+  --bg-active: var(--line-1);
+  --ok: var(--ink-3);
+  --ok-bg: var(--bg-3);
+  --ok-line: var(--line-2);
 }

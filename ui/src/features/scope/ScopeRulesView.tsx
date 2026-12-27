@@ -1,19 +1,21 @@
 import { useEffect, useState } from "react";
 import {
   ArrowClockwise,
+  Check,
   CheckCircle,
   Cube,
-  Eye,
-  EyeSlash,
-  Key,
   LockSimple,
   Play,
-  Plus,
   ShieldCheck,
-  ShieldWarning,
   Trash,
   WarningCircle,
+  X,
 } from "@phosphor-icons/react";
+import { IconButton } from "../../components/IconButton";
+import { Fold } from "../../components/Fold";
+import { Segmented } from "../../components/Segmented";
+import { StateIcon } from "../../components/StateIcon";
+import { TargetList } from "../../components/TargetList";
 import { api, toUserError } from "../../lib/api";
 import type {
   AuditEntry,
@@ -25,7 +27,6 @@ import type {
   ScopeCheckResult,
   ScopePolicy,
   TierPolicyDefault,
-  VaultSecretMeta,
 } from "../../lib/types";
 
 const AUDIT_LABELS: Record<AuditOutcome, string> = {
@@ -38,6 +39,8 @@ const AUDIT_LABELS: Record<AuditOutcome, string> = {
   firewall_self_test_failed: "Firewall failed",
   secret_accessed: "Login viewed",
 };
+
+const AUDIT_LIMIT = 30;
 
 interface ScopeRulesViewProps {
   engagement: Engagement;
@@ -74,13 +77,8 @@ export function ScopeRulesView({
   const [scopeTestResult, setScopeTestResult] = useState<ScopeCheckResult | null>(null);
 
   const [grants, setGrants] = useState<PermissionGrant[]>([]);
-  const [secrets, setSecrets] = useState<VaultSecretMeta[]>([]);
-  const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
 
-  const [newLabel, setNewLabel] = useState("");
-  const [newUsername, setNewUsername] = useState("");
-  const [newSecret, setNewSecret] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
@@ -89,19 +87,16 @@ export function ScopeRulesView({
     setDirty(false);
     setError(null);
     setScopeTestResult(null);
-    setRevealed({});
     setConfirmDelete(false);
   }, [engagement]);
 
   const reloadSecurityState = async () => {
     try {
-      const [g, s, a] = await Promise.all([
+      const [g, a] = await Promise.all([
         api.listGrants(engagement.id),
-        api.listVaultSecrets(engagement.id),
-        api.listAuditEntries(engagement.id, 30),
+        api.listAuditEntries(engagement.id, AUDIT_LIMIT),
       ]);
       setGrants(g);
-      setSecrets(s);
       setAuditEntries(a);
     } catch (err) {
       setError(toUserError(err, "Could not load security records for this engagement."));
@@ -134,7 +129,7 @@ export function ScopeRulesView({
       onUpdated(updated);
       await reloadSecurityState();
     } catch (err) {
-      setError(toUserError(err, "Could not save Scope & Rules."));
+      setError(toUserError(err, "Could not save Scope & rules."));
     } finally {
       setSaving(false);
     }
@@ -173,7 +168,7 @@ export function ScopeRulesView({
       setScopeTestResult(res);
       await reloadSecurityState();
     } catch (err) {
-      setError(toUserError(err, "Could not evaluate target against Scope Policy."));
+      setError(toUserError(err, "Could not check that address."));
     }
   };
 
@@ -197,58 +192,6 @@ export function ScopeRulesView({
     }
   };
 
-  const handleAddSecret = async () => {
-    if (!newLabel.trim() || !newSecret) {
-      setError("Provide a label and password or token to save in the encrypted vault.");
-      return;
-    }
-    setError(null);
-    try {
-      await api.addVaultSecret({
-        engagementId: engagement.id,
-        label: newLabel.trim(),
-        username: newUsername.trim(),
-        secret: newSecret,
-        kind: "target_login",
-        notes: "",
-      });
-      setNewLabel("");
-      setNewUsername("");
-      setNewSecret("");
-      await reloadSecurityState();
-    } catch (err) {
-      setError(toUserError(err, "Could not save login to the OS Keychain vault."));
-    }
-  };
-
-  const handleToggleReveal = async (secretId: string) => {
-    if (revealed[secretId] !== undefined) {
-      const copy = { ...revealed };
-      delete copy[secretId];
-      setRevealed(copy);
-      return;
-    }
-    try {
-      const value = await api.revealVaultSecret(engagement.id, secretId);
-      setRevealed((prev) => ({ ...prev, [secretId]: value }));
-      await reloadSecurityState();
-    } catch (err) {
-      setError(toUserError(err, "Could not unlock this credential from the vault."));
-    }
-  };
-
-  const handleDeleteSecret = async (secretId: string) => {
-    try {
-      await api.deleteVaultSecret(engagement.id, secretId);
-      const copy = { ...revealed };
-      delete copy[secretId];
-      setRevealed(copy);
-      await reloadSecurityState();
-    } catch (err) {
-      setError(toUserError(err, "Could not remove this credential."));
-    }
-  };
-
   const handleDeleteEngagement = async () => {
     setError(null);
     try {
@@ -260,109 +203,103 @@ export function ScopeRulesView({
   };
 
   const activeGrants = grants.filter((g) => !g.revokedAt);
+  const firewallFailed = Boolean(
+    containerStatus?.selfTest && !containerStatus.selfTest.passed,
+  );
 
   return (
     <div className="sheet">
       <div className="sheet-inner">
         <div className="sheet-head">
           <div>
-            <h1 className="sheet-title">Scope &amp; Rules</h1>
+            <h1 className="sheet-title">Scope &amp; rules</h1>
             <p className="sheet-sub">
-              Hard boundaries enforced in compiled code and inside your container runtime — never left to prompts.
+              Enforced by the app and the container’s network, so an AI can’t override them.
             </p>
           </div>
-          <div className="btn-group">
-            <button
-              type="button"
-              className={`pbtn ${dirty ? "pbtn-primary" : ""}`}
-              disabled={!dirty || saving}
-              onClick={handleSave}
-            >
-              {saving ? "Saving…" : dirty ? "Save changes" : "Saved"}
-            </button>
-          </div>
+          <button
+            type="button"
+            className={`pbtn ${dirty ? "pbtn-primary" : ""}`}
+            disabled={!dirty || saving}
+            onClick={() => void handleSave()}
+          >
+            <Check size={14} />
+            {saving ? "Saving…" : dirty ? "Save changes" : "Saved"}
+          </button>
         </div>
 
         {error && (
           <div className="notice notice-err" role="alert">
-            <div className="notice-body">
-              <div className="notice-title">
-                <WarningCircle size={15} weight="fill" />
-                Action could not complete
-              </div>
-              <div className="notice-sub">{error}</div>
-            </div>
+            <div className="notice-sub">{error}</div>
           </div>
         )}
 
-        {/* Container & Fail-Closed Egress Self-Test Status */}
+        {/* Container & fail-closed firewall check */}
         <div className="sec-block">
-          <div className="sec-label">Execution Runtime &amp; Egress Self-Test</div>
-          <div
-            className={`notice ${
-              containerStatus?.running && containerStatus.selfTest?.passed
-                ? "notice-ok"
-                : containerStatus?.selfTest && !containerStatus.selfTest.passed
-                  ? "notice-err"
-                  : "notice-warn"
-            }`}
-          >
-            <div className="notice-body">
-              <div className="notice-title">
-                <Cube size={16} weight="bold" />
-                {containerStatus?.running
-                  ? `${containerStatus.containerName} (${containerStatus.mode === "shared" ? "Shared" : "Dedicated"})`
-                  : "Container not started yet"}
-              </div>
-              <div className="notice-sub">
-                {provisioning && progressLine
-                  ? progressLine
-                  : containerStatus?.message ??
-                    "Start the local container to isolate engagement files and activate container-level DNS and egress enforcement."}
-              </div>
-              {containerStatus?.selfTest && (
-                <div className="notice-sub">
-                  Firewall self-test ({containerStatus.selfTest.backend}):{" "}
-                  <strong>{containerStatus.selfTest.passed ? "Passed" : "Blocked (fail-closed)"}</strong>{" "}
-                  — {containerStatus.selfTest.diagnostic}
+          <div className="sec-label">Container</div>
+          <div className="setting-row">
+            <div className="drow-left">
+              <StateIcon
+                label={
+                  firewallFailed
+                    ? "Firewall check failed"
+                    : containerStatus?.running
+                      ? "Running"
+                      : "Not running"
+                }
+                tone={firewallFailed ? "red" : containerStatus?.running ? "accent" : "quiet"}
+              >
+                {firewallFailed ? <WarningCircle size={16} /> : <Cube size={16} />}
+              </StateIcon>
+              <div className="drow-main">
+                <div className="sr-name">
+                  {containerStatus?.running
+                    ? `${containerStatus.containerName} · ${containerStatus.mode === "shared" ? "Shared" : "Dedicated"}`
+                    : "Not started"}
                 </div>
-              )}
-              {provisioning && (
-                <div className="prog-bar" aria-label="Container provisioning progress">
-                  <div className="prog-fill prog-fill-50" />
+                <div className="sr-desc" role="status">
+                  {provisioning && progressLine
+                    ? progressLine
+                    : containerStatus?.message ??
+                      "Start it to run tools and turn on the network firewall."}
                 </div>
-              )}
+                {containerStatus?.selfTest && (
+                  <div className="sr-desc">
+                    {containerStatus.selfTest.passed
+                      ? "Firewall check passed"
+                      : "Firewall check failed. Don’t run tools until it passes"}{" "}
+                    ({containerStatus.selfTest.backend}) · {containerStatus.selfTest.diagnostic}
+                  </div>
+                )}
+              </div>
             </div>
             <div className="btn-group">
+              {containerStatus?.running && (
+                <IconButton
+                  label="Check the firewall again"
+                  disabled={provisioning}
+                  onClick={() => void onRunSelfTest(engagement.id)}
+                >
+                  <ShieldCheck size={16} />
+                </IconButton>
+              )}
               <button
                 type="button"
-                className="pbtn pbtn-primary"
+                className={`pbtn ${containerStatus?.running ? "" : "pbtn-primary"}`}
                 disabled={provisioning}
-                onClick={() => onProvision(engagement.id)}
+                onClick={() => void onProvision(engagement.id)}
               >
                 {containerStatus?.running ? (
-                  <>
-                    <ArrowClockwise size={14} />
-                    Sync / restart
-                  </>
+                  <ArrowClockwise size={14} className={provisioning ? "spin" : ""} />
                 ) : (
-                  <>
-                    <Play size={14} weight="fill" />
-                    {provisioning ? "Provisioning…" : "Start container"}
-                  </>
+                  <Play size={14} />
                 )}
+                {containerStatus?.running
+                  ? "Restart"
+                  : provisioning
+                    ? "Starting…"
+                    : "Start container"}
               </button>
-              {containerStatus?.running && (
-                <button
-                  type="button"
-                  className="pbtn"
-                  disabled={provisioning}
-                  onClick={() => onRunSelfTest(engagement.id)}
-                >
-                  <ShieldCheck size={14} />
-                  Run firewall self-test
-                </button>
-              )}
             </div>
           </div>
         </div>
@@ -375,156 +312,98 @@ export function ScopeRulesView({
             <div className="sr-info">
               <div className="sr-name">Allowed targets</div>
               <div className="sr-desc">
-                Only these domains, CIDRs, and explicit host:port targets can receive traffic.
+                Only these can receive traffic.
               </div>
             </div>
-            <div className="chip-editor">
-              <div className="tag-list">
-                {scope.allowedTargets.map((target) => (
-                  <span key={target} className="tag tag-allow">
-                    {target}
-                    <button
-                      type="button"
-                      className="tag-x"
-                      aria-label={`Remove ${target}`}
-                      onClick={() =>
-                        mutateScope((prev) => ({
-                          ...prev,
-                          allowedTargets: prev.allowedTargets.filter((t) => t !== target),
-                        }))
-                      }
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div className="chip-add-row">
-                <input
-                  type="text"
-                  className="field-in field-mono"
-                  value={allowedDraft}
-                  onChange={(e) => setAllowedDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddAllowed();
-                    }
-                  }}
-                  placeholder="Add domain, wildcard, or CIDR"
-                  aria-label="Add allowed target"
-                />
-                <button type="button" className="pbtn" onClick={handleAddAllowed}>
-                  <Plus size={14} />
-                  Add
-                </button>
-              </div>
-            </div>
+            <TargetList
+              targets={scope.allowedTargets}
+              draft={allowedDraft}
+              addLabel="Add target"
+              placeholder="Domain, wildcard or IP range"
+              onDraftChange={setAllowedDraft}
+              onAdd={handleAddAllowed}
+              onRemove={(target) =>
+                mutateScope((prev) => ({
+                  ...prev,
+                  allowedTargets: prev.allowedTargets.filter((t) => t !== target),
+                }))
+              }
+            />
           </div>
 
           <div className="setting-row">
             <div className="sr-info">
               <div className="sr-name">Do not touch</div>
               <div className="sr-desc">
-                Excluded hosts block at container DNS/egress; excluded URL paths block pre-flight before execution.
+                Hosts are blocked at the network. Paths are checked before a command runs.
               </div>
             </div>
-            <div className="chip-editor">
-              <div className="tag-list">
-                {scope.excludedTargets.map((target) => (
-                  <span key={target} className="tag tag-deny">
-                    {target}
-                    <button
-                      type="button"
-                      className="tag-x"
-                      aria-label={`Remove exclusion ${target}`}
-                      onClick={() =>
-                        mutateScope((prev) => ({
-                          ...prev,
-                          excludedTargets: prev.excludedTargets.filter((t) => t !== target),
-                        }))
-                      }
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div className="chip-add-row">
-                <input
-                  type="text"
-                  className="field-in field-mono"
-                  value={excludedDraft}
-                  onChange={(e) => setExcludedDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddExcluded();
-                    }
-                  }}
-                  placeholder="Add excluded host or /path/*"
-                  aria-label="Add excluded target"
-                />
-                <button type="button" className="pbtn" onClick={handleAddExcluded}>
-                  <Plus size={14} />
-                  Exclude
-                </button>
-              </div>
-            </div>
+            <TargetList
+              targets={scope.excludedTargets}
+              draft={excludedDraft}
+              addLabel="Exclude"
+              placeholder="Host or /path/*"
+              onDraftChange={setExcludedDraft}
+              onAdd={handleAddExcluded}
+              onRemove={(target) =>
+                mutateScope((prev) => ({
+                  ...prev,
+                  excludedTargets: prev.excludedTargets.filter((t) => t !== target),
+                }))
+              }
+            />
           </div>
 
           <div className="setting-row">
             <div className="sr-info">
-              <div className="sr-name">Test a target against Scope Policy</div>
-              <div className="sr-desc">
-                {dirty
-                  ? "Save your edits first so checks reflect the updated Scope & Rules."
-                  : "Verify immediately whether a URL, domain, IP, or path is allowed or blocked."}
-              </div>
-            </div>
-            <div className="chip-editor">
-              <div className="chip-add-row">
-                <input
-                  type="text"
-                  className="field-in field-mono"
-                  value={scopeTestInput}
-                  disabled={dirty}
-                  onChange={(e) => setScopeTestInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void handleTestScope();
-                    }
-                  }}
-                  placeholder="https://api.staging.acme.test/admin/delete/1"
-                  aria-label="Target URL or IP to test"
-                />
-                <button
-                  type="button"
-                  className="pbtn"
-                  disabled={dirty}
-                  onClick={handleTestScope}
-                >
-                  Check
-                </button>
-              </div>
-              {scopeTestResult && (
-                <span className={`tag ${scopeTestResult.allowed ? "tag-allow" : "tag-deny"}`}>
-                  {scopeTestResult.allowed ? (
-                    <CheckCircle size={13} weight="fill" />
-                  ) : (
-                    <ShieldWarning size={13} weight="fill" />
-                  )}
-                  {scopeTestResult.allowed ? "Allowed" : "Blocked"} · {scopeTestResult.reason}
-                </span>
+              <div className="sr-name">Try a target</div>
+              {scopeTestResult ? (
+                <div className="sr-desc" role="status">
+                  <strong>{scopeTestResult.allowed ? "Allowed" : "Blocked"}</strong> ·{" "}
+                  {scopeTestResult.reason}
+                </div>
+              ) : (
+                <div className="sr-desc">
+                  {dirty
+                    ? "Save your changes first."
+                    : "See whether an address would be allowed. Nothing is sent."}
+                </div>
               )}
             </div>
+            <div className="sr-ctrl">
+              <input
+                type="text"
+                className="field-in field-mono"
+                value={scopeTestInput}
+                disabled={dirty}
+                onChange={(e) => {
+                  setScopeTestInput(e.target.value);
+                  setScopeTestResult(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleTestScope();
+                  }
+                }}
+                placeholder="https://api.staging.acme.test/admin"
+                aria-label="Address to try"
+              />
+              <button
+                type="button"
+                className="pbtn"
+                disabled={dirty || !scopeTestInput.trim()}
+                onClick={() => void handleTestScope()}
+              >
+                Check
+              </button>
+            </div>
           </div>
 
           <div className="setting-row">
             <div className="sr-info">
-              <div className="sr-name">Speed limit (requests / sec)</div>
-              <div className="sr-desc">Maximum request rate applied to active tools.</div>
+              <div className="sr-name">Speed limit</div>
+              <div className="sr-desc">Requests per second for each tool run. Commands you type yourself aren’t limited.</div>
             </div>
             <div className="sr-ctrl">
               <input
@@ -545,12 +424,12 @@ export function ScopeRulesView({
 
         {/* Permissions & Safety */}
         <div className="sec-block">
-          <div className="sec-label">Permissions &amp; Safety</div>
+          <div className="sec-label">Permissions &amp; safety</div>
 
           <div className="setting-row">
             <div className="sr-info">
               <div className="sr-name">Discovery tools</div>
-              <div className="sr-desc">Safe in-scope subdomain lookup and service fingerprinting.</div>
+              <div className="sr-desc">Subdomain lookup and service fingerprinting.</div>
             </div>
             <div className="sr-ctrl">
               <select
@@ -573,7 +452,7 @@ export function ScopeRulesView({
           <div className="setting-row">
             <div className="sr-info">
               <div className="sr-name">Active fuzzing &amp; scanning</div>
-              <div className="sr-desc">ffuf, active Nuclei templates, and intrusive probes.</div>
+              <div className="sr-desc">ffuf, Nuclei and other active checks.</div>
             </div>
             <div className="sr-ctrl">
               <select
@@ -597,13 +476,13 @@ export function ScopeRulesView({
             <div className="sr-info">
               <div className="sr-name">Destructive or lockout actions</div>
               <div className="sr-desc">
-                Password spraying, destructive payloads, and persistence cannot be pre-approved.
+                Password spraying, destructive payloads and persistence.
               </div>
             </div>
             <div className="sr-ctrl">
-              <span className="tag tag-warn">
-                <LockSimple size={12} weight="bold" />
-                Always ask once
+              <span className="tag">
+                <LockSimple size={13} />
+                Ask every time
               </span>
             </div>
           </div>
@@ -613,8 +492,8 @@ export function ScopeRulesView({
               <div className="sr-name">Approved tools ({activeGrants.length})</div>
               <div className="sr-desc">
                 {activeGrants.length === 0
-                  ? "No tools currently auto-approved for this engagement."
-                  : "Revoking takes effect immediately on the next queued command."}
+                  ? "None. Tools follow the rules above."
+                  : "These run without asking. Revoking applies from the next command."}
               </div>
             </div>
             <div className="sr-ctrl">
@@ -622,8 +501,9 @@ export function ScopeRulesView({
                 type="button"
                 className="pbtn pbtn-danger"
                 disabled={activeGrants.length === 0}
-                onClick={handleRevokeAll}
+                onClick={() => void handleRevokeAll()}
               >
+                <X size={14} />
                 Revoke all
               </button>
             </div>
@@ -634,8 +514,8 @@ export function ScopeRulesView({
               {activeGrants.map((grant) => (
                 <div className="drow" key={grant.id}>
                   <div className="drow-left">
-                    <ShieldCheck size={15} />
-                    <div>
+                    <CheckCircle size={16} />
+                    <div className="drow-main">
                       <div className="drow-name">{grant.toolId}</div>
                       <div className="drow-sub">
                         {grant.scope === "global_in_scope"
@@ -647,8 +527,9 @@ export function ScopeRulesView({
                   <button
                     type="button"
                     className="pbtn pbtn-danger"
-                    onClick={() => handleRevokeGrant(grant.id)}
+                    onClick={() => void handleRevokeGrant(grant.id)}
                   >
+                    <X size={14} />
                     Revoke
                   </button>
                 </div>
@@ -661,41 +542,27 @@ export function ScopeRulesView({
               <div className="sr-name">Container isolation</div>
               <div className="sr-desc">
                 {engagement.preset === "practice_lab"
-                  ? "Practice Labs always run in a Dedicated Container on an isolated network."
-                  : "Shared uses one container with per-engagement Linux user locks. Dedicated uses its own container and kernel network namespace."}
+                  ? "Practice labs always get their own container and network."
+                  : "Shared starts fastest and gives each engagement its own Linux user. Dedicated also separates the network."}
               </div>
             </div>
             <div className="sr-ctrl">
-              <div className="seg" role="group" aria-label="Container isolation">
-                <button
-                  type="button"
-                  className={`seg-b ${containerMode === "shared" ? "active" : ""}`}
-                  aria-pressed={containerMode === "shared"}
-                  disabled={engagement.preset === "practice_lab"}
-                  title={
-                    engagement.preset === "practice_lab"
-                      ? "Practice Labs cannot share a container with client engagements"
-                      : undefined
-                  }
-                  onClick={() => {
-                    setContainerMode("shared");
-                    setDirty(true);
-                  }}
-                >
-                  Shared
-                </button>
-                <button
-                  type="button"
-                  className={`seg-b ${containerMode === "dedicated" ? "active" : ""}`}
-                  aria-pressed={containerMode === "dedicated"}
-                  onClick={() => {
-                    setContainerMode("dedicated");
-                    setDirty(true);
-                  }}
-                >
-                  Dedicated
-                </button>
-              </div>
+              <Segmented<ContainerIsolationMode>
+                label="Container isolation"
+                value={containerMode}
+                options={[
+                  {
+                    value: "shared",
+                    label: "Shared",
+                    disabled: engagement.preset === "practice_lab",
+                  },
+                  { value: "dedicated", label: "Dedicated" },
+                ]}
+                onChange={(next) => {
+                  setContainerMode(next);
+                  setDirty(true);
+                }}
+              />
             </div>
           </div>
 
@@ -703,7 +570,7 @@ export function ScopeRulesView({
             <div className="sr-info">
               <div className="sr-name">Local AI only</div>
               <div className="sr-desc">
-                Deterministically blocks all cloud AI requests for this engagement.
+                Never send anything from this engagement to a cloud AI provider.
               </div>
             </div>
             <div className="sr-ctrl">
@@ -724,123 +591,28 @@ export function ScopeRulesView({
           </div>
         </div>
 
-        {/* Encrypted Vault Logins */}
-        <div className="sec-block">
-          <div className="sec-label">Saved Logins · OS Keychain Encrypted Vault ({secrets.length})</div>
-          <div className="sr-desc">
-            Visible locally on demand; scrubbed automatically from saved logs, transcripts, and exports.
-          </div>
-
-          {secrets.length > 0 && (
-            <div className="data-list">
-              {secrets.map((sec) => (
-                <div className="drow" key={sec.id}>
-                  <div className="drow-left">
-                    <Key size={15} />
-                    <div>
-                      <div className="drow-name">{sec.label}</div>
-                      <div className="drow-sub">
-                        {sec.username || "Secret"} · <span className="mono">{sec.handle}</span>
-                      </div>
-                      {revealed[sec.id] !== undefined && (
-                        <div className="secret-reveal">{revealed[sec.id]}</div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="btn-group">
-                    <button
-                      type="button"
-                      className="pbtn"
-                      onClick={() => handleToggleReveal(sec.id)}
-                    >
-                      {revealed[sec.id] !== undefined ? (
-                        <>
-                          <EyeSlash size={14} />
-                          Hide
-                        </>
-                      ) : (
-                        <>
-                          <Eye size={14} />
-                          Show
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      className="pbtn pbtn-danger"
-                      aria-label={`Delete ${sec.label}`}
-                      onClick={() => handleDeleteSecret(sec.id)}
-                    >
-                      <Trash size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="login-form">
-            <input
-              type="text"
-              className="field-in"
-              value={newLabel}
-              onChange={(e) => setNewLabel(e.target.value)}
-              placeholder="Label (e.g. User B)"
-              aria-label="New login label"
-            />
-            <input
-              type="text"
-              className="field-in"
-              value={newUsername}
-              onChange={(e) => setNewUsername(e.target.value)}
-              placeholder="Username / email"
-              aria-label="New login username"
-            />
-            <input
-              type="password"
-              className="field-in"
-              value={newSecret}
-              onChange={(e) => setNewSecret(e.target.value)}
-              placeholder="Password, JWT, or API key"
-              aria-label="New login secret"
-            />
-            <button type="button" className="pbtn" onClick={handleAddSecret}>
-              <Plus size={14} />
-              Save to vault
-            </button>
-          </div>
-        </div>
-
-        {/* Security Audit Log */}
-        <div className="sec-block">
-          <div className="sec-label">Security &amp; Scope Audit Ledger ({auditEntries.length})</div>
+        {/* Security audit log */}
+        <Fold
+          title="Security log"
+          meta={
+            auditEntries.length === AUDIT_LIMIT ? `Latest ${AUDIT_LIMIT}` : auditEntries.length
+          }
+        >
           {auditEntries.length === 0 ? (
-            <div className="sr-desc">
-              Scope blocks, permission decisions, and container firewall self-tests will appear here.
-            </div>
+            <p className="hint">Blocked targets, approvals and firewall checks show up here.</p>
           ) : (
             <div className="data-list">
               {auditEntries.map((entry) => (
                 <div className="drow" key={entry.id}>
-                  <div className="drow-left">
-                    <div>
-                      <div className="drow-name">{entry.detail}</div>
-                      <div className="drow-sub">
-                        {entry.target ? `${entry.target} · ` : ""}
-                        {new Date(entry.createdAt).toLocaleString()}
-                      </div>
+                  <div className="drow-main">
+                    <div className="drow-name">{entry.detail}</div>
+                    <div className="drow-sub">
+                      {entry.target ? `${entry.target} · ` : ""}
+                      {new Date(entry.createdAt).toLocaleString()}
                     </div>
                   </div>
                   <span
-                    className={`tag ${
-                      entry.outcome === "blocked_by_scope" ||
-                      entry.outcome === "denied_by_user" ||
-                      entry.outcome === "firewall_self_test_failed"
-                        ? "tag-deny"
-                        : entry.outcome === "grant_revoked"
-                          ? "tag-warn"
-                          : "tag-allow"
-                    }`}
+                    className={`tag ${entry.outcome === "firewall_self_test_failed" ? "tag-red" : ""}`}
                   >
                     {AUDIT_LABELS[entry.outcome]}
                   </span>
@@ -848,47 +620,45 @@ export function ScopeRulesView({
               ))}
             </div>
           )}
-        </div>
+        </Fold>
 
-        {/* Delete Engagement */}
-        <div className="sec-block">
-          <div className="sec-label">Danger Zone</div>
-          <div className="setting-row">
-            <div className="sr-info">
-              <div className="sr-name">Delete engagement</div>
-              <div className="sr-desc">
-                Atomically removes this engagement, its vault credentials, grants, audit records, and isolated container workspace.
-              </div>
+        <div className="setting-row">
+          <div className="sr-info">
+            <div className="sr-name">Delete engagement</div>
+            <div className="sr-desc">
+              Removes its files, logins, approvals and logs. This can’t be undone.
             </div>
-            <div className="sr-ctrl">
-              {confirmDelete ? (
-                <>
-                  <button
-                    type="button"
-                    className="pbtn pbtn-ghost"
-                    onClick={() => setConfirmDelete(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="pbtn pbtn-danger"
-                    onClick={handleDeleteEngagement}
-                  >
-                    Confirm permanent delete
-                  </button>
-                </>
-              ) : (
+          </div>
+          <div className="sr-ctrl">
+            {confirmDelete ? (
+              <>
+                <button
+                  type="button"
+                  className="pbtn pbtn-quiet"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  <X size={14} />
+                  Cancel
+                </button>
                 <button
                   type="button"
                   className="pbtn pbtn-danger"
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={() => void handleDeleteEngagement()}
                 >
                   <Trash size={14} />
-                  Delete engagement
+                  Delete permanently
                 </button>
-              )}
-            </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="pbtn pbtn-danger"
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash size={14} />
+                Delete…
+              </button>
+            )}
           </div>
         </div>
       </div>

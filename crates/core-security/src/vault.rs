@@ -38,6 +38,10 @@ pub enum VaultError {
 }
 
 pub trait MasterKeyProvider: Send + Sync {
+    /// The existing key, or `None` when this provider has none. Never creates one, so opening
+    /// a vault can't leave a stray key behind.
+    fn load_master_key(&self, salt: &[u8; 16])
+        -> Result<Option<Zeroizing<[u8; 32]>>, VaultError>;
     fn load_or_create_master_key(&self, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError>;
     fn backend_label(&self) -> &'static str;
 }
@@ -49,10 +53,10 @@ pub struct OsKeychainProvider;
 
 #[cfg(feature = "os-keychain")]
 impl MasterKeyProvider for OsKeychainProvider {
-    fn load_or_create_master_key(
+    fn load_master_key(
         &self,
         _salt: &[u8; 16],
-    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
         let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_MASTER_USER)
             .map_err(|e| VaultError::KeychainUnavailable(e.to_string()))?;
 
@@ -69,19 +73,29 @@ impl MasterKeyProvider for OsKeychainProvider {
                 let mut key = Zeroizing::new([0u8; 32]);
                 key.copy_from_slice(&bytes);
                 bytes.zeroize();
-                Ok(key)
+                Ok(Some(key))
             }
-            Err(keyring::Error::NoEntry) => {
-                let mut key = Zeroizing::new([0u8; 32]);
-                OsRng.fill_bytes(&mut *key);
-                let mut encoded = hex::encode(*key);
-                let store_res = entry.set_password(&encoded);
-                encoded.zeroize();
-                store_res.map_err(|e| VaultError::KeychainUnavailable(e.to_string()))?;
-                Ok(key)
-            }
+            Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(VaultError::KeychainUnavailable(e.to_string())),
         }
+    }
+
+    fn load_or_create_master_key(
+        &self,
+        salt: &[u8; 16],
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        if let Some(key) = self.load_master_key(salt)? {
+            return Ok(key);
+        }
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_MASTER_USER)
+            .map_err(|e| VaultError::KeychainUnavailable(e.to_string()))?;
+        let mut key = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *key);
+        let mut encoded = hex::encode(*key);
+        let store_res = entry.set_password(&encoded);
+        encoded.zeroize();
+        store_res.map_err(|e| VaultError::KeychainUnavailable(e.to_string()))?;
+        Ok(key)
     }
 
     fn backend_label(&self) -> &'static str {
@@ -103,6 +117,13 @@ impl Argon2PassphraseProvider {
 }
 
 impl MasterKeyProvider for Argon2PassphraseProvider {
+    fn load_master_key(
+        &self,
+        salt: &[u8; 16],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        self.load_or_create_master_key(salt).map(Some)
+    }
+
     fn load_or_create_master_key(&self, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
         let params = Params::new(19_456, 3, 1, Some(32))
             .map_err(|e| VaultError::KeyDerivation(e.to_string()))?;
@@ -132,19 +153,29 @@ impl FileFallbackKeyProvider {
 }
 
 impl MasterKeyProvider for FileFallbackKeyProvider {
-    fn load_or_create_master_key(
+    fn load_master_key(
         &self,
         _salt: &[u8; 16],
-    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        if self.key_path.exists() {
-            let mut raw = fs::read(&self.key_path)?;
-            if raw.len() != 32 {
-                raw.zeroize();
-                return Err(VaultError::Crypto);
-            }
-            let mut key = Zeroizing::new([0u8; 32]);
-            key.copy_from_slice(&raw);
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        if !self.key_path.exists() {
+            return Ok(None);
+        }
+        let mut raw = fs::read(&self.key_path)?;
+        if raw.len() != 32 {
             raw.zeroize();
+            return Err(VaultError::Crypto);
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(&raw);
+        raw.zeroize();
+        Ok(Some(key))
+    }
+
+    fn load_or_create_master_key(
+        &self,
+        salt: &[u8; 16],
+    ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        if let Some(key) = self.load_master_key(salt)? {
             return Ok(key);
         }
 
@@ -179,6 +210,13 @@ impl InMemoryMasterKeyProvider {
 }
 
 impl MasterKeyProvider for InMemoryMasterKeyProvider {
+    fn load_master_key(
+        &self,
+        _salt: &[u8; 16],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        Ok(Some(self.key.clone()))
+    }
+
     fn load_or_create_master_key(
         &self,
         _salt: &[u8; 16],
@@ -194,6 +232,10 @@ impl MasterKeyProvider for InMemoryMasterKeyProvider {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VaultDiskEnvelope {
     version: u8,
+    /// Which provider holds the key (`backend_label`), so a later launch asks the same one.
+    /// Missing in vaults written before this was recorded.
+    #[serde(default)]
+    sealed_by: Option<String>,
     salt_b64: String,
     nonce_b64: String,
     ciphertext_b64: String,
@@ -216,35 +258,76 @@ struct VaultPlaintextMap {
     entries: BTreeMap<String, VaultSecretEntry>,
 }
 
-/// Local authenticated ChaCha20-Poly1305 vault sealed by a master key held in OS Keychain
-/// (or Argon2id fallback). Supports arbitrary-size credentials and atomic per-engagement wipe.
+/// A key together with the salt and provider it belongs to.
+#[derive(Clone)]
+struct Unlocked {
+    salt: [u8; 16],
+    key: Zeroizing<[u8; 32]>,
+    sealed_by: &'static str,
+}
+
+/// Local authenticated ChaCha20-Poly1305 vault sealed by a master key held in the OS key store
+/// (or a fallback). Supports arbitrary-size credentials and atomic per-engagement wipe.
+///
+/// The file exists only while something is saved. With nothing saved there is nothing to
+/// unlock, so the OS key store is left alone and the user is never prompted.
 pub struct EncryptedVault {
     path: PathBuf,
-    provider: Box<dyn MasterKeyProvider>,
+    /// In order of preference; the first one that works seals a new vault.
+    providers: Vec<Box<dyn MasterKeyProvider>>,
     guard: Mutex<()>,
+    /// Kept in memory after the first unlock. Every log line needs the vault for scrubbing, and
+    /// asking the OS each time can prompt the user each time. Wiped when the vault is dropped.
+    unlocked: Mutex<Option<Unlocked>>,
 }
 
 impl EncryptedVault {
     pub fn open(path: PathBuf, provider: Box<dyn MasterKeyProvider>) -> Result<Self, VaultError> {
+        Self::open_with_fallbacks(path, vec![provider])
+    }
+
+    pub fn open_with_fallbacks(
+        path: PathBuf,
+        providers: Vec<Box<dyn MasterKeyProvider>>,
+    ) -> Result<Self, VaultError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let vault = Self {
+        Ok(Self {
             path,
-            provider,
+            providers,
             guard: Mutex::new(()),
-        };
-        if !vault.path.exists() {
-            let mut salt = [0u8; 16];
-            OsRng.fill_bytes(&mut salt);
-            let key = vault.provider.load_or_create_master_key(&salt)?;
-            vault.write_map_locked(&salt, &key, &VaultPlaintextMap::default())?;
-        }
-        Ok(vault)
+            unlocked: Mutex::new(None),
+        })
     }
 
-    pub fn backend_label(&self) -> &'static str {
-        self.provider.backend_label()
+    /// Where the key of the saved vault is kept, or `None` while nothing is saved.
+    /// Reads only the file's header, so it never prompts.
+    pub fn sealed_by(&self) -> Option<String> {
+        let raw = fs::read(&self.path).ok()?;
+        let env: VaultDiskEnvelope = serde_json::from_slice(&raw).ok()?;
+        env.sealed_by
+            .or_else(|| self.providers.first().map(|p| p.backend_label().to_string()))
+    }
+
+    /// Seals a new vault with the first provider that works.
+    fn create_key(&self) -> Result<Unlocked, VaultError> {
+        let mut salt = [0u8; 16];
+        OsRng.fill_bytes(&mut salt);
+        let mut last_err = VaultError::KeychainUnavailable("no key store configured".into());
+        for provider in &self.providers {
+            match provider.load_or_create_master_key(&salt) {
+                Ok(key) => {
+                    return Ok(Unlocked {
+                        salt,
+                        key,
+                        sealed_by: provider.backend_label(),
+                    })
+                }
+                Err(err) => last_err = err,
+            }
+        }
+        Err(last_err)
     }
 
     pub fn set_secret(
@@ -254,7 +337,7 @@ impl EncryptedVault {
         secret_value: String,
     ) -> Result<(), VaultError> {
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
-        let (salt, key, mut map) = self.read_map_locked()?;
+        let (unlocked, mut map) = self.read_map_locked()?;
         map.entries.insert(
             secret_id.to_string(),
             VaultSecretEntry {
@@ -262,12 +345,16 @@ impl EncryptedVault {
                 secret: secret_value,
             },
         );
-        self.write_map_locked(&salt, &key, &map)
+        let unlocked = match unlocked {
+            Some(existing) => existing,
+            None => self.create_key()?,
+        };
+        self.write_map_locked(&unlocked, &map)
     }
 
     pub fn get_secret(&self, secret_id: &str) -> Result<Zeroizing<String>, VaultError> {
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
-        let (_, _, map) = self.read_map_locked()?;
+        let (_, map) = self.read_map_locked()?;
         map.entries
             .get(secret_id)
             .map(|e| Zeroizing::new(e.secret.clone()))
@@ -276,10 +363,10 @@ impl EncryptedVault {
 
     pub fn delete_secret(&self, secret_id: &str) -> Result<bool, VaultError> {
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
-        let (salt, key, mut map) = self.read_map_locked()?;
+        let (unlocked, mut map) = self.read_map_locked()?;
         let removed = map.entries.remove(secret_id).is_some();
         if removed {
-            self.write_map_locked(&salt, &key, &map)?;
+            self.save_or_clear_locked(unlocked.as_ref(), &map)?;
         }
         Ok(removed)
     }
@@ -287,13 +374,13 @@ impl EncryptedVault {
     /// Atomically removes every stored credential owned by `engagement_id`.
     pub fn delete_engagement_secrets(&self, engagement_id: &str) -> Result<usize, VaultError> {
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
-        let (salt, key, mut map) = self.read_map_locked()?;
+        let (unlocked, mut map) = self.read_map_locked()?;
         let before = map.entries.len();
         map.entries
             .retain(|_, v| v.engagement_id.as_deref() != Some(engagement_id));
         let removed = before - map.entries.len();
         if removed > 0 {
-            self.write_map_locked(&salt, &key, &map)?;
+            self.save_or_clear_locked(unlocked.as_ref(), &map)?;
         }
         Ok(removed)
     }
@@ -304,7 +391,7 @@ impl EncryptedVault {
         engagement_id: Option<&str>,
     ) -> Result<Vec<Zeroizing<String>>, VaultError> {
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
-        let (_, _, map) = self.read_map_locked()?;
+        let (_, map) = self.read_map_locked()?;
         let values = map
             .entries
             .values()
@@ -317,21 +404,17 @@ impl EncryptedVault {
         Ok(values)
     }
 
-    fn read_map_locked(
-        &self,
-    ) -> Result<([u8; 16], Zeroizing<[u8; 32]>, VaultPlaintextMap), VaultError> {
+    fn read_map_locked(&self) -> Result<(Option<Unlocked>, VaultPlaintextMap), VaultError> {
+        if !self.path.exists() {
+            return Ok((None, VaultPlaintextMap::default()));
+        }
         let raw = fs::read(&self.path)?;
         let env: VaultDiskEnvelope = serde_json::from_slice(&raw)?;
         if env.version != VAULT_FILE_VERSION {
             return Err(VaultError::Crypto);
         }
         let salt_vec = B64.decode(&env.salt_b64).map_err(|_| VaultError::Crypto)?;
-        if salt_vec.len() != 16 {
-            return Err(VaultError::Crypto);
-        }
-        let mut salt = [0u8; 16];
-        salt.copy_from_slice(&salt_vec);
-
+        let salt: [u8; 16] = salt_vec.try_into().map_err(|_| VaultError::Crypto)?;
         let nonce_vec = B64.decode(&env.nonce_b64).map_err(|_| VaultError::Crypto)?;
         if nonce_vec.len() != 12 {
             return Err(VaultError::Crypto);
@@ -340,28 +423,69 @@ impl EncryptedVault {
             .decode(&env.ciphertext_b64)
             .map_err(|_| VaultError::Crypto)?;
 
-        let key = self.provider.load_or_create_master_key(&salt)?;
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&*key));
-        let mut plaintext = cipher
-            .decrypt(Nonce::from_slice(&nonce_vec), ciphertext.as_ref())
-            .map_err(|_| VaultError::Crypto)?;
+        let mut cached = self.unlocked.lock().map_err(|_| VaultError::LockPoisoned)?;
+        if let Some(known) = cached.as_ref().filter(|k| k.salt == salt) {
+            if let Ok(map) = decrypt_map(&known.key, &nonce_vec, &ciphertext) {
+                return Ok((Some(known.clone()), map));
+            }
+        }
 
-        let parsed: VaultPlaintextMap = serde_json::from_slice(&plaintext)?;
-        plaintext.zeroize();
-        Ok((salt, key, parsed))
+        let mut last_err = VaultError::Crypto;
+        for provider in &self.providers {
+            let label = provider.backend_label();
+            if env.sealed_by.as_deref().is_some_and(|sealed| sealed != label) {
+                continue;
+            }
+            let attempt = provider.load_master_key(&salt).and_then(|key| {
+                let key = key.ok_or(VaultError::Crypto)?;
+                decrypt_map(&key, &nonce_vec, &ciphertext).map(|map| (key, map))
+            });
+            match attempt {
+                Ok((key, map)) => {
+                    let unlocked = Unlocked {
+                        salt,
+                        key,
+                        sealed_by: label,
+                    };
+                    *cached = Some(unlocked.clone());
+                    // Older versions wrote a file even with nothing in it.
+                    if map.entries.is_empty() {
+                        fs::remove_file(&self.path)?;
+                        return Ok((None, map));
+                    }
+                    return Ok((Some(unlocked), map));
+                }
+                Err(err) => last_err = err,
+            }
+        }
+        Err(last_err)
+    }
+
+    /// After a removal: keeps the file only while something is left in it.
+    fn save_or_clear_locked(
+        &self,
+        unlocked: Option<&Unlocked>,
+        map: &VaultPlaintextMap,
+    ) -> Result<(), VaultError> {
+        match unlocked {
+            Some(unlocked) if !map.entries.is_empty() => self.write_map_locked(unlocked, map),
+            _ => match fs::remove_file(&self.path) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+                _ => Ok(()),
+            },
+        }
     }
 
     fn write_map_locked(
         &self,
-        salt: &[u8; 16],
-        key: &Zeroizing<[u8; 32]>,
+        unlocked: &Unlocked,
         map: &VaultPlaintextMap,
     ) -> Result<(), VaultError> {
         let mut plaintext = serde_json::to_vec(map)?;
         let mut nonce_bytes = [0u8; 12];
         OsRng.fill_bytes(&mut nonce_bytes);
 
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&**key));
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&*unlocked.key));
         let ciphertext = cipher
             .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_ref())
             .map_err(|_| VaultError::Crypto);
@@ -370,7 +494,8 @@ impl EncryptedVault {
 
         let env = VaultDiskEnvelope {
             version: VAULT_FILE_VERSION,
-            salt_b64: B64.encode(salt),
+            sealed_by: Some(unlocked.sealed_by.to_string()),
+            salt_b64: B64.encode(unlocked.salt),
             nonce_b64: B64.encode(nonce_bytes),
             ciphertext_b64: B64.encode(ciphertext),
         };
@@ -381,8 +506,23 @@ impl EncryptedVault {
         fs::write(&tmp_path, &encoded)?;
         set_owner_only_permissions(&tmp_path)?;
         replace_file_safely(&tmp_path, &self.path)?;
+        *self.unlocked.lock().map_err(|_| VaultError::LockPoisoned)? = Some(unlocked.clone());
         Ok(())
     }
+}
+
+fn decrypt_map(
+    key: &Zeroizing<[u8; 32]>,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<VaultPlaintextMap, VaultError> {
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&**key));
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(Nonce::from_slice(nonce), ciphertext)
+            .map_err(|_| VaultError::Crypto)?,
+    );
+    Ok(serde_json::from_slice(&plaintext)?)
 }
 
 /// Replaces `dest` with `src` across platforms.
@@ -473,6 +613,60 @@ mod tests {
         assert_eq!(vault.delete_engagement_secrets("eng-a").unwrap(), 1);
         assert!(vault.get_secret("sec-a").is_err());
         assert_eq!(*vault.get_secret("sec-b").unwrap(), "super-secret-beta");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Stands in for a computer without a system key store, and counts how often it is asked.
+    struct UnavailableProvider(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl MasterKeyProvider for UnavailableProvider {
+        fn load_master_key(
+            &self,
+            _salt: &[u8; 16],
+        ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(VaultError::KeychainUnavailable("none".into()))
+        }
+        fn load_or_create_master_key(
+            &self,
+            salt: &[u8; 16],
+        ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+            self.load_master_key(salt)?.ok_or(VaultError::Crypto)
+        }
+        fn backend_label(&self) -> &'static str {
+            "Unavailable"
+        }
+    }
+
+    #[test]
+    fn empty_vault_never_asks_and_fallback_vault_opens_again_after_restart() {
+        let dir = std::env::temp_dir().join(format!("rift_vault_fb_{}", uuid::Uuid::new_v4()));
+        let path = dir.join("vault.enc");
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let open = || {
+            EncryptedVault::open_with_fallbacks(
+                path.clone(),
+                vec![
+                    Box::new(UnavailableProvider(asked.clone())),
+                    Box::new(FileFallbackKeyProvider::new(dir.join("fallback.key"))),
+                ],
+            )
+            .unwrap()
+        };
+
+        let first = open();
+        assert!(first.list_secret_values_for_scrubber(None).unwrap().is_empty());
+        assert_eq!(first.sealed_by(), None);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        first.set_secret("k", None, "fallback-secret".into()).unwrap();
+
+        let second = open();
+        assert_eq!(*second.get_secret("k").unwrap(), "fallback-secret");
+        assert_eq!(second.sealed_by().as_deref(), Some("Owner-Only Local Keyfile Fallback"));
+
+        assert!(second.delete_secret("k").unwrap());
+        assert!(!path.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

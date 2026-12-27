@@ -1,6 +1,5 @@
 use chrono::Utc;
 use core_domain::{PlanCheck, PlanCheckStatus};
-use core_skills::default_plan_checks;
 use tauri::State;
 use uuid::Uuid;
 
@@ -12,32 +11,15 @@ pub fn list_plan_checks(
     state: State<'_, AppState>,
     engagement_id: String,
 ) -> Result<Vec<PlanCheck>, String> {
-    let engagement = state.storage.get_engagement(&engagement_id).map_err(|err| {
-        tracing::error!("list_plan_checks engagement lookup error: {err}");
-        "Could not find that engagement.".to_string()
-    })?;
-
-    let mut checks = state
+    // The starting plan is written once, when the engagement is created. It is not refilled
+    // here, or deleting the last step would bring every starting step back.
+    state
         .storage
         .list_plan_checks(&engagement_id)
         .map_err(|err| {
             tracing::error!("list_plan_checks error: {err}");
             "Could not load Plan & Checklist.".to_string()
-        })?;
-
-    if checks.is_empty() {
-        let seeded = default_plan_checks(&engagement_id, engagement.preset);
-        state
-            .storage
-            .seed_plan_checks(&engagement_id, &seeded)
-            .map_err(|err| {
-                tracing::error!("seed_plan_checks error: {err}");
-                "Could not generate starting checklist.".to_string()
-            })?;
-        checks = seeded;
-    }
-
-    Ok(checks)
+        })
 }
 
 #[tauri::command]
@@ -111,6 +93,21 @@ pub fn update_plan_check_notes(
         .map_err(|err| {
             tracing::error!("update_plan_check_notes error: {err}");
             "Could not save checklist note.".to_string()
+        })
+}
+
+#[tauri::command]
+pub fn delete_plan_check(
+    state: State<'_, AppState>,
+    engagement_id: String,
+    check_id: String,
+) -> Result<(), String> {
+    state
+        .storage
+        .delete_plan_check(&engagement_id, &check_id)
+        .map_err(|err| {
+            tracing::error!("delete_plan_check error: {err}");
+            "Could not delete that step.".to_string()
         })
 }
 

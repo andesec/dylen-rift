@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { ArrowClockwise, CheckCircle, Key, WarningCircle } from "@phosphor-icons/react";
+import { CheckCircle, WarningCircle } from "@phosphor-icons/react";
+import { Segmented } from "../../components/Segmented";
+import { StateIcon } from "../../components/StateIcon";
+import { toUserError } from "../../lib/api";
 import type {
   AppSettings,
   ContainerIsolationMode,
@@ -18,14 +21,14 @@ interface SettingsViewProps {
   onCheckRuntime: (socketOverride?: string | null) => Promise<void>;
 }
 
-const ORBIT_THEMES: { id: OrbitTheme; label: string; swatchClass: string }[] = [
-  { id: "classic", label: "Classic", swatchClass: "swatch-classic" },
-  { id: "focus", label: "Focus", swatchClass: "swatch-focus" },
-  { id: "forest", label: "Forest", swatchClass: "swatch-forest" },
-  { id: "ocean", label: "Ocean", swatchClass: "swatch-ocean" },
-  { id: "cliff", label: "Cliff", swatchClass: "swatch-cliff" },
-  { id: "library", label: "Library", swatchClass: "swatch-library" },
-  { id: "aurora", label: "Aurora", swatchClass: "swatch-aurora" },
+const ORBIT_THEMES: { id: OrbitTheme; label: string }[] = [
+  { id: "classic", label: "Classic" },
+  { id: "focus", label: "Focus" },
+  { id: "forest", label: "Forest" },
+  { id: "ocean", label: "Ocean" },
+  { id: "cliff", label: "Cliff" },
+  { id: "library", label: "Library" },
+  { id: "aurora", label: "Aurora" },
 ];
 
 export function SettingsView({
@@ -40,11 +43,17 @@ export function SettingsView({
     settings.containerSocketOverride ?? "",
   );
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const patchSettings = async (patch: Partial<AppSettings>) => {
     setSaving(true);
+    setError(null);
     try {
       await onSave({ ...settings, ...patch });
+      return true;
+    } catch (err) {
+      setError(toUserError(err, "Could not save that setting."));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -53,8 +62,9 @@ export function SettingsView({
   const handleSocketSave = async () => {
     const trimmed = socketDraft.trim();
     const override = trimmed.length > 0 ? trimmed : null;
-    await patchSettings({ containerSocketOverride: override });
-    await onCheckRuntime(override);
+    if (await patchSettings({ containerSocketOverride: override })) {
+      await onCheckRuntime(override);
+    }
   };
 
   return (
@@ -63,95 +73,126 @@ export function SettingsView({
         <div className="sheet-head">
           <div>
             <h1 className="sheet-title">Settings</h1>
-            <p className="sheet-sub">
-              Customize Dylen Orbit themes, default container isolation, and local runtime detection.
-            </p>
+            <p className="sheet-sub">Defaults for every engagement on this computer.</p>
           </div>
         </div>
 
-        <div className="sec-block">
-          <div className="sec-label">Appearance · Dylen Orbit Themes</div>
-          <div className="setting-row">
-            <div className="sr-info">
-              <div className="sr-name">Color mode</div>
-              <div className="sr-desc">Match your computer's appearance, or always use Dark or Light.</div>
-            </div>
-            <div className="sr-ctrl">
-              <div className="seg" role="group" aria-label="Color mode">
-                {(["system", "dark", "light"] as ThemeMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    className={`seg-b ${settings.themeMode === mode ? "active" : ""}`}
-                    aria-pressed={settings.themeMode === mode}
-                    disabled={saving}
-                    onClick={() => patchSettings({ themeMode: mode })}
-                  >
-                    {mode === "system" ? "Follow system" : mode === "dark" ? "Dark" : "Light"}
-                  </button>
-                ))}
-              </div>
-            </div>
+        {error && (
+          <div className="notice notice-err" role="alert">
+            <div className="notice-sub">{error}</div>
           </div>
+        )}
 
+        <div className="sec-block">
+          <div className="sec-label">Appearance</div>
           <div className="setting-row">
             <div className="sr-info">
-              <div className="sr-name">Theme palette</div>
-              <div className="sr-desc">Shared solid-color palette family from Dylen Orbit.</div>
+              <div className="sr-name">Theme</div>
+              <div className="sr-desc">Colors used across the workbench, including the terminal.</div>
             </div>
             <div className="sr-ctrl">
-              <div className="theme-grid" role="group" aria-label="Dylen Orbit theme">
+              <select
+                className="field-select"
+                value={settings.orbitTheme}
+                aria-label="Theme"
+                onChange={(e) =>
+                  void patchSettings({ orbitTheme: e.target.value as OrbitTheme })
+                }
+              >
                 {ORBIT_THEMES.map((theme) => (
-                  <button
-                    key={theme.id}
-                    type="button"
-                    className={`theme-btn ${settings.orbitTheme === theme.id ? "active" : ""}`}
-                    aria-pressed={settings.orbitTheme === theme.id}
-                    disabled={saving}
-                    onClick={() => patchSettings({ orbitTheme: theme.id })}
-                  >
-                    <span className={`swatch ${theme.swatchClass}`} />
+                  <option key={theme.id} value={theme.id}>
                     {theme.label}
-                  </button>
+                  </option>
                 ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div className="sr-info">
+              <div className="sr-name">Monochrome</div>
+              <div className="sr-desc">
+                Removes accent colors from any theme. Red and amber stay for danger and approvals.
               </div>
+            </div>
+            <div className="sr-ctrl">
+              <button
+                type="button"
+                className="switch"
+                role="switch"
+                aria-checked={settings.monochrome}
+                aria-label="Monochrome"
+                onClick={() => void patchSettings({ monochrome: !settings.monochrome })}
+              />
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div className="sr-info">
+              <div className="sr-name">Light or dark</div>
+              <div className="sr-desc">Follow system matches your computer.</div>
+            </div>
+            <div className="sr-ctrl">
+              <Segmented<ThemeMode>
+                label="Light or dark"
+                value={settings.themeMode}
+                options={[
+                  { value: "system", label: "Follow system" },
+                  { value: "dark", label: "Dark" },
+                  { value: "light", label: "Light" },
+                ]}
+                onChange={(themeMode) => void patchSettings({ themeMode })}
+              />
             </div>
           </div>
         </div>
 
         <div className="sec-block">
-          <div className="sec-label">Execution Runtime</div>
+          <div className="sec-label">Runtime &amp; security</div>
           <div className="setting-row">
             <div className="sr-info">
-              <div className="sr-name">Default container isolation</div>
+              <div className="sr-name">Default container</div>
               <div className="sr-desc">
-                Shared container starts immediately with per-engagement Linux user isolation on a shared network stack. Dedicated launches one container per engagement for full kernel network isolation.
+                Shared starts fastest and gives each engagement its own Linux user. Dedicated also separates the network.
               </div>
             </div>
             <div className="sr-ctrl">
-              <div className="seg" role="group" aria-label="Default container isolation">
-                {(["shared", "dedicated"] as ContainerIsolationMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    className={`seg-b ${settings.defaultContainerMode === mode ? "active" : ""}`}
-                    aria-pressed={settings.defaultContainerMode === mode}
-                    disabled={saving}
-                    onClick={() => patchSettings({ defaultContainerMode: mode })}
-                  >
-                    {mode === "shared" ? "Shared (default)" : "Dedicated"}
-                  </button>
-                ))}
-              </div>
+              <Segmented<ContainerIsolationMode>
+                label="Default container"
+                value={settings.defaultContainerMode}
+                options={[
+                  { value: "shared", label: "Shared" },
+                  { value: "dedicated", label: "Dedicated" },
+                ]}
+                onChange={(defaultContainerMode) =>
+                  void patchSettings({ defaultContainerMode })
+                }
+              />
             </div>
           </div>
 
+          {runtime && (
+            <div className="setting-row">
+              <div className="sr-info">
+                <div className="sr-name">{runtime.runtimeLabel}</div>
+                <div className={`sr-desc ${runtime.available ? "" : "warn"}`}>
+                  {runtime.message}
+                </div>
+                {runtime.socketPath && <div className="mono">{runtime.socketPath}</div>}
+              </div>
+              <StateIcon
+                label={runtime.available ? "Connected" : "Not connected"}
+                tone={runtime.available ? "quiet" : "warn"}
+              >
+                {runtime.available ? <CheckCircle size={16} /> : <WarningCircle size={16} />}
+              </StateIcon>
+            </div>
+          )}
+
           <div className="setting-row">
             <div className="sr-info">
-              <div className="sr-name">Container runtime socket override</div>
-              <div className="sr-desc">
-                Leave blank for automatic detection across Docker Desktop, OrbStack, WSL2, and Podman. Set a custom socket path only if your runtime lives at a non-standard path.
-              </div>
+              <div className="sr-name">Container socket</div>
+              <div className="sr-desc">Leave empty to detect Docker, OrbStack or Podman.</div>
             </div>
             <div className="sr-ctrl">
               <input
@@ -159,63 +200,46 @@ export function SettingsView({
                 className="field-in field-mono"
                 value={socketDraft}
                 onChange={(e) => setSocketDraft(e.target.value)}
-                placeholder="Auto-detect (e.g. unix:///run/podman/podman.sock)"
-                aria-label="Container socket override"
+                placeholder="Detected automatically"
+                aria-label="Container socket"
               />
               <button
                 type="button"
                 className="pbtn"
                 disabled={saving || checkingRuntime}
-                onClick={handleSocketSave}
+                onClick={() => void handleSocketSave()}
               >
-                <ArrowClockwise size={14} />
-                Save &amp; test
+                {checkingRuntime ? "Testing…" : "Save & test"}
               </button>
             </div>
           </div>
 
-          {runtime && (
-            <div className={`notice ${runtime.available ? "notice-ok" : "notice-warn"}`}>
-              <div className="notice-body">
-                <div className="notice-title">
-                  {runtime.available ? (
-                    <CheckCircle size={15} weight="fill" />
-                  ) : (
-                    <WarningCircle size={15} weight="fill" />
-                  )}
-                  {runtime.runtimeLabel}
+          {vaultStatus && (
+            <div className="setting-row">
+              <div className="sr-info">
+                <div className="sr-name">Saved login protection</div>
+                <div className={`sr-desc ${vaultStatus.usingFallback ? "warn" : ""}`}>
+                  {vaultStatus.notice}
                 </div>
-                <div className="notice-sub">{runtime.message}</div>
-                {runtime.socketPath && <div className="mono">{runtime.socketPath}</div>}
               </div>
+              <StateIcon
+                label={vaultStatus.backendLabel}
+                tone={vaultStatus.usingFallback ? "warn" : "quiet"}
+              >
+                {vaultStatus.usingFallback ? (
+                  <WarningCircle size={16} />
+                ) : (
+                  <CheckCircle size={16} />
+                )}
+              </StateIcon>
             </div>
           )}
-        </div>
 
-        {vaultStatus && (
-          <div className="sec-block">
-            <div className="sec-label">Credential Vault Protection</div>
-            <div
-              className={`notice ${vaultStatus.usingFallback ? "notice-warn" : "notice-ok"}`}
-            >
-              <div className="notice-body">
-                <div className="notice-title">
-                  <Key size={15} weight="bold" />
-                  {vaultStatus.backendLabel}
-                </div>
-                <div className="notice-sub">{vaultStatus.notice}</div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="sec-block">
-          <div className="sec-label">Platform Graphics Compatibility</div>
           <div className="setting-row">
             <div className="sr-info">
-              <div className="sr-name">Software WebView rendering fallback (Linux / ChromeOS)</div>
+              <div className="sr-name">Linux graphics fallback</div>
               <div className="sr-desc">
-                Disables hardware DMABUF rendering on Linux and ChromeOS Crostini Wayland sessions if you see blank panes or flicker. Takes effect on next app launch.
+                Turn on if the window flickers or stays blank on Linux or ChromeOS. Applies the next time you open the app.
               </div>
             </div>
             <div className="sr-ctrl">
@@ -224,10 +248,9 @@ export function SettingsView({
                 className="switch"
                 role="switch"
                 aria-checked={settings.disableWebkitDmabuf}
-                aria-label="Software WebView rendering fallback"
-                disabled={saving}
+                aria-label="Linux graphics fallback"
                 onClick={() =>
-                  patchSettings({
+                  void patchSettings({
                     disableWebkitDmabuf: !settings.disableWebkitDmabuf,
                   })
                 }

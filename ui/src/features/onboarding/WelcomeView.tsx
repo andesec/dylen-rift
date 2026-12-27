@@ -3,11 +3,12 @@ import {
   CheckCircle,
   Cube,
   Flask,
-  GearSix,
   Plus,
   ShieldCheck,
   WarningCircle,
 } from "@phosphor-icons/react";
+import { IconButton } from "../../components/IconButton";
+import { StateIcon } from "../../components/StateIcon";
 import type { RuntimeDiscoveryStatus } from "../../lib/types";
 
 interface WelcomeViewProps {
@@ -34,83 +35,82 @@ export function WelcomeView({
           <div>
             <h1 className="sheet-title">Welcome to Dylen Rift</h1>
             <p className="sheet-sub">
-              Define an authorized scope, isolate your local container runtime, and keep every boundary enforced in compiled code.
+              Set what you’re allowed to test, or practice on a safe app first.
             </p>
           </div>
           <div className="btn-group">
-            <button
-              type="button"
-              className="pbtn"
-              onClick={onCheckRuntime}
-              disabled={checkingRuntime}
-            >
-              <ArrowClockwise size={15} />
-              {checkingRuntime ? "Checking runtime…" : "Re-check container engine"}
-            </button>
-            <button
-              type="button"
-              className="pbtn"
-              onClick={onOpenPracticeLabs}
-            >
-              <Flask size={15} />
+            <button type="button" className="pbtn" onClick={onOpenPracticeLabs}>
+              <Flask size={14} />
               Practice labs
             </button>
-            <button
-              type="button"
-              className="pbtn pbtn-primary"
-              onClick={onNewEngagement}
-            >
-              <Plus size={15} weight="bold" />
+            <button type="button" className="pbtn pbtn-primary" onClick={onNewEngagement}>
+              <Plus size={14} />
               New engagement
             </button>
           </div>
         </div>
 
-        {runtime && (
-          <div className={`notice ${runtime.available ? "notice-ok" : "notice-warn"}`}>
-            <div className="notice-body">
-              <div className="notice-title">
-                {runtime.available ? (
-                  <CheckCircle size={16} weight="fill" />
-                ) : (
-                  <WarningCircle size={16} weight="fill" />
-                )}
-                {runtime.available
-                  ? `${runtime.runtimeLabel} detected and reachable`
-                  : "Container runtime not detected"}
-              </div>
-              <div className="notice-sub">{runtime.message}</div>
-              {runtime.socketPath && (
-                <div className="mono">{runtime.socketPath}</div>
+        <div className="data-list">
+          <div className="drow">
+            <div className="drow-left">
+              {runtime ? (
+                <StateIcon
+                  label={runtime.available ? "Connected" : "Not connected"}
+                  tone={runtime.available ? "quiet" : "warn"}
+                >
+                  {runtime.available ? <CheckCircle size={16} /> : <WarningCircle size={16} />}
+                </StateIcon>
+              ) : (
+                <Cube size={16} />
               )}
+              <div className="drow-main">
+                <div className="drow-name">
+                  {!runtime
+                    ? "Looking for a container engine…"
+                    : runtime.available
+                      ? runtime.runtimeLabel
+                      : "No container engine found"}
+                </div>
+                {runtime && <div className="drow-sub">{runtime.message}</div>}
+              </div>
             </div>
-            {!runtime.available && (
-              <button type="button" className="pbtn" onClick={onOpenSettings}>
-                <GearSix size={14} />
-                Configure socket
-              </button>
-            )}
+            <div className="btn-group">
+              {runtime && !runtime.available && (
+                <button type="button" className="pbtn" onClick={onOpenSettings}>
+                  Open Settings
+                </button>
+              )}
+              <IconButton
+                label={checkingRuntime ? "Checking…" : "Check again"}
+                disabled={checkingRuntime}
+                onClick={onCheckRuntime}
+              >
+                <ArrowClockwise size={16} className={checkingRuntime ? "spin" : ""} />
+              </IconButton>
+            </div>
           </div>
-        )}
 
-        <div className="card-grid">
-          <div className="info-card">
-            <div className="info-card-title">
-              <ShieldCheck size={17} />
-              Hard scope wall
-            </div>
-            <div className="info-card-desc">
-              Every target is checked fail-closed before commands run and at the container DNS and egress boundary. Out-of-scope hosts and private metadata addresses are blocked automatically.
+          <div className="drow">
+            <div className="drow-left">
+              <ShieldCheck size={16} />
+              <div className="drow-main">
+                <div className="drow-name">Only your targets can be reached</div>
+                <div className="drow-sub">
+                  Checked before a command runs, and again at the container’s network.
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="info-card">
-            <div className="info-card-title">
-              <Cube size={17} />
-              Isolated local container
-            </div>
-            <div className="info-card-desc">
-              Run in one fast Shared Persistent Container (with per-engagement Linux user isolation) or launch a Dedicated Container per engagement for full kernel network separation.
+          <div className="drow">
+            <div className="drow-left">
+              <Cube size={16} />
+              <div className="drow-main">
+                <div className="drow-name">Tools run in a container, not on your computer</div>
+                <div className="drow-sub">
+                  Share one container between engagements, or give each its own.
+                </div>
+              </div>
             </div>
           </div>
         </div>

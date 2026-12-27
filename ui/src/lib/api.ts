@@ -383,6 +383,10 @@ export const api = {
     });
   },
 
+  deletePlanCheck(engagementId: string, checkId: string): Promise<void> {
+    return invoke<void>("delete_plan_check", { engagementId, checkId });
+  },
+
   runPlanCheck(params: {
     engagementId: string;
     checkId: string;

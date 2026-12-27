@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowClockwise,
+  Check,
   Copy,
   Eye,
   EyeSlash,
+  File,
   FileArrowUp,
-  Globe,
   Key,
-  LockSimple,
+  Plus,
   Trash,
+  X,
 } from "@phosphor-icons/react";
+import { IconButton } from "../../components/IconButton";
+import { Segmented } from "../../components/Segmented";
+import { useSlidingMark } from "../../lib/useSlidingMark";
 import { api, toUserError } from "../../lib/api";
 import type {
   Asset,
@@ -46,7 +52,7 @@ function formatAssetSummary(rawJson: string): string {
   return "Discovered asset";
 }
 
-function fileToBase64(file: File): Promise<string> {
+function fileToBase64(file: globalThis.File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -82,6 +88,8 @@ export function FilesLoginsView({
   const [newUsername, setNewUsername] = useState("");
   const [newSecret, setNewSecret] = useState("");
 
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [addingLogin, setAddingLogin] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,7 +106,7 @@ export function FilesLoginsView({
       setSecrets(sec);
       setAssets(list);
     } catch (err) {
-      setError(toUserError(err, "Could not load Files & Logins."));
+      setError(toUserError(err, "Could not load Files & logins."));
     }
   }, [engagement.id]);
 
@@ -122,6 +130,7 @@ export function FilesLoginsView({
       setNewLabel("");
       setNewUsername("");
       setNewSecret("");
+      setAddingLogin(false);
       await loadAll();
     } catch (err) {
       setError(toUserError(err, "Could not save login in encrypted vault."));
@@ -157,6 +166,7 @@ export function FilesLoginsView({
   };
 
   const handleDeleteSecret = async (secretId: string) => {
+    setConfirmDeleteId(null);
     try {
       await api.deleteVaultSecret(engagement.id, secretId);
       setRevealed((prev) => {
@@ -208,6 +218,9 @@ export function FilesLoginsView({
     );
   });
 
+  const { groupRef: tabsRef, markRef: tabMarkRef } = useSlidingMark<HTMLDivElement>(tab);
+  const discoveredTotal = counts.hosts + counts.endpoints + counts.services;
+
   return (
     <section className="sheet">
       <div className="sheet-inner">
@@ -215,160 +228,99 @@ export function FilesLoginsView({
           <div>
             <h1 className="sheet-title">Files &amp; logins</h1>
             <p className="sheet-sub">
-              Visible locally · redacted in logs &amp; exports. Uploads land strictly inside this Engagement's isolated workspace (0600).
+              Only for {engagement.name}, never shared with other engagements.
             </p>
           </div>
-          <button type="button" className="pbtn" onClick={() => void loadAll()}>
-            Refresh
-          </button>
+          <div className="btn-group">
+            <IconButton label="Refresh" onClick={() => void loadAll()}>
+              <ArrowClockwise size={16} />
+            </IconButton>
+            {tab === "credentials" && (
+              <button
+                type="button"
+                className={`pbtn ${addingLogin ? "" : "pbtn-primary"}`}
+                aria-expanded={addingLogin}
+                onClick={() => setAddingLogin((v) => !v)}
+              >
+                <Plus size={13} />
+                Add login
+              </button>
+            )}
+            {tab === "files" && (
+              <button
+                type="button"
+                className="pbtn pbtn-primary"
+                disabled={uploading || !containerRunning}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FileArrowUp size={14} />
+                {uploading ? "Uploading…" : "Upload file"}
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="stat-strip">
-          <div className="stat-tile">
-            <span className="stat-val">{counts.hosts}</span>
-            <span className="stat-lbl">Hosts</span>
-          </div>
-          <div className="stat-tile">
-            <span className="stat-val">{counts.endpoints}</span>
-            <span className="stat-lbl">Endpoints</span>
-          </div>
-          <div className="stat-tile">
-            <span className="stat-val">{counts.services}</span>
-            <span className="stat-lbl">Services</span>
-          </div>
-          <div className="stat-tile">
-            <span className="stat-val">{counts.savedLogins}</span>
-            <span className="stat-lbl">Saved logins</span>
-          </div>
-          <div className="stat-tile">
-            <span className="stat-val">{counts.uploadedFiles}</span>
-            <span className="stat-lbl">Files</span>
-          </div>
-        </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden-file-input"
+          onChange={(e) => void handleFilePicked(e)}
+        />
 
         {statusMessage && (
-          <div className="notice notice-ok">
-            <div className="notice-body">
-              <div className="notice-sub">{statusMessage}</div>
-            </div>
+          <div className="notice" role="status">
+            <div className="notice-sub">{statusMessage}</div>
+            <IconButton label="Dismiss" onClick={() => setStatusMessage(null)}>
+              <X size={15} />
+            </IconButton>
           </div>
         )}
 
         {error && (
-          <div className="notice notice-err">
-            <div className="notice-body">
-              <div className="notice-sub">{error}</div>
-            </div>
+          <div className="notice notice-err" role="alert">
+            <div className="notice-sub">{error}</div>
           </div>
         )}
 
-        <div className="tab-strip" role="tablist" aria-label="Files and logins tabs">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "credentials"}
-            className={`tab-btn ${tab === "credentials" ? "active" : ""}`}
-            onClick={() => setTab("credentials")}
-          >
-            <Key size={14} />
-            Credentials ({counts.savedLogins})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "files"}
-            className={`tab-btn ${tab === "files" ? "active" : ""}`}
-            onClick={() => setTab("files")}
-          >
-            <FileArrowUp size={14} />
-            Files ({counts.uploadedFiles})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "hosts"}
-            className={`tab-btn ${tab === "hosts" ? "active" : ""}`}
-            onClick={() => setTab("hosts")}
-          >
-            <Globe size={14} />
-            Discovered hosts ({counts.hosts + counts.endpoints + counts.services})
-          </button>
+        <div
+          ref={tabsRef}
+          className="tab-strip"
+          role="tablist"
+          aria-label="Files and logins"
+        >
+          <span ref={tabMarkRef} className="tab-mark" aria-hidden="true" />
+          {(
+            [
+              ["credentials", `Logins (${counts.savedLogins})`],
+              ["files", `Files (${counts.uploadedFiles})`],
+              ["hosts", `Discovered (${discoveredTotal})`],
+            ] as [ActiveTab, string][]
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              className={`tab-btn ${tab === key ? "active" : ""}`}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         {tab === "credentials" && (
           <div className="sec-block">
-            <div className="tag tag-blue">
-              <LockSimple size={12} weight="bold" />
-              Visible locally · redacted in logs &amp; exports
-            </div>
-
-            <div className="data-list">
-              {secrets.length === 0 ? (
-                <div className="drow">
-                  <span className="drow-sub">No saved logins yet for this engagement.</span>
-                </div>
-              ) : (
-                secrets.map((sec) => (
-                  <div key={sec.id} className="drow">
-                    <div className="drow-left">
-                      <Key size={15} />
-                      <div>
-                        <div className="drow-name">
-                          {sec.label}{" "}
-                          <span className="tag mono">{sec.handle}</span>
-                        </div>
-                        <div className="drow-sub">
-                          {sec.username || "Token / API secret"}
-                        </div>
-                        {revealed[sec.id] !== undefined && (
-                          <div className="secret-reveal">{revealed[sec.id]}</div>
-                        )}
-                      </div>
-                    </div>
-                    <div className="btn-group">
-                      <button
-                        type="button"
-                        className="pbtn btn-tight"
-                        onClick={() => void handleReveal(sec.id)}
-                      >
-                        {revealed[sec.id] !== undefined ? (
-                          <EyeSlash size={13} />
-                        ) : (
-                          <Eye size={13} />
-                        )}
-                        {revealed[sec.id] !== undefined ? "Hide" : "Show"}
-                      </button>
-                      <button
-                        type="button"
-                        className="pbtn btn-tight"
-                        onClick={() => void handleCopy(sec.id)}
-                      >
-                        <Copy size={13} />
-                        Copy
-                      </button>
-                      <button
-                        type="button"
-                        className="pbtn pbtn-danger btn-tight"
-                        aria-label={`Delete ${sec.label}`}
-                        onClick={() => void handleDeleteSecret(sec.id)}
-                      >
-                        <Trash size={13} />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <form className="info-card" onSubmit={(e) => void handleAddSecret(e)}>
-              <div className="sec-label">Add saved login or token</div>
-              <div className="login-form">
+            {addingLogin && (
+              <form className="inline-form" onSubmit={(e) => void handleAddSecret(e)}>
                 <input
                   type="text"
                   className="field-in"
-                  placeholder="Label (e.g. User B token)"
+                  placeholder="Name, such as User B"
                   value={newLabel}
+                  autoFocus
                   onChange={(e) => setNewLabel(e.target.value)}
+                  aria-label="Login name"
                 />
                 <input
                   type="text"
@@ -376,145 +328,196 @@ export function FilesLoginsView({
                   placeholder="Username (optional)"
                   value={newUsername}
                   onChange={(e) => setNewUsername(e.target.value)}
+                  aria-label="Username"
                 />
                 <input
                   type="password"
                   className="field-in"
-                  placeholder="Password or bearer token"
+                  placeholder="Password or token"
                   value={newSecret}
                   onChange={(e) => setNewSecret(e.target.value)}
+                  aria-label="Password or token"
                 />
-                <button type="submit" className="pbtn pbtn-primary">
+                <button
+                  type="submit"
+                  className="pbtn pbtn-primary"
+                  disabled={!newLabel.trim() || !newSecret}
+                >
+                  <Check size={14} />
                   Save login
                 </button>
-              </div>
-            </form>
+                <IconButton
+                  label="Cancel"
+                  onClick={() => {
+                    setNewLabel("");
+                    setNewUsername("");
+                    setNewSecret("");
+                    setAddingLogin(false);
+                  }}
+                >
+                  <X size={15} />
+                </IconButton>
+              </form>
+            )}
+
+            <div className="data-list">
+              {secrets.map((sec) => {
+                const shown = revealed[sec.id] !== undefined;
+                return (
+                  <div key={sec.id} className="drow">
+                    <div className="drow-left">
+                      <Key size={16} />
+                      <div className="drow-main">
+                        <div className="drow-name">{sec.label}</div>
+                        <div className="drow-sub">{sec.username || "Token or API key"}</div>
+                        {shown && <div className="secret-reveal">{revealed[sec.id]}</div>}
+                      </div>
+                    </div>
+                    {confirmDeleteId === sec.id ? (
+                      <div className="row-acts confirm">
+                        <button
+                          type="button"
+                          className="pbtn pbtn-danger"
+                          onClick={() => void handleDeleteSecret(sec.id)}
+                        >
+                          <Trash size={14} />
+                          Delete login
+                        </button>
+                        <IconButton
+                          label="Keep it"
+                          autoFocus
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          <X size={15} />
+                        </IconButton>
+                      </div>
+                    ) : (
+                      <div className="row-acts">
+                        <IconButton
+                          label={shown ? `Hide ${sec.label}` : `Show ${sec.label}`}
+                          onClick={() => void handleReveal(sec.id)}
+                        >
+                          {shown ? <EyeSlash size={16} /> : <Eye size={16} />}
+                        </IconButton>
+                        <IconButton
+                          label={`Copy ${sec.label}`}
+                          onClick={() => void handleCopy(sec.id)}
+                        >
+                          <Copy size={16} />
+                        </IconButton>
+                        <IconButton
+                          label={`Delete ${sec.label}`}
+                          onClick={() => setConfirmDeleteId(sec.id)}
+                        >
+                          <Trash size={16} />
+                        </IconButton>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="hint">
+              {secrets.length === 0
+                ? "No logins yet. Add two test accounts to check whether one can see the other’s data."
+                : "Encrypted on this computer, and removed from saved logs."}
+            </p>
           </div>
         )}
 
         {tab === "files" && (
           <div className="sec-block">
-            <div className="btn-group">
-              <input
-                ref={fileInputRef}
-                type="file"
-                className="hidden-file-input"
-                onChange={(e) => void handleFilePicked(e)}
-              />
-              <button
-                type="button"
-                className="pbtn pbtn-primary"
-                disabled={uploading || !containerRunning}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <FileArrowUp size={15} />
-                {uploading ? "Uploading…" : "Upload file or OpenAPI spec"}
-              </button>
-              {!containerRunning && (
-                <span className="drow-sub">
-                  Start the engagement container first to upload into its isolated workspace.
-                </span>
-              )}
-            </div>
-
             <div className="data-list">
-              {uploadedFiles.length === 0 ? (
-                <div className="drow">
-                  <span className="drow-sub">
-                    Upload an OpenAPI 3.0 / 3.1 JSON or YAML spec to populate routes automatically, or upload a wordlist for ffuf (`uploads/wordlist.txt`).
-                  </span>
-                </div>
-              ) : (
-                uploadedFiles.map((file) => {
-                  let meta: { relative_path?: string; sha256?: string; openapi_endpoints?: number } = {};
-                  try {
-                    meta = JSON.parse(file.metadataJson);
-                  } catch {
-                    // keep empty
-                  }
-                  return (
-                    <div key={file.id} className="drow">
-                      <div>
+              {uploadedFiles.map((file) => {
+                let meta: {
+                  relative_path?: string;
+                  sha256?: string;
+                  openapi_endpoints?: number;
+                } = {};
+                try {
+                  meta = JSON.parse(file.metadataJson);
+                } catch {
+                  // keep empty
+                }
+                return (
+                  <div key={file.id} className="drow">
+                    <div className="drow-left">
+                      <File size={16} />
+                      <div className="drow-main">
                         <div className="drow-name">{file.name}</div>
-                        <div className="drow-sub mono">
-                          {meta.relative_path ?? "uploads/"}{" "}
-                          {meta.sha256 ? `· SHA-256 ${meta.sha256.slice(0, 12)}…` : ""}
+                        <div className="drow-sub">
+                          {meta.openapi_endpoints
+                            ? `${meta.openapi_endpoints} endpoints added · `
+                            : ""}
+                          <span className="mono">{meta.relative_path ?? "uploads/"}</span>
                         </div>
                       </div>
-                      {meta.openapi_endpoints ? (
-                        <span className="tag tag-allow">
-                          {meta.openapi_endpoints} OpenAPI routes
-                        </span>
-                      ) : (
-                        <span className="tag">0600 workspace</span>
-                      )}
                     </div>
-                  );
-                })
-              )}
+                    {meta.sha256 && (
+                      <span className="mono" data-tip={`SHA-256 ${meta.sha256}`}>
+                        {meta.sha256.slice(0, 8)}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
+            <p className="hint">
+              {containerRunning
+                ? "An OpenAPI 3.0 or 3.1 file adds its endpoints. For ffuf, upload a word list named wordlist.txt."
+                : "Start the container in Scope & rules to upload files."}
+            </p>
           </div>
         )}
 
         {tab === "hosts" && (
           <div className="sec-block">
-            <div className="tool-run-bar">
+            <div className="btn-group">
               <input
                 type="search"
-                className="field-in"
-                placeholder="Filter discovered hosts, services, or endpoints…"
+                className="field-in wide"
+                placeholder="Filter by name, title or product"
                 value={assetSearch}
                 onChange={(e) => setAssetSearch(e.target.value)}
-                aria-label="Filter discovered assets"
+                aria-label="Filter discovered items"
+              />
+              <Segmented<"all" | AssetKind>
+                label="Show"
+                value={kindFilter}
+                options={[
+                  { value: "all", label: "All" },
+                  { value: "host", label: `Hosts ${counts.hosts}` },
+                  { value: "endpoint", label: `Endpoints ${counts.endpoints}` },
+                  { value: "service", label: `Services ${counts.services}` },
+                ]}
+                onChange={setKindFilter}
               />
             </div>
 
-            <div className="filter-row">
-              {(["all", "host", "endpoint", "service"] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`chip-btn ${kindFilter === k ? "active" : ""}`}
-                  onClick={() => setKindFilter(k)}
-                >
-                  {k === "all"
-                    ? "All"
-                    : k === "host"
-                      ? `Hosts (${counts.hosts})`
-                      : k === "endpoint"
-                        ? `Endpoints (${counts.endpoints})`
-                        : `Services (${counts.services})`}
-                </button>
-              ))}
-            </div>
-
             <div className="data-list">
-              {discovered.length === 0 ? (
-                <div className="drow">
-                  <span className="drow-sub">
-                    Run a discovery tool in Plan &amp; checklist or upload an OpenAPI spec to populate hosts, services, and endpoints.
+              {discovered.map((asset) => (
+                <div key={asset.id} className="drow">
+                  <div className="drow-main">
+                    <div className="drow-name mono-name">{asset.name}</div>
+                    <div className="drow-sub">{formatAssetSummary(asset.metadataJson)}</div>
+                  </div>
+                  <span className="tag">
+                    {asset.kind === "host"
+                      ? "Host"
+                      : asset.kind === "endpoint"
+                        ? "Endpoint"
+                        : "Service"}
                   </span>
                 </div>
-              ) : (
-                discovered.map((asset) => (
-                  <div key={asset.id} className="drow">
-                    <div>
-                      <div className="drow-name mono">{asset.name}</div>
-                      <div className="drow-sub">{formatAssetSummary(asset.metadataJson)}</div>
-                    </div>
-                    <span className="tag">
-                      {asset.kind === "host"
-                        ? "Host"
-                        : asset.kind === "endpoint"
-                          ? "Endpoint"
-                          : asset.kind === "service"
-                            ? "Service"
-                            : "File"}
-                    </span>
-                  </div>
-                ))
-              )}
+              ))}
             </div>
+            {discovered.length === 0 && (
+              <p className="hint">
+                {discoveredTotal === 0
+                  ? "Nothing found yet. Run a discovery step from the plan, or upload an OpenAPI file."
+                  : "Nothing matches this filter."}
+              </p>
+            )}
           </div>
         )}
       </div>

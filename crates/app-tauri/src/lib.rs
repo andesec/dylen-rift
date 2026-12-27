@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use core_domain::{AuditEntry, AuditOutcome};
 use core_security::{
-    Argon2PassphraseProvider, BaseSecretScrubber, EncryptedVault, FileFallbackKeyProvider,
-    OsKeychainProvider, PermissionGate,
+    BaseSecretScrubber, EncryptedVault, MasterKeyProvider, OsKeychainProvider, PermissionGate,
 };
 use core_skills::SkillRegistry;
 use core_storage::Storage;
@@ -43,27 +42,10 @@ impl AppState {
         );
 
         let vault_path = data_dir.join("vault.enc");
-        let vault = match EncryptedVault::open(vault_path.clone(), Box::new(OsKeychainProvider)) {
-            Ok(v) => Arc::new(v),
-            Err(err) => {
-                tracing::warn!(
-                    "OS keychain unavailable ({err}); initializing encrypted fallback vault"
-                );
-                let fallback_provider: Box<dyn core_security::MasterKeyProvider> =
-                    match std::env::var("DYLEN_RIFT_VAULT_PASSPHRASE") {
-                        Ok(pass) if !pass.is_empty() => {
-                            Box::new(Argon2PassphraseProvider::new(pass))
-                        }
-                        _ => Box::new(FileFallbackKeyProvider::new(
-                            data_dir.join(".vault_fallback.key"),
-                        )),
-                    };
-                Arc::new(
-                    EncryptedVault::open(vault_path, fallback_provider)
-                        .map_err(|e| format!("could not initialize encrypted vault fallback: {e}"))?,
-                )
-            }
-        };
+        let vault = Arc::new(
+            EncryptedVault::open_with_fallbacks(vault_path, key_providers(&data_dir))
+                .map_err(|e| format!("could not open the saved logins: {e}"))?,
+        );
 
         let repo_root = resolve_repo_root();
         let runtime = Arc::new(LocalContainerBackend::new(repo_root.clone()));
@@ -127,6 +109,27 @@ impl AppState {
             let _ = std::fs::remove_file(marker);
         }
     }
+}
+
+/// macOS and Windows always have a system key store, so a refusal there is an answer, not a
+/// reason to use something weaker. Linux may have none, so it can fall back.
+#[cfg(not(target_os = "linux"))]
+fn key_providers(_data_dir: &std::path::Path) -> Vec<Box<dyn MasterKeyProvider>> {
+    vec![Box::new(OsKeychainProvider)]
+}
+
+#[cfg(target_os = "linux")]
+fn key_providers(data_dir: &std::path::Path) -> Vec<Box<dyn MasterKeyProvider>> {
+    let mut providers: Vec<Box<dyn MasterKeyProvider>> = vec![Box::new(OsKeychainProvider)];
+    if let Ok(pass) = std::env::var("DYLEN_RIFT_VAULT_PASSPHRASE") {
+        if !pass.is_empty() {
+            providers.push(Box::new(core_security::Argon2PassphraseProvider::new(pass)));
+        }
+    }
+    providers.push(Box::new(core_security::FileFallbackKeyProvider::new(
+        data_dir.join(".vault_fallback.key"),
+    )));
+    providers
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -214,6 +217,7 @@ pub fn run() {
             commands::plan::add_plan_check,
             commands::plan::update_plan_check_status,
             commands::plan::update_plan_check_notes,
+            commands::plan::delete_plan_check,
             commands::plan::run_plan_check,
             commands::assets::list_assets,
             commands::assets::get_asset_counts,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Cube,
   Flask,
@@ -13,7 +13,9 @@ import {
   Wrench,
 } from "@phosphor-icons/react";
 import { BrandMark } from "./components/BrandMark";
+import { IconButton } from "./components/IconButton";
 import { PermissionGateDock } from "./components/PermissionGateDock";
+import { TooltipLayer } from "./components/TooltipLayer";
 import { FilesLoginsView } from "./features/assets/FilesLoginsView";
 import { PracticeLabsView } from "./features/labs/PracticeLabsView";
 import { WelcomeView } from "./features/onboarding/WelcomeView";
@@ -24,7 +26,11 @@ import { NewEngagementView } from "./features/setup/NewEngagementView";
 import { TerminalPane, type TerminalPaneHandle } from "./features/terminal/TerminalPane";
 import { ToolsView } from "./features/tools/ToolsView";
 import { api, toUserError } from "./lib/api";
-import { useInsetWindowControls, useSystemThemeMode } from "./lib/windowChrome";
+import {
+  useInsetWindowControls,
+  useNarrowWindow,
+  useSystemThemeMode,
+} from "./lib/windowChrome";
 import type {
   AppSettings,
   ContainerIsolationMode,
@@ -71,10 +77,29 @@ type ActiveScreen =
 const DEFAULT_SETTINGS: AppSettings = {
   orbitTheme: "classic",
   themeMode: "system",
+  monochrome: false,
   defaultContainerMode: "shared",
   containerSocketOverride: null,
   disableWebkitDmabuf: false,
 };
+
+const PAGE_NAMES: Record<ActiveScreen["kind"], string> = {
+  welcome: "Welcome",
+  new_engagement: "New engagement",
+  practice_labs: "Practice labs",
+  engagement_plan: "Plan & checklist",
+  engagement_assets: "Files & logins",
+  engagement_scope: "Scope & rules",
+  engagement_tools: "Tools",
+  settings: "Settings",
+};
+
+const ENGAGEMENT_PAGES = [
+  { kind: "engagement_plan", Icon: ListChecks },
+  { kind: "engagement_assets", Icon: FolderOpen },
+  { kind: "engagement_scope", Icon: SlidersHorizontal },
+  { kind: "engagement_tools", Icon: Wrench },
+] as const;
 
 function screenEngagementId(screen: ActiveScreen): string | null {
   switch (screen.kind) {
@@ -89,7 +114,9 @@ function screenEngagementId(screen: ActiveScreen): string | null {
 }
 
 export function App() {
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const narrowWindow = useNarrowWindow();
+  const [railChoice, setRailChoice] = useState<boolean | null>(null);
+  const rail = railChoice ?? narrowWindow;
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [engagements, setEngagements] = useState<Engagement[]>([]);
@@ -135,10 +162,24 @@ export function App() {
     settings.themeMode === "system" ? systemMode : settings.themeMode;
   const insetWindowControls = useInsetWindowControls();
 
-  useEffect(() => {
+  // A layout effect, so the colors are in place before the terminal reads them.
+  useLayoutEffect(() => {
     document.body.classList.toggle("theme-dark", resolvedMode === "dark");
     document.body.setAttribute("data-orbit", settings.orbitTheme);
-  }, [settings.orbitTheme, resolvedMode]);
+    document.body.setAttribute("data-mono", settings.monochrome ? "on" : "off");
+  }, [settings.orbitTheme, settings.monochrome, resolvedMode]);
+
+  // Saving the first login changes how logins are protected, so Settings asks again.
+  useEffect(() => {
+    if (screen.kind !== "settings") return;
+    api
+      .getVaultStatus()
+      .then(setVaultStatus)
+      .catch((err) => console.error("[Dylen Rift] vault status error", err));
+  }, [screen.kind]);
+
+  // Crossing the width limit goes back to the automatic choice.
+  useEffect(() => setRailChoice(null), [narrowWindow]);
 
   const refreshApprovals = useCallback(async () => {
     try {
@@ -220,6 +261,15 @@ export function App() {
     ? engagements.find((e) => e.id === activeEngagementId) ?? null
     : null;
 
+  // The terminal belongs to the engagement opened last. It stays mounted, hidden, on screens
+  // such as Settings, so visiting them never drops a running shell.
+  const [lastEngagementId, setLastEngagementId] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeEngagementId) setLastEngagementId(activeEngagementId);
+  }, [activeEngagementId]);
+  const terminalEngagement =
+    activeEngagement ?? engagements.find((e) => e.id === lastEngagementId) ?? null;
+
   useEffect(() => {
     if (!activeEngagement) return;
     let cancelled = false;
@@ -242,8 +292,14 @@ export function App() {
   }, [activeEngagement?.id]);
 
   const handleSaveSettings = async (next: AppSettings) => {
-    const saved = await api.saveSettings(next);
-    setSettings(saved);
+    const previous = settings;
+    setSettings(next);
+    try {
+      await api.saveSettings(next);
+    } catch (err) {
+      setSettings((current) => (current === next ? previous : current));
+      throw err;
+    }
   };
 
   const handleProvision = async (engagementId: string) => {
@@ -343,6 +399,7 @@ export function App() {
       setTerminalOpen(true);
     } catch (err) {
       setLabError(toUserError(err, "Could not launch OWASP Juice Shop lab."));
+      await refreshLabs();
     } finally {
       setLabBusy(false);
       setLabProgress(null);
@@ -366,6 +423,7 @@ export function App() {
       setContainerStatuses((prev) => ({ ...prev, [res.engagement.id]: st }));
     } catch (err) {
       setLabError(toUserError(err, "Could not reset Practice Lab."));
+      await refreshLabs();
     } finally {
       setLabBusy(false);
       setLabProgress(null);
@@ -397,6 +455,8 @@ export function App() {
     if (!pendingDispatch) return;
     if (activeEngagement?.id !== pendingDispatch.engagementId) return;
     if (!terminalRef.current) return;
+    // Wait until it is known whether the container runs, or the approved command would be lost.
+    if (!containerStatuses[pendingDispatch.engagementId]) return;
     const item = pendingDispatch;
     setPendingDispatch(null);
     void dispatchToTerminal({
@@ -405,7 +465,7 @@ export function App() {
       secretId: item.secretId,
       planCheckId: item.planCheckId,
     });
-  }, [activeEngagement?.id, dispatchToTerminal, pendingDispatch]);
+  }, [activeEngagement?.id, containerStatuses, dispatchToTerminal, pendingDispatch]);
 
   const handleToolRunPrepared = useCallback(
     async (result: PrepareToolRunResult) => {
@@ -490,6 +550,11 @@ export function App() {
     ? labs.find((l) => l.engagementId === activeEngagement.id) ?? null
     : null;
 
+  const otherApprovalEngagement =
+    activeApproval && activeApproval.engagementId !== activeEngagementId
+      ? engagements.find((e) => e.id === activeApproval.engagementId)?.name ?? null
+      : null;
+
   return (
     <div className="app-frame">
       <header
@@ -497,30 +562,49 @@ export function App() {
         data-tauri-drag-region
       >
         <div className="tb-left" data-tauri-drag-region>
-          <button
-            type="button"
-            className={`icon-btn ${sidebarOpen ? "active" : ""}`}
-            aria-label={sidebarOpen ? "Close left sidebar" : "Open left sidebar"}
-            aria-pressed={sidebarOpen}
-            title={sidebarOpen ? "Close left sidebar" : "Open left sidebar"}
-            onClick={() => setSidebarOpen((v) => !v)}
+          <IconButton
+            label={rail ? "Expand sidebar" : "Collapse sidebar to icons"}
+            aria-expanded={!rail}
+            onClick={() => setRailChoice(!rail)}
           >
             <SidebarSimple size={17} />
-          </button>
+          </IconButton>
 
           <div className="brand-lockup" data-tauri-drag-region>
             <BrandMark />
             <span className="brand-name">Dylen</span>
             <span className="brand-sub">Rift</span>
           </div>
+
+          <div className="crumb" data-tauri-drag-region>
+            {activeEngagement && (
+              <>
+                <strong>{activeEngagement.name}</strong>
+                <span>/</span>
+              </>
+            )}
+            <span>{PAGE_NAMES[screen.kind]}</span>
+          </div>
         </div>
 
         <div className="tb-right" data-tauri-drag-region>
+          {runtime && !runtime.available && (
+            <button
+              type="button"
+              className="tb-btn tb-btn-warn"
+              data-tip="Open Settings to check the container engine"
+              onClick={() => setScreen({ kind: "settings" })}
+            >
+              <Cube size={14} />
+              Runtime offline
+            </button>
+          )}
+
           {activeEngagement && activeEngagement.scope.allowedTargets[0] && (
             <button
               type="button"
-              className="scope-pill-btn"
-              title="View Scope & Rules"
+              className="tb-btn"
+              data-tip={`In scope: ${activeEngagement.scope.allowedTargets.join(", ")}`}
               onClick={() =>
                 setScreen({
                   kind: "engagement_scope",
@@ -528,48 +612,42 @@ export function App() {
                 })
               }
             >
-              <ShieldCheck size={14} weight="bold" />
-              {activeEngagement.scope.allowedTargets[0]}
-              {activeEngagement.scope.allowedTargets.length > 1
-                ? ` +${activeEngagement.scope.allowedTargets.length - 1}`
-                : ""}
+              <span className="st st-ok">
+                <ShieldCheck size={14} />
+              </span>
+              <span className="tb-btn-text">
+                {activeEngagement.scope.allowedTargets[0]}
+              </span>
+              {activeEngagement.scope.allowedTargets.length > 1 && (
+                <span className="tb-btn-more">
+                  +{activeEngagement.scope.allowedTargets.length - 1}
+                </span>
+              )}
             </button>
           )}
 
           {activeEngagement && (
-            <button
-              type="button"
-              className={`pbtn btn-tight ${terminalOpen ? "term-btn-active" : ""}`}
+            <IconButton
+              label={terminalOpen ? "Hide Shared Terminal" : "Open Shared Terminal"}
+              active={terminalOpen}
               aria-pressed={terminalOpen}
-              title={terminalOpen ? "Hide Shared Terminal" : "Open Shared Terminal"}
               onClick={() => setTerminalOpen((v) => !v)}
             >
-              <TerminalWindow size={14} />
-              Terminal
+              <TerminalWindow size={17} />
               {activeContainer?.running && <span className="live-dot" />}
-            </button>
-          )}
-
-          {runtime && (!runtime.available || activeContainer?.running) && (
-            <button
-              type="button"
-              className={`runtime-pill ${runtime.available ? "ok" : "warn"}`}
-              title="Check container runtime settings"
-              onClick={() => setScreen({ kind: "settings" })}
-            >
-              <Cube size={14} />
-              {runtime.available ? "Container running" : "Runtime offline"}
-            </button>
+            </IconButton>
           )}
         </div>
       </header>
 
       <div className="body-row">
-        <aside className={`sidebar ${sidebarOpen ? "" : "closed"}`}>
+        <aside className={`sidebar ${rail ? "rail" : ""}`} aria-label="Navigation">
           <div className="sb-top">
             <button
               type="button"
               className={`sb-row ${screen.kind === "new_engagement" ? "active" : ""}`}
+              aria-label="New engagement"
+              data-tip={rail ? "New engagement" : undefined}
               onClick={() => {
                 setSetupError(null);
                 setScreen({ kind: "new_engagement" });
@@ -577,21 +655,7 @@ export function App() {
             >
               <span className="sb-left">
                 <Plus size={15} />
-                New engagement
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`sb-row ${screen.kind === "practice_labs" ? "active" : ""}`}
-              onClick={() => {
-                setLabError(null);
-                setScreen({ kind: "practice_labs" });
-              }}
-            >
-              <span className="sb-left">
-                <Flask size={15} />
-                Practice labs
+                <span className="sb-text">New engagement</span>
               </span>
             </button>
 
@@ -606,12 +670,33 @@ export function App() {
                   (a) => a.engagementId === eng.id,
                 ).length;
                 const st = containerStatuses[eng.id];
+                const failed = Boolean(st?.selfTest && !st.selfTest.passed);
+                // Only known once the engagement has been opened.
+                const state = failed
+                  ? "Firewall check failed"
+                  : st?.running
+                    ? "Container running"
+                    : st
+                      ? "Container not running"
+                      : null;
 
                 return (
                   <div key={eng.id}>
                     <button
                       type="button"
-                      className={`sb-row ${isSelected ? "active" : ""}`}
+                      className={`sb-row ${isSelected ? "current" : "muted"}`}
+                      aria-label={[
+                        eng.name,
+                        state,
+                        pendingCount > 0 ? `${pendingCount} waiting for approval` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(", ")}
+                      data-tip={
+                        rail
+                          ? [eng.name, state].filter(Boolean).join(" · ")
+                          : state ?? undefined
+                      }
                       onClick={() =>
                         setScreen({
                           kind: "engagement_plan",
@@ -621,89 +706,37 @@ export function App() {
                     >
                       <span className="sb-left">
                         <span
-                          className={`sdot ${
-                            st?.running
-                              ? ""
-                              : st?.selfTest && !st.selfTest.passed
-                                ? "sdot-err"
-                                : "sdot-idle"
-                          }`}
+                          className={`sdot ${failed ? "sdot-err" : st?.running ? "" : "sdot-idle"}`}
                         />
-                        {eng.name}
+                        <span className="sb-initial">
+                          {Array.from(eng.name)[0]?.toUpperCase()}
+                        </span>
+                        <span className="sb-text">{eng.name}</span>
                       </span>
                       {pendingCount > 0 && (
-                        <span
-                          className="sb-count sb-count-warn"
-                          title={`${pendingCount} action waiting for approval`}
-                        >
-                          {pendingCount}
-                        </span>
+                        <span className="sb-count">{pendingCount}</span>
                       )}
                     </button>
 
                     {isSelected && (
-                      <>
-                        <button
-                          type="button"
-                          className={`sb-sub ${screen.kind === "engagement_plan" ? "active" : ""}`}
-                          onClick={() =>
-                            setScreen({
-                              kind: "engagement_plan",
-                              engagementId: eng.id,
-                            })
-                          }
-                        >
-                          <span className="sb-left">
-                            <ListChecks size={14} />
-                            Plan &amp; checklist
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`sb-sub ${screen.kind === "engagement_assets" ? "active" : ""}`}
-                          onClick={() =>
-                            setScreen({
-                              kind: "engagement_assets",
-                              engagementId: eng.id,
-                            })
-                          }
-                        >
-                          <span className="sb-left">
-                            <FolderOpen size={14} />
-                            Files &amp; logins
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`sb-sub ${screen.kind === "engagement_scope" ? "active" : ""}`}
-                          onClick={() =>
-                            setScreen({
-                              kind: "engagement_scope",
-                              engagementId: eng.id,
-                            })
-                          }
-                        >
-                          <span className="sb-left">
-                            <SlidersHorizontal size={14} />
-                            Scope &amp; rules
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`sb-sub ${screen.kind === "engagement_tools" ? "active" : ""}`}
-                          onClick={() =>
-                            setScreen({
-                              kind: "engagement_tools",
-                              engagementId: eng.id,
-                            })
-                          }
-                        >
-                          <span className="sb-left">
-                            <Wrench size={14} />
-                            Tools
-                          </span>
-                        </button>
-                      </>
+                      <div className="sb-subs">
+                        {ENGAGEMENT_PAGES.map(({ kind, Icon }) => (
+                          <button
+                            key={kind}
+                            type="button"
+                            className={`sb-sub ${screen.kind === kind ? "active" : ""}`}
+                            aria-label={PAGE_NAMES[kind]}
+                            aria-current={screen.kind === kind ? "page" : undefined}
+                            data-tip={rail ? PAGE_NAMES[kind] : undefined}
+                            onClick={() => setScreen({ kind, engagementId: eng.id })}
+                          >
+                            <span className="sb-left">
+                              <Icon size={14} />
+                              <span className="sb-text">{PAGE_NAMES[kind]}</span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
                 );
@@ -714,12 +747,29 @@ export function App() {
           <div className="sb-foot">
             <button
               type="button"
+              className={`sb-row ${screen.kind === "practice_labs" ? "active" : "muted"}`}
+              aria-label="Practice labs"
+              data-tip={rail ? "Practice labs" : undefined}
+              onClick={() => {
+                setLabError(null);
+                setScreen({ kind: "practice_labs" });
+              }}
+            >
+              <span className="sb-left">
+                <Flask size={15} />
+                <span className="sb-text">Practice labs</span>
+              </span>
+            </button>
+            <button
+              type="button"
               className={`sb-row ${screen.kind === "settings" ? "active" : "muted"}`}
+              aria-label="Settings"
+              data-tip={rail ? "Settings" : undefined}
               onClick={() => setScreen({ kind: "settings" })}
             >
               <span className="sb-left">
                 <GearSix size={15} />
-                Settings
+                <span className="sb-text">Settings</span>
               </span>
             </button>
           </div>
@@ -728,7 +778,9 @@ export function App() {
         <main className="center">
           {activeApproval && (
             <PermissionGateDock
+              key={activeApproval.id}
               approval={activeApproval}
+              otherEngagementName={otherApprovalEngagement}
               busy={resolvingApproval}
               errorMessage={approvalError}
               onDismissError={() => setApprovalError(null)}
@@ -794,6 +846,7 @@ export function App() {
 
           {screen.kind === "engagement_plan" && activeEngagement && (
             <PlanChecklistView
+              key={activeEngagement.id}
               engagement={activeEngagement}
               containerRunning={Boolean(activeContainer?.running)}
               refreshToken={assetsRefreshToken}
@@ -808,6 +861,7 @@ export function App() {
 
           {screen.kind === "engagement_assets" && activeEngagement && (
             <FilesLoginsView
+              key={activeEngagement.id}
               engagement={activeEngagement}
               containerRunning={Boolean(activeContainer?.running)}
               refreshToken={assetsRefreshToken}
@@ -816,14 +870,17 @@ export function App() {
 
           {screen.kind === "engagement_tools" && (
             <ToolsView
+              key={activeEngagement?.id}
               engagement={activeEngagement}
               containerRunning={Boolean(activeContainer?.running)}
+              refreshToken={assetsRefreshToken}
               onToolRunPrepared={handleToolRunPrepared}
             />
           )}
 
           {screen.kind === "engagement_scope" && activeEngagement && (
             <ScopeRulesView
+              key={activeEngagement.id}
               engagement={activeEngagement}
               containerStatus={activeContainer}
               provisioning={provisioningId === activeEngagement.id}
@@ -876,19 +933,20 @@ export function App() {
           )}
         </main>
 
-        {activeEngagement && (
+        {terminalEngagement && (
           <TerminalPane
+            key={terminalEngagement.id}
             ref={terminalRef}
-            engagementId={activeEngagement.id}
-            engagementName={activeEngagement.name}
-            containerRunning={Boolean(activeContainer?.running)}
-            isOpen={terminalOpen}
-            themeMode={resolvedMode}
+            engagementId={terminalEngagement.id}
+            containerRunning={Boolean(containerStatuses[terminalEngagement.id]?.running)}
+            isOpen={terminalOpen && activeEngagement !== null}
+            themeKey={`${settings.orbitTheme}-${resolvedMode}-${settings.monochrome}`}
             onBlockFinished={() => setAssetsRefreshToken((n) => n + 1)}
             onClose={() => setTerminalOpen(false)}
           />
         )}
       </div>
+      <TooltipLayer />
     </div>
   );
 }

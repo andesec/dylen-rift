@@ -39,9 +39,10 @@ Each folder contains `skill.toml` (tier, target kind, rate flag, structured outp
 
 ## Desktop UI (`ui/src/`)
 - Entry & shell: `main.tsx`, `App.tsx`, `components/BrandMark.tsx`, `components/PermissionGateDock.tsx`
+- Shared pieces (listed in `docs/ui-map.md`): `components/IconButton.tsx`, `Segmented.tsx`, `Fold.tsx`, `StateIcon.tsx`, `MenuButton.tsx`, `TargetList.tsx`, `TooltipLayer.tsx`; menu and tooltip positioning in `lib/placeNear.ts`, sliding highlight in `lib/useSlidingMark.ts`
 - IPC & types: `lib/api.ts`, `lib/types.ts`
 - Window chrome & system appearance hooks: `lib/windowChrome.ts`
-- Styles: `styles/tokens.css` (7 Dylen Orbit solid-`rgb()` themes × Dark/Light), `styles/workbench.css`
+- Styles: `styles/tokens.css` (7 Dylen Orbit solid-`rgb()` themes × Dark/Light, plus Monochrome), `styles/workbench.css`
 - Features:
   - `features/onboarding/WelcomeView.tsx`
   - `features/setup/NewEngagementView.tsx`

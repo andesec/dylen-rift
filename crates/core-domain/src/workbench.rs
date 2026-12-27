@@ -41,6 +41,9 @@ impl Default for ThemeMode {
 pub struct AppSettings {
     pub orbit_theme: OrbitTheme,
     pub theme_mode: ThemeMode,
+    /// Drops accent colors from whichever theme is active. Settings saved before this existed read as off.
+    #[serde(default)]
+    pub monochrome: bool,
     pub default_container_mode: ContainerIsolationMode,
     /// Optional explicit Docker/Podman socket URI overriding auto-discovery.
     pub container_socket_override: Option<String>,
@@ -53,6 +56,7 @@ impl Default for AppSettings {
         Self {
             orbit_theme: OrbitTheme::Classic,
             theme_mode: ThemeMode::System,
+            monochrome: false,
             default_container_mode: ContainerIsolationMode::Shared,
             container_socket_override: None,
             disable_webkit_dmabuf: false,

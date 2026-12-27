@@ -636,6 +636,23 @@ impl Storage {
         self.get_plan_check(engagement_id, check_id)
     }
 
+    /// Removes one step and its note. Saved terminal output it links to is kept.
+    pub fn delete_plan_check(
+        &self,
+        engagement_id: &str,
+        check_id: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock_conn()?;
+        let deleted = conn.execute(
+            "DELETE FROM plan_checks WHERE id = ?1 AND engagement_id = ?2",
+            params![check_id, engagement_id],
+        )?;
+        if deleted == 0 {
+            return Err(StorageError::NotFound(format!("plan check {check_id}")));
+        }
+        Ok(())
+    }
+
     pub fn link_plan_check_block(
         &self,
         engagement_id: &str,
