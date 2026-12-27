@@ -86,5 +86,5 @@ pub async fn discover_runtime(
             .ok()
             .and_then(|s| s.container_socket_override),
     };
-    Ok(discover_container_runtime(effective.as_deref()).await)
+    Ok(discover_container_runtime(effective.as_deref(), state.runtime.image()).await)
 }

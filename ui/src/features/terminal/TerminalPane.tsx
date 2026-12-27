@@ -7,18 +7,21 @@ import {
   ArrowsInSimple,
   ArrowsOutSimple,
   ClockCounterClockwise,
-  Pause,
-  Play,
+  CircleNotch,
   PlugsConnected,
   Plus,
   Prohibit,
+  Robot,
+  Stop,
   User,
   Wrench,
   X,
 } from "@phosphor-icons/react";
 import { IconButton } from "../../components/IconButton";
 import { api, toUserError } from "../../lib/api";
-import type { TerminalCommandBlock, TerminalEventPayload } from "../../lib/types";
+import type { QueueView, TerminalCommandBlock, TerminalEventPayload } from "../../lib/types";
+import { useNow } from "../../lib/useNow";
+import { elapsed, isActive } from "../queue/queueStore";
 
 interface TabEntry {
   sessionId: string;
@@ -26,19 +29,16 @@ interface TabEntry {
   cwd: string;
   interactive: boolean;
   interactiveReason: string;
-  paused: boolean;
   exited: boolean;
 }
 
+/** The tab where tools run. It is always there and has no shell in it. */
+const RUNS = "runs";
+
 export interface TerminalPaneHandle {
-  dispatchCommand: (params: {
-    toolId?: string | null;
-    command: string;
-    secretId?: string | null;
-    planCheckId?: string | null;
-  }) => Promise<void>;
+  /** Shows what is running, live. */
+  showRuns: () => void;
   showHistoryBlock: (blockId: string) => void;
-  ensureActiveSession: () => Promise<string | null>;
 }
 
 interface TerminalPaneProps {
@@ -47,6 +47,7 @@ interface TerminalPaneProps {
   isOpen: boolean;
   /** Changes whenever the theme, light/dark or Monochrome does. */
   themeKey: string;
+  queue: QueueView | null;
   onBlockFinished: () => void;
   onClose: () => void;
 }
@@ -95,13 +96,14 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       containerRunning,
       isOpen,
       themeKey,
+      queue,
       onBlockFinished,
       onClose,
     },
     ref,
   ) {
     const [tabs, setTabs] = useState<TabEntry[]>([]);
-    const [activeTabId, setActiveTabId] = useState<string | null>(null);
+    const [activeTabId, setActiveTabId] = useState<string>(RUNS);
     const [viewMode, setViewMode] = useState<"live" | "history">("live");
     const [wide, setWide] = useState(false);
     // Slides in when opened, but not when switching to an engagement with it already open.
@@ -113,7 +115,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const [error, setError] = useState<string | null>(null);
     const [historyBlocks, setHistoryBlocks] = useState<TerminalCommandBlock[]>([]);
     const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
-    const [statusToast, setStatusToast] = useState<string | null>(null);
 
     const mountRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const instancesRef = useRef<
@@ -128,6 +129,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     >({});
     const tabCounterRef = useRef(0);
     const aliveRef = useRef(true);
+    const detachRef = useRef<(() => void) | null>(null);
 
     const loadHistory = useCallback(async () => {
       try {
@@ -138,9 +140,38 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       }
     }, [engagementId]);
 
+    const lastRunId = queue?.past[0]?.id;
     useEffect(() => {
       void loadHistory();
-    }, [loadHistory]);
+    }, [loadHistory, lastRunId]);
+
+    const resize = useCallback(
+      (id: string, term: Terminal) => {
+        const resized =
+          id === RUNS
+            ? api.resizeRuns(engagementId, term.cols, term.rows)
+            : api.resizeTerminal(id, term.cols, term.rows);
+        resized.catch((err) => console.error("[Dylen Rift] terminal resize", err));
+      },
+      [engagementId],
+    );
+
+    const newTerm = useCallback((el: HTMLDivElement) => {
+      const term = new Terminal({
+        fontFamily:
+          'ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace',
+        fontSize: 12.5,
+        cursorBlink: true,
+        scrollback: 10000,
+        // Programs may pick colors that are hard to read on some themes; xterm corrects them.
+        minimumContrastRatio: 4.5,
+        theme: xtermThemeFromTokens(),
+      });
+      const fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(el);
+      return { term, fit, webgl: null };
+    }, []);
 
     // Rendered with `key={engagementId}`: leaving an engagement closes its shells, so none
     // keeps running out of sight and nothing carries over to the next engagement.
@@ -155,7 +186,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             // ignore disposal error on lost GPU context
           }
           inst.term.dispose();
-          void api.closeTerminalSession(sid).catch(() => {});
+          if (sid !== RUNS) void api.closeTerminalSession(sid).catch(() => {});
         }
         instancesRef.current = {};
       };
@@ -183,7 +214,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           requestAnimationFrame(() => {
             try {
               inst.fit.fit();
-              void api.resizeTerminal(sid, inst.term.cols, inst.term.rows);
+              resize(sid, inst.term);
             } catch {
               // ignore resize if hidden
             }
@@ -197,7 +228,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           inst.webgl = null;
         }
       }
-    }, [activeTabId, isOpen, viewMode, tabs.length]);
+    }, [activeTabId, isOpen, viewMode, tabs.length, resize]);
 
     // Keep open terminals in the active theme's colors.
     useEffect(() => {
@@ -208,16 +239,34 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     }, [themeKey]);
 
     const fitActive = useCallback(() => {
-      if (!isOpen || viewMode !== "live" || !activeTabId) return;
+      if (!isOpen || viewMode !== "live") return;
       const inst = instancesRef.current[activeTabId];
       if (!inst) return;
       try {
         inst.fit.fit();
-        void api.resizeTerminal(activeTabId, inst.term.cols, inst.term.rows);
+        resize(activeTabId, inst.term);
       } catch {
         // ignore
       }
-    }, [activeTabId, isOpen, viewMode]);
+    }, [activeTabId, isOpen, viewMode, resize]);
+
+    // Made when the pane is first opened, because a terminal needs a size. It then shows what ran
+    // before, too.
+    useEffect(() => {
+      const el = mountRefs.current[RUNS];
+      if (!isOpen || !el || instancesRef.current[RUNS]) return;
+      const instance = newTerm(el);
+      const { term } = instance;
+      instancesRef.current[RUNS] = instance;
+      term.onData((data: string) => {
+        const sent =
+          data === "\x03" ? api.interruptRun(engagementId) : api.sendRunInput(engagementId, data);
+        sent.catch((err) => setError(toUserError(err, "Could not reach that run.")));
+      });
+      detachRef.current = api.attachRuns(engagementId, (bytes) => term.write(bytes));
+      requestAnimationFrame(fitActive);
+    }, [engagementId, fitActive, isOpen, newTerm]);
+    useEffect(() => () => detachRef.current?.(), []);
 
     // Refit when the pane opens, its tab changes, or the window resizes. The wide toggle
     // animates, so that one refits when the pane reaches its new width (onTransitionEnd).
@@ -232,7 +281,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
     const handlePtyEvent = useCallback(
       (payload: TerminalEventPayload) => {
-        const { sessionId, event, assetsIngested } = payload;
+        const { sessionId, event } = payload;
         setTabs((prev) =>
           prev.map((tab) => {
             if (tab.sessionId !== sessionId) return tab;
@@ -247,8 +296,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                   interactive: event.interactive,
                   interactiveReason: event.reason,
                 };
-              case "paused_changed":
-                return { ...tab, paused: event.paused };
               case "exited":
                 return { ...tab, exited: true };
               default:
@@ -259,9 +306,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         if (event.event === "block_finished") {
           void loadHistory();
           onBlockFinished();
-          if (assetsIngested && assetsIngested > 0) {
-            setStatusToast(`Added or updated ${assetsIngested} ${assetsIngested === 1 ? "item" : "items"} in Files & logins.`);
-          }
         } else if (event.event === "exited") {
           onBlockFinished();
         } else if (event.event === "error") {
@@ -316,7 +360,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             cwd: "",
             interactive: false,
             interactiveReason: "Shell prompt ready",
-            paused: false,
             exited: false,
           },
         ]);
@@ -332,30 +375,19 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           const el = mountRefs.current[record.id];
           if (!el || instancesRef.current[record.id]) return;
 
-          const term = new Terminal({
-            fontFamily:
-              'ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace',
-            fontSize: 12.5,
-            cursorBlink: true,
-            scrollback: 10000,
-            // Programs may pick colors that are hard to read on some themes; xterm corrects them.
-            minimumContrastRatio: 4.5,
-            theme: xtermThemeFromTokens(),
-          });
-          const fit = new FitAddon();
-          term.loadAddon(fit);
-          term.open(el);
+          const instance = newTerm(el);
+          const { term, fit } = instance;
           fit.fit();
 
           term.onData((data: string) => {
             void api.sendTerminalInput(record.id, data);
           });
 
-          instancesRef.current[record.id] = { term, fit, webgl: null };
+          instancesRef.current[record.id] = instance;
           for (const chunk of pendingBuffer) {
             term.write(chunk);
           }
-          void api.resizeTerminal(record.id, term.cols, term.rows);
+          resize(record.id, term);
           term.focus();
         });
 
@@ -366,7 +398,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       } finally {
         setOpening(false);
       }
-    }, [containerRunning, engagementId, handlePtyEvent]);
+    }, [containerRunning, engagementId, handlePtyEvent, newTerm, resize]);
 
     const closeTab = async (sessionId: string) => {
       const inst = instancesRef.current[sessionId];
@@ -382,7 +414,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.sessionId !== sessionId);
         if (activeTabId === sessionId) {
-          setActiveTabId(remaining[remaining.length - 1]?.sessionId ?? null);
+          setActiveTabId(remaining[remaining.length - 1]?.sessionId ?? RUNS);
         }
         return remaining;
       });
@@ -392,32 +424,9 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     useImperativeHandle(
       ref,
       () => ({
-        ensureActiveSession: async () => {
-          if (activeTabId && tabs.some((t) => t.sessionId === activeTabId && !t.exited)) {
-            return activeTabId;
-          }
-          return openNewTab();
-        },
-        dispatchCommand: async ({ toolId, command, secretId, planCheckId }) => {
-          const targetSession =
-            activeTabId && tabs.some((t) => t.sessionId === activeTabId && !t.exited)
-              ? activeTabId
-              : await openNewTab();
-          if (!targetSession) return;
+        showRuns: () => {
+          setActiveTabId(RUNS);
           setViewMode("live");
-          setError(null);
-          try {
-            await api.runDispatchInTerminal({
-              engagementId,
-              sessionId: targetSession,
-              toolId,
-              command,
-              secretId,
-              planCheckId,
-            });
-          } catch (err) {
-            setError(toUserError(err, "Could not run command in Shared Terminal."));
-          }
         },
         showHistoryBlock: (blockId: string) => {
           setHighlightedBlockId(blockId);
@@ -425,18 +434,18 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           void loadHistory();
         },
       }),
-      [activeTabId, engagementId, loadHistory, openNewTab, tabs],
+      [loadHistory],
     );
 
     const activeTab = tabs.find((t) => t.sessionId === activeTabId) ?? null;
 
-    const ownerState = activeTab?.paused
-      ? { label: "Paused", icon: <Pause size={13} /> }
-      : activeTab?.exited
-        ? { label: "Disconnected", icon: <Prohibit size={13} /> }
-        : activeTab?.interactive
-          ? { label: "Interactive stream", icon: <PlugsConnected size={13} /> }
-          : { label: "Human-owned", icon: <User size={13} /> };
+    const ownerState = activeTab?.exited
+      ? { label: "Disconnected", icon: <Prohibit size={13} /> }
+      : activeTab?.interactive
+        ? { label: "Interactive stream", icon: <PlugsConnected size={13} /> }
+        : { label: "Human-owned", icon: <User size={13} /> };
+    const running = queue?.open.find(isActive) ?? null;
+    const now = useNow(isOpen && activeTabId === RUNS && running !== null);
 
     return (
       <aside
@@ -449,6 +458,21 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       >
         <div className="term-header">
           <div className="term-tabs">
+            <div
+              className={`term-tab ${viewMode === "live" && activeTabId === RUNS ? "active" : ""}`}
+            >
+              <button
+                type="button"
+                className="term-tab-name"
+                data-tip="Tools run here, one after the other"
+                onClick={() => {
+                  setActiveTabId(RUNS);
+                  setViewMode("live");
+                }}
+              >
+                Runs
+              </button>
+            </div>
             {tabs.map((tab) => (
               <div
                 key={tab.sessionId}
@@ -509,44 +533,56 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           </div>
         </div>
 
+        {activeTabId === RUNS && viewMode === "live" && (
+          <div className="term-status-bar">
+            <div className="term-status-left">
+              <span className="term-state">
+                {running ? <CircleNotch size={13} className="spin" /> : <Wrench size={13} />}
+                {running
+                  ? `${running.askedBy === "agent" ? "Agent" : "You"} · ${elapsed(running.startedAt ?? running.createdAt, now)}`
+                  : "Nothing is running"}
+              </span>
+              {running && <span className="term-cwd">{running.title}</span>}
+            </div>
+            {running && (
+              <button
+                type="button"
+                className="pbtn pbtn-quiet"
+                data-tip={
+                  running.askedBy === "agent"
+                    ? "Stops this run. The agent goes on with something else."
+                    : "Stops this run"
+                }
+                onClick={() => {
+                  api
+                    .stopQueueItem(running.id)
+                    .catch((err) => setError(toUserError(err, "Could not stop that run.")));
+                }}
+              >
+                <Stop size={12} />
+                Stop
+              </button>
+            )}
+          </div>
+        )}
+
         {activeTab && viewMode === "live" && (
           <div className="term-status-bar">
             <div className="term-status-left">
-              <span className={`term-state ${activeTab.paused ? "paused" : ""}`}>
+              <span className="term-state">
                 {ownerState.icon}
                 {ownerState.label}
               </span>
               {activeTab.cwd && <span className="term-cwd">{activeTab.cwd}</span>}
             </div>
-            {activeTab.exited ? (
-              containerRunning && (
-                <button
-                  type="button"
-                  className="pbtn pbtn-quiet"
-                  onClick={() => void openNewTab()}
-                >
-                  <Plus size={12} />
-                  New shell
-                </button>
-              )
-            ) : activeTab.paused ? (
+            {activeTab.exited && containerRunning && (
               <button
                 type="button"
                 className="pbtn pbtn-quiet"
-                onClick={() => void api.resumeTerminal(activeTab.sessionId)}
+                onClick={() => void openNewTab()}
               >
-                <Play size={12} />
-                Resume
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="pbtn pbtn-quiet"
-                data-tip="Sends Ctrl+C and pauses queued runs"
-                onClick={() => void api.pauseTerminal(activeTab.sessionId)}
-              >
-                <Pause size={12} />
-                Pause
+                <Plus size={12} />
+                New shell
               </button>
             )}
           </div>
@@ -561,16 +597,13 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           </div>
         )}
 
-        {statusToast && (
-          <div className="notice" role="status">
-            <div className="notice-sub">{statusToast}</div>
-            <IconButton label="Dismiss" onClick={() => setStatusToast(null)}>
-              <X size={15} />
-            </IconButton>
-          </div>
-        )}
-
         <div className="term-body">
+          <div
+            className={`term-surface ${viewMode === "live" && activeTabId === RUNS ? "" : "hidden"}`}
+            ref={(node) => {
+              mountRefs.current[RUNS] = node;
+            }}
+          />
           {tabs.map((tab) => (
             <div
               key={tab.sessionId}
@@ -580,27 +613,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
               }}
             />
           ))}
-
-          {viewMode === "live" && tabs.length === 0 && (
-            <div className="term-empty">
-              <div>
-                {containerRunning
-                  ? "Open a shell tab to run scoped tools visibly."
-                  : "Start the engagement container in Scope & Rules (or launch a Practice Lab) to open a terminal."}
-              </div>
-              {containerRunning && (
-                <button
-                  type="button"
-                  className="pbtn pbtn-primary"
-                  disabled={opening}
-                  onClick={() => void openNewTab()}
-                >
-                  <Plus size={14} />
-                  {opening ? "Opening shell…" : "Open shell tab"}
-                </button>
-              )}
-            </div>
-          )}
 
           {viewMode === "history" && (
             <div className="term-history">
@@ -616,15 +628,21 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
                   >
                     <div className="cmd-card-head">
                       <span>
-                        {block.origin === "dispatch" ? (
-                          <Wrench size={13} />
-                        ) : (
+                        {block.origin === "human" ? (
                           <User size={13} />
+                        ) : block.origin === "agent" ? (
+                          <Robot size={13} />
+                        ) : (
+                          <Wrench size={13} />
                         )}
-                        {block.origin === "dispatch" ? block.toolId ?? "Tool" : "Human"}
+                        {block.origin === "human"
+                          ? "Human"
+                          : [block.origin === "agent" ? "Agent" : null, block.toolId ?? "Command"]
+                              .filter(Boolean)
+                              .join(" · ")}
                       </span>
                       <span>
-                        {block.exitCode !== null ? `exit ${block.exitCode}` : "running"}
+                        {block.exitCode !== null ? `exit ${block.exitCode}` : "stopped"}
                         {block.durationMs !== null ? ` · ${block.durationMs} ms` : ""}
                       </span>
                     </div>

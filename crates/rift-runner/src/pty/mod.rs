@@ -16,15 +16,18 @@ use core_domain::{
     MAX_RPC_FRAME_BYTES, PTY_TAG_EVENT, PTY_TAG_RAW, PtyClientMsg, PtyEvent,
 };
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 use crate::pty::interactive::InteractiveDetector;
+#[cfg(target_os = "linux")]
+use crate::pty::osc::posix_single_quote;
 use crate::pty::osc::{
-    MAX_BLOCK_CAPTURE_BYTES, OscMarker, OscScanner, posix_single_quote, strip_ansi_lossy,
+    MAX_BLOCK_CAPTURE_BYTES, OscMarker, OscScanner, strip_ansi_lossy,
 };
+use crate::run::write_frame;
 use crate::workspace::{
-    ensure_engagement_workspace, sanitize_relative_path, validate_slug,
+    ensure_engagement_workspace, validate_slug,
 };
 
 struct ShadowDims {
@@ -313,9 +316,7 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
     let mut osc_scanner = OscScanner::new();
     let mut detector = InteractiveDetector::new();
     let mut active_block: Option<ActiveBlock> = None;
-    let mut pending_dispatch: Option<(String, String)> = None;
     let mut current_cwd = ws_info.workspace_dir.clone();
-    let mut paused = false;
     let mut raw_coalesce: Vec<u8> = Vec::with_capacity(32768);
     let mut flush_tick = tokio::time::interval(Duration::from_millis(16));
     let mut stdin_buf = Vec::<u8>::new();
@@ -363,38 +364,20 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
                         }
                         OscMarker::CommandStart => {
                             detector.on_command_started();
-                            if let Some((cmd_id, cmd_text)) = pending_dispatch.take() {
-                                let blk = ActiveBlock {
-                                    command_id: cmd_id.clone(),
-                                    started_at: Instant::now(),
-                                    captured_bytes: 0,
-                                };
-                                active_block = Some(blk);
-                                let _ = event_tx
-                                    .send(PtyEvent::BlockStarted {
-                                        command_id: cmd_id,
-                                        is_dispatch: true,
-                                        command: cmd_text,
-                                        cwd: current_cwd.clone(),
-                                    })
-                                    .await;
-                            } else {
-                                seq += 1;
-                                let cmd_id = format!("human-{seq}");
-                                active_block = Some(ActiveBlock {
-                                    command_id: cmd_id.clone(),
-                                    started_at: Instant::now(),
-                                    captured_bytes: 0,
-                                });
-                                let _ = event_tx
-                                    .send(PtyEvent::BlockStarted {
-                                        command_id: cmd_id,
-                                        is_dispatch: false,
-                                        command: "Shell command".into(),
-                                        cwd: current_cwd.clone(),
-                                    })
-                                    .await;
-                            }
+                            seq += 1;
+                            let cmd_id = format!("human-{seq}");
+                            active_block = Some(ActiveBlock {
+                                command_id: cmd_id.clone(),
+                                started_at: Instant::now(),
+                                captured_bytes: 0,
+                            });
+                            let _ = event_tx
+                                .send(PtyEvent::BlockStarted {
+                                    command_id: cmd_id,
+                                    command: "Shell command".into(),
+                                    cwd: current_cwd.clone(),
+                                })
+                                .await;
                         }
                         OscMarker::CommandFinished { exit_code } => {
                             detector.on_prompt_returned();
@@ -418,14 +401,14 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
                 // 4. Coalesce raw bytes for ~16ms frame delivery (60fps, zero JSON bloat).
                 raw_coalesce.extend_from_slice(&bytes);
                 if raw_coalesce.len() >= 64 * 1024 {
-                    write_pty_frame(&mut stdout, PTY_TAG_RAW, &raw_coalesce).await?;
+                    write_frame(&mut stdout, PTY_TAG_RAW, &raw_coalesce).await?;
                     raw_coalesce.clear();
                 }
             }
 
             _ = flush_tick.tick() => {
                 if !raw_coalesce.is_empty() {
-                    write_pty_frame(&mut stdout, PTY_TAG_RAW, &raw_coalesce).await?;
+                    write_frame(&mut stdout, PTY_TAG_RAW, &raw_coalesce).await?;
                     raw_coalesce.clear();
                 }
                 detector.set_fg_pgrp_differs(foreground_differs_from_shell(master_fd, shell_pid));
@@ -436,7 +419,7 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
 
             Some(ev) = event_rx.recv() => {
                 if let Ok(json) = serde_json::to_vec(&ev) {
-                    write_pty_frame(&mut stdout, PTY_TAG_EVENT, &json).await?;
+                    write_frame(&mut stdout, PTY_TAG_EVENT, &json).await?;
                 }
             }
 
@@ -484,40 +467,6 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
                                         grid.resize(c, r);
                                     }
                                 }
-                                PtyClientMsg::RunCommand {
-                                    command_id,
-                                    command,
-                                    ephemeral_env_file,
-                                } => {
-                                    if paused {
-                                        let _ = event_tx.try_send(PtyEvent::Error {
-                                            message: "Terminal is paused. Resume before running a queued command.".into(),
-                                        });
-                                        continue;
-                                    }
-                                    pending_dispatch = Some((command_id, command.clone()));
-                                    let shell_line = if let Some(rel_env) = ephemeral_env_file {
-                                        match sanitize_relative_path(&rel_env) {
-                                            Ok(clean_rel) => {
-                                                let full = format!("{}/{}", ws_info.workspace_dir, clean_rel.to_string_lossy());
-                                                let q = posix_single_quote(&full);
-                                                format!(" ( trap 'rm -f {q}' EXIT; set -a; [ -f {q} ] && . {q}; rm -f {q}; set +a; {command} )\r")
-                                            }
-                                            Err(_) => {
-                                                let _ = event_tx.try_send(PtyEvent::Error {
-                                                    message: "Rejected invalid temporary environment file path.".into(),
-                                                });
-                                                continue;
-                                            }
-                                        }
-                                    } else {
-                                        format!("{command}\r")
-                                    };
-                                    if let Ok(mut w) = pty_writer.lock() {
-                                        let _ = w.write_all(shell_line.as_bytes());
-                                        let _ = w.flush();
-                                    }
-                                }
                                 PtyClientMsg::Interrupt => {
                                     if let Ok(mut w) = pty_writer.lock() {
                                         let _ = w.write_all(b"\x03");
@@ -525,21 +474,6 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
                                     }
                                     let pgid = master.lock().ok().and_then(|m| m.process_group_leader());
                                     send_sigint_to_pgid(pgid);
-                                }
-                                PtyClientMsg::Pause => {
-                                    paused = true;
-                                    pending_dispatch = None;
-                                    if let Ok(mut w) = pty_writer.lock() {
-                                        let _ = w.write_all(b"\x03");
-                                        let _ = w.flush();
-                                    }
-                                    let pgid = master.lock().ok().and_then(|m| m.process_group_leader());
-                                    send_sigint_to_pgid(pgid);
-                                    let _ = event_tx.try_send(PtyEvent::PausedChanged { paused: true });
-                                }
-                                PtyClientMsg::Resume => {
-                                    paused = false;
-                                    let _ = event_tx.try_send(PtyEvent::PausedChanged { paused: false });
                                 }
                                 PtyClientMsg::Snapshot => {
                                     let text = shadow
@@ -562,25 +496,13 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
 
             Ok(code) = &mut exit_rx => {
                 if !raw_coalesce.is_empty() {
-                    let _ = write_pty_frame(&mut stdout, PTY_TAG_RAW, &raw_coalesce).await;
+                    let _ = write_frame(&mut stdout, PTY_TAG_RAW, &raw_coalesce).await;
                 }
                 if let Ok(json) = serde_json::to_vec(&PtyEvent::Exited { exit_code: code }) {
-                    let _ = write_pty_frame(&mut stdout, PTY_TAG_EVENT, &json).await;
+                    let _ = write_frame(&mut stdout, PTY_TAG_EVENT, &json).await;
                 }
                 return Ok(());
             }
         }
     }
-}
-
-async fn write_pty_frame(
-    stdout: &mut tokio::io::Stdout,
-    tag: u8,
-    payload: &[u8],
-) -> std::io::Result<()> {
-    let total_len = (1 + payload.len()) as u32;
-    stdout.write_all(&total_len.to_be_bytes()).await?;
-    stdout.write_all(&[tag]).await?;
-    stdout.write_all(payload).await?;
-    stdout.flush().await
 }

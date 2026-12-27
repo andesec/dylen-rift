@@ -35,7 +35,12 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | :--- | :--- |
 | **Workbench** | The main desktop window uniting the five synchronized testing surfaces. |
 | **Chat Composer** | Primary conversational control surface supporting multi-thread engagements, **Fork Thread**, file/artifact uploads, `/` product skill invocation, `@` live workbench mentions (`@terminal`, `@browser`, `@http:<id>`, `@finding:<id>`), model/mode selectors, and the live **Cache Hit** indicator. |
-| **Shared Terminal** | Built-in visible multi-tab terminal shared between the user and the agent, showing structured **Command Cards** (`Human` or `Tool`), live ownership state (**Human-owned**, **Interactive stream**, **Paused**), and instant takeover via `Ctrl+C` or **Pause**. |
+| **Shared Terminal** | Built-in visible multi-tab terminal shared between the user and the agent, with the **Runs** tab, the user's own shell tabs, and structured **Command Cards** (`Human`, `Agent` or a tool's name). |
+| **Queue** | What runs now and next in an engagement, whoever asked for it. One thing runs at a time, so the speed limit holds for all together. |
+| **Runs** | The tab of the Shared Terminal where the Queue runs tools and commands, live. Not a shell. |
+| **Pause agent** | The agent takes no new step; what runs goes on. **Stop** in Chat also ends what it is running. |
+| **On hold** | A scan that was frozen because testing hours ended. It goes on when the user says so. |
+| **Nothing found / Couldn't check / Incomplete** | How a run ended. "Couldn't check" and "Incomplete" say nothing about what the target has. Never mix them up with "Nothing found". |
 | **Files & Logins** | Engagement workspace view with **Logins** (local-only Vault credential reveal), **Files** (isolated `0600` uploads and OpenAPI 3.0/3.1 route import), and **Discovered** hosts, endpoints, and services. |
 | **Plan & Checklist** | Living engagement methodology checklist with real derived progress, manual status overrides (`Done`, `Skip`, `Dead end`), notes, and 1-click scoped tool execution linked to saved terminal output. |
 | **Tools** | Per-tool registry listing installed CLI binaries, live container versions, individual permission tiers, optional saved-login injection, 1-click **Run**, and slide-over methodology playbooks. |
@@ -56,6 +61,8 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Keychain Vault** | OS-native credential store (with encrypted fallback on headless Linux/Crostini) holding API keys, SSH keys, and target credentials — never plaintext on disk. |
 | **Opaque Vault Handle** | A non-secret reference (such as `vault://...`) the AI uses instead of raw credentials; the backend injects the real secret just-in-time at execution. |
 | **Secret Scrubber** | Streaming backend redactor that replaces secrets, tokens, cookies, and credentials with deterministic engagement-scoped pseudonyms before writing logs or calling cloud LLMs. |
+| **Public lookup sites** | Websites that know subdomains, such as crt.sh. A switch per engagement. They can be asked, but are never a target. |
+| **Testing hours** | When testing is allowed each day. Outside them nothing leaves the container, and runs wait. |
 | **Local AI only** (`Strict On-Device AI Only`) | Per-engagement privacy lock ensuring zero outbound calls to cloud LLM providers. |
 
 ## Skills & AI context
@@ -69,6 +76,7 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Thinking level** | How long a model thinks before it answers, from **Off** to **Max**. Only the levels a model has are offered. Say "thinking", not "reasoning" or "effort". |
 | **Own device / Cloud** | Where a model does its work, whatever its address is. Unknown counts as cloud. **Local AI only** allows own-device models only. |
 | **Prefix Cache / Cache Hit Rate** | Reuse of the byte-immutable leading prompt tiers (core instructions, fixed tool schemas, sorted skill index, frozen engagement scope, append-only history) to keep latency and token cost low. |
+| **Agent** | The model in a chat when it runs tools. It decides what to ask for; Rift decides what may run. |
 | **Lookup** | One read-only look by a model into what the engagement has saved. Shown as a line in the chat that opens to the exact text. |
 | **Stand-in** | What a model sees instead of a secret, such as `[TOKEN_1]`. The same secret keeps the same stand-in within an engagement. |
 | **AI activity** | The list of every AI call in an engagement: purpose, model, tokens, cost and result. Unknown costs stay unknown. |

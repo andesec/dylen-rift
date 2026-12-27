@@ -42,23 +42,6 @@ pub struct PermissionGrant {
     pub revoked_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingApproval {
-    pub id: String,
-    pub engagement_id: String,
-    pub tool_id: String,
-    pub tier: CapabilityTier,
-    /// True for destructive payloads, lockout-risk spraying, or persistence:
-    /// locked strictly to `AllowOnce` (Destructive-Action Ceiling).
-    pub destructive_ceiling: bool,
-    pub summary: String,
-    pub command_preview: String,
-    pub target_display: String,
-    pub max_requests_per_sec: u32,
-    pub created_at: DateTime<Utc>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditOutcome {
@@ -70,6 +53,7 @@ pub enum AuditOutcome {
     FirewallSelfTestPassed,
     FirewallSelfTestFailed,
     SecretAccessed,
+    TestingHoursChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

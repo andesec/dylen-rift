@@ -385,6 +385,18 @@ impl Storage {
         Ok(number)
     }
 
+    /// What one run of a chat has cost so far, and whether any of it is unknown.
+    pub fn run_cost(&self, run_id: &str) -> Result<(f64, bool), StorageError> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(COALESCE(reported_cost, calculated_cost)), 0.0),
+                    COUNT(*) > COUNT(COALESCE(reported_cost, calculated_cost))
+             FROM ai_calls WHERE run_id = ?1",
+            params![run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     pub fn set_default_ai_model(
         &self,
         connection_id: &str,

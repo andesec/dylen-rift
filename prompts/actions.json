@@ -1,0 +1,112 @@
+[
+  {
+    "name": "run_tool",
+    "description": "Runs one of Rift's security tools against a target in scope, and returns what it found once it is finished. The person watches it run. Discovery tools usually start right away; active scans wait until the person allows them, which can take a while. One thing runs at a time, so ask for several runs in one step only when you want all of them whatever the first one shows. Read the tool's skill before its first use in a conversation: it explains the options and how to judge the result. The result says whether something was found, nothing was found, or it couldn't check, which are three different things.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "enum": ["dnsx", "ffuf", "httpx", "nmap", "nuclei", "subfinder"],
+          "description": "dnsx: DNS records of a name. ffuf: pages nothing links to. httpx: what answers on a web address. nmap: open ports and services. nuclei: known weaknesses and bad settings. subfinder: subdomains that public websites know."
+        },
+        "target": {
+          "type": "string",
+          "description": "One host, domain, address range or URL, with its port if the scope names one."
+        },
+        "options": {
+          "type": "object",
+          "description": "The tool's own options, by name, as its skill lists them. Leave out for the usual run."
+        },
+        "login": {
+          "type": "string",
+          "description": "The name of a saved token or cookie to sign in with. Only when the test needs to be signed in; the person is asked."
+        },
+        "why": {
+          "type": "string",
+          "description": "One short sentence for the person: what you want to learn from this run. They see it when they decide."
+        },
+        "plan_step": {
+          "type": "string",
+          "description": "The ID of the plan step this belongs to, if there is one."
+        }
+      },
+      "required": ["tool", "target", "why"]
+    }
+  },
+  {
+    "name": "run_command",
+    "description": "Runs a shell command in the engagement's container, such as a single curl request to look closely at one page, or jq on a result. The person has to allow every one, so prefer run_tool or a lookup where they do the job, and put steps that belong together into one command. Bash, curl, jq, dig, openssl and python3 are there, and it starts in the engagement's own folder. It can only reach what is in scope. It returns what the command printed.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "The command, as you would type it in bash."
+        },
+        "login": {
+          "type": "string",
+          "description": "The name of a saved token or cookie. Its header is then in $RIFT_AUTH_HEADER, for example curl -H \"$RIFT_AUTH_HEADER\" …"
+        },
+        "why": {
+          "type": "string",
+          "description": "One short sentence for the person: what you want to learn from this. They see it when they decide."
+        },
+        "stop_after_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Stops the command after this long. Set it whenever a command might wait forever."
+        },
+        "plan_step": {
+          "type": "string",
+          "description": "The ID of the plan step this belongs to, if there is one."
+        }
+      },
+      "required": ["command", "why"]
+    }
+  },
+  {
+    "name": "read_skill",
+    "description": "Reads the skill of one tool: when it helps, its options, how to read its results and what fools people about them. Read it once before you use the tool.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "enum": ["dnsx", "ffuf", "httpx", "nmap", "nuclei", "subfinder"]
+        }
+      },
+      "required": ["tool"]
+    }
+  },
+  {
+    "name": "update_plan",
+    "description": "Keeps the engagement's plan honest: adds a step worth doing, or records what became of one. Use it when you learned something that changes what should be done, not for every small move. It can't change a step the person settled themselves, and it can't confirm a finding.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string",
+          "description": "The ID of the step to change, from read_plan. Leave out to add a new one."
+        },
+        "phase": {
+          "type": "string",
+          "description": "For a new step: the phase it belongs to, named exactly as in the plan."
+        },
+        "title": {
+          "type": "string",
+          "description": "For a new step: what to do, in a few words."
+        },
+        "state": {
+          "type": "string",
+          "enum": ["open", "done", "dead_end"],
+          "description": "done: it was looked at and answered. dead_end: it leads nowhere, and the note says why."
+        },
+        "note": {
+          "type": "string",
+          "description": "What was learned, with the host, page or number it rests on."
+        }
+      }
+    }
+  }
+]

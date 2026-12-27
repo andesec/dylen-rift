@@ -6,8 +6,14 @@ category = "Discovery"
 default_risk_tier = "tier1_discovery"
 output_format = "dnsx_jsonl"
 target_kind = "domain"
-summary = "DNS resolution & record inventory"
-description = "Resolves DNS records (A, AAAA, CNAME) for authorized hosts through Dylen Rift's scoped DNS forwarder."
-default_rate_flag = "-rl"
+summary = "DNS records of a name"
+description = "Looks up which addresses and aliases a name has, through Rift's scoped DNS."
 supports_auth_env = false
-command_args = ["-d", "{target}", "-a", "-aaaa", "-cname", "-resp", "-json", "-silent", "-rl", "{rate}"]
+target_on_stdin = true
+command_args = ["-a", "-aaaa", "-cname", "-resp", "-duc", "-nc", "-rl", "{rate}", "-json", "-o", "$RIFT_OUT"]
+
+[[options]]
+name = "more_records"
+help = "true also asks for mail servers, name servers and text records (MX, NS, TXT)."
+kind = "switch"
+args = ["-mx", "-ns", "-txt"]

@@ -6,9 +6,20 @@ category = "Discovery"
 default_risk_tier = "tier1_discovery"
 output_format = "httpx_jsonl"
 target_kind = "host_or_url"
-summary = "Live HTTP service & technology fingerprint"
-description = "Probes an authorized host or URL to record status codes, page titles, web server headers, and detected technologies."
-default_rate_flag = "-rl"
+summary = "What answers on a web address"
+description = "Requests a web address and records its status, title, server and the technologies it recognizes."
 supports_auth_env = true
 auth_header_flag = "-H"
-command_args = ["-u", "{target}", "-json", "-silent", "-title", "-tech-detect", "-status-code", "-rl", "{rate}"]
+command_args = ["-u", "{target}", "-title", "-tech-detect", "-status-code", "-web-server", "-duc", "-nc", "-rl", "{rate}", "-json", "-o", "$RIFT_OUT"]
+
+[[options]]
+name = "paths"
+help = "Requests these paths instead of the address itself, such as /login,/api/users."
+kind = "paths"
+args = ["-path", "{value}"]
+
+[[options]]
+name = "follow_redirects"
+help = "true follows redirects and records where they end. One that leaves the scope is stopped."
+kind = "switch"
+args = ["-follow-redirects"]

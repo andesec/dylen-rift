@@ -137,6 +137,7 @@ pub async fn launch_practice_lab(
             "Lab started, but could not save lab metadata.".to_string()
         })?;
 
+    state.queue.scope_changed(&engagement.id, true);
     Ok(LaunchLabResponse {
         engagement: updated_engagement,
         lab: launched.record,
@@ -210,6 +211,7 @@ pub async fn reset_practice_lab(
             "Lab reset, but could not save lab metadata.".to_string()
         })?;
 
+    state.queue.scope_changed(&engagement.id, true);
     Ok(LaunchLabResponse {
         engagement: updated_engagement,
         lab: launched.record,

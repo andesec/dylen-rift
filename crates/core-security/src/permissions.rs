@@ -1,8 +1,6 @@
-use std::sync::Mutex;
-
 use chrono::Utc;
 use core_domain::{
-    CapabilityTier, GrantScope, PendingApproval, PermissionDecision, PermissionGrant, ScopePolicy,
+    CapabilityTier, GrantScope, PermissionDecision, PermissionGrant, ScopePolicy,
     TierPolicyDefault,
 };
 use thiserror::Error;
@@ -10,12 +8,8 @@ use uuid::Uuid;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SecurityError {
-    #[error("pending approval not found: {0}")]
-    ApprovalNotFound(String),
-    #[error("high-impact or destructive actions cannot be pre-approved (locked to Allow Once)")]
+    #[error("this can only be allowed once at a time")]
     DestructiveCeilingViolation,
-    #[error("security gate lock poisoned")]
-    LockPoisoned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,32 +18,10 @@ pub enum GateEvaluation {
     NeedsUserApproval,
 }
 
-#[derive(Debug, Clone)]
-pub struct ResolvedApproval {
-    pub approval: PendingApproval,
-    pub decision: PermissionDecision,
-    pub edited_command: Option<String>,
-    pub new_grant: Option<PermissionGrant>,
-}
-
-/// Deterministic Progressive Permission Gate with an unbypassable Destructive-Action Ceiling.
-pub struct PermissionGate {
-    pending: Mutex<Vec<PendingApproval>>,
-}
-
-impl Default for PermissionGate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// Decides what may run without asking. Keeps nothing itself: what waits is in the queue.
+pub struct PermissionGate;
 
 impl PermissionGate {
-    pub fn new() -> Self {
-        Self {
-            pending: Mutex::new(Vec::new()),
-        }
-    }
-
     /// Evaluates whether an in-scope tool action is covered by policy/grants or requires
     /// explicit user approval. High-impact/destructive ceiling actions ALWAYS require approval.
     pub fn evaluate_action(
@@ -111,122 +83,35 @@ impl PermissionGate {
         GateEvaluation::NeedsUserApproval
     }
 
-    pub fn enqueue(&self, approval: PendingApproval) -> Result<PendingApproval, SecurityError> {
-        let mut queue = self
-            .pending
-            .lock()
-            .map_err(|_| SecurityError::LockPoisoned)?;
-        queue.push(approval.clone());
-        Ok(approval)
-    }
-
-    pub fn list_pending(
-        &self,
-        engagement_id: Option<&str>,
-    ) -> Result<Vec<PendingApproval>, SecurityError> {
-        let queue = self
-            .pending
-            .lock()
-            .map_err(|_| SecurityError::LockPoisoned)?;
-        Ok(queue
-            .iter()
-            .filter(|item| match engagement_id {
-                Some(id) => item.engagement_id == id,
-                None => true,
-            })
-            .cloned()
-            .collect())
-    }
-
-    pub fn clear_for_engagement(&self, engagement_id: &str) -> Result<(), SecurityError> {
-        let mut queue = self
-            .pending
-            .lock()
-            .map_err(|_| SecurityError::LockPoisoned)?;
-        queue.retain(|item| item.engagement_id != engagement_id);
-        Ok(())
-    }
-
-    pub fn resolve(
-        &self,
-        approval_id: &str,
+    /// The lasting approval a decision creates, if any. `once_only` actions never get one.
+    pub fn grant_for(
         decision: PermissionDecision,
-        edited_command: Option<String>,
-    ) -> Result<ResolvedApproval, SecurityError> {
-        let mut queue = self
-            .pending
-            .lock()
-            .map_err(|_| SecurityError::LockPoisoned)?;
-        let pos = queue
-            .iter()
-            .position(|a| a.id == approval_id)
-            .ok_or_else(|| SecurityError::ApprovalNotFound(approval_id.to_string()))?;
-
-        // Enforce Destructive-Action Ceiling BEFORE mutating queue so invalid decisions
-        // never silently drop a pending gate.
-        if queue[pos].destructive_ceiling
-            && matches!(
-                decision,
-                PermissionDecision::AllowInEngagement | PermissionDecision::AllowAlwaysInScope
-            )
-        {
-            return Err(SecurityError::DestructiveCeilingViolation);
-        }
-
-        let approval = queue.remove(pos);
-        let new_grant = match decision {
-            PermissionDecision::AllowInEngagement => Some(PermissionGrant {
-                id: Uuid::new_v4().to_string(),
-                engagement_id: Some(approval.engagement_id.clone()),
-                tool_id: approval.tool_id.clone(),
-                tier: approval.tier,
-                scope: GrantScope::Engagement,
-                created_at: Utc::now(),
-                revoked_at: None,
-            }),
-            PermissionDecision::AllowAlwaysInScope => Some(PermissionGrant {
-                id: Uuid::new_v4().to_string(),
-                engagement_id: None,
-                tool_id: approval.tool_id.clone(),
-                tier: approval.tier,
-                scope: GrantScope::GlobalInScope,
-                created_at: Utc::now(),
-                revoked_at: None,
-            }),
-            PermissionDecision::AllowOnce | PermissionDecision::Deny => None,
+        engagement_id: &str,
+        tool_id: &str,
+        tier: CapabilityTier,
+        once_only: bool,
+    ) -> Result<Option<PermissionGrant>, SecurityError> {
+        let scope = match decision {
+            PermissionDecision::AllowOnce | PermissionDecision::Deny => return Ok(None),
+            _ if once_only => return Err(SecurityError::DestructiveCeilingViolation),
+            PermissionDecision::AllowInEngagement => GrantScope::Engagement,
+            PermissionDecision::AllowAlwaysInScope => GrantScope::GlobalInScope,
         };
-
-        Ok(ResolvedApproval {
-            approval,
-            decision,
-            edited_command,
-            new_grant,
-        })
+        Ok(Some(PermissionGrant {
+            id: Uuid::new_v4().to_string(),
+            engagement_id: (scope == GrantScope::Engagement).then(|| engagement_id.to_string()),
+            tool_id: tool_id.to_string(),
+            tier,
+            scope,
+            created_at: Utc::now(),
+            revoked_at: None,
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_pending(destructive_ceiling: bool) -> PendingApproval {
-        PendingApproval {
-            id: "appr-1".into(),
-            engagement_id: "eng-1".into(),
-            tool_id: if destructive_ceiling { "netexec".into() } else { "ffuf".into() },
-            tier: if destructive_ceiling {
-                CapabilityTier::Tier3HighImpact
-            } else {
-                CapabilityTier::Tier2ActiveScan
-            },
-            destructive_ceiling,
-            summary: "Test action".into(),
-            command_preview: "ffuf -u https://api.staging.acme.test/FUZZ".into(),
-            target_display: "api.staging.acme.test".into(),
-            max_requests_per_sec: 15,
-            created_at: Utc::now(),
-        }
-    }
 
     #[test]
     fn destructive_ceiling_cannot_be_preapproved_or_bypassed_by_grants() {
@@ -255,30 +140,34 @@ mod tests {
             GateEvaluation::NeedsUserApproval
         );
 
-        let gate = PermissionGate::new();
-        gate.enqueue(sample_pending(true)).unwrap();
+        let grant = |decision| {
+            PermissionGate::grant_for(
+                decision,
+                "eng-1",
+                "netexec",
+                CapabilityTier::Tier3HighImpact,
+                true,
+            )
+        };
         assert_eq!(
-            gate.resolve("appr-1", PermissionDecision::AllowInEngagement, None)
-                .unwrap_err(),
-            SecurityError::DestructiveCeilingViolation
+            grant(PermissionDecision::AllowInEngagement),
+            Err(SecurityError::DestructiveCeilingViolation)
         );
-        // Pending approval remains queued after rejected resolution.
-        assert_eq!(gate.list_pending(Some("eng-1")).unwrap().len(), 1);
-        let ok = gate
-            .resolve("appr-1", PermissionDecision::AllowOnce, None)
-            .unwrap();
-        assert!(ok.new_grant.is_none());
+        assert_eq!(grant(PermissionDecision::AllowOnce), Ok(None));
     }
 
     #[test]
     fn grant_creation_and_instant_revocation() {
         let scope = ScopePolicy::default(); // Tier2 defaults to AskFirst.
-        let gate = PermissionGate::new();
-        gate.enqueue(sample_pending(false)).unwrap();
-        let resolved = gate
-            .resolve("appr-1", PermissionDecision::AllowInEngagement, None)
-            .unwrap();
-        let mut grant = resolved.new_grant.expect("engagement grant created");
+        let mut grant = PermissionGate::grant_for(
+            PermissionDecision::AllowInEngagement,
+            "eng-1",
+            "ffuf",
+            CapabilityTier::Tier2ActiveScan,
+            false,
+        )
+        .unwrap()
+        .expect("engagement grant created");
 
         assert!(matches!(
             PermissionGate::evaluate_action(

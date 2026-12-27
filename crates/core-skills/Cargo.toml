@@ -16,3 +16,4 @@ serde_yml.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 uuid.workspace = true
+ipnet.workspace = true

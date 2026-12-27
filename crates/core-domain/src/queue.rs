@@ -1,0 +1,118 @@
+//! What runs in an engagement, what waits, and why.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::CapabilityTier;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskedBy {
+    User,
+    Agent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueState {
+    NeedsApproval,
+    Waiting,
+    Running,
+    /// Testing hours ended while it ran. It is stopped in its tracks, not ended.
+    HeldByHours,
+    Finished,
+    Failed,
+    Stopped,
+    Denied,
+    Blocked,
+    Removed,
+    /// Rift or the container went away while it ran.
+    Interrupted,
+}
+
+impl QueueState {
+    pub fn is_over(self) -> bool {
+        !matches!(
+            self,
+            Self::NeedsApproval | Self::Waiting | Self::Running | Self::HeldByHours
+        )
+    }
+}
+
+/// What a finished run says about the target. "Nothing found" and "couldn't check" are different
+/// answers, and a report must never mix them up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOutcome {
+    Found,
+    NothingFound,
+    CouldntCheck,
+    /// It ended early, so there may be more.
+    Incomplete,
+    /// A command without results Rift can read.
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunResult {
+    pub outcome: RunOutcome,
+    /// One line for the user.
+    pub summary: String,
+    /// For the model. Known logins are hidden in it.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItem {
+    pub id: String,
+    pub engagement_id: String,
+    /// Smaller goes first.
+    pub position: i64,
+    pub asked_by: AskedBy,
+    /// The chat, turn and tool call it belongs to, when the agent asked.
+    pub thread_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub call_id: Option<String>,
+    pub plan_check_id: Option<String>,
+    /// `None` for a command that isn't one of the tools.
+    pub tool_id: Option<String>,
+    pub tier: CapabilityTier,
+    /// Can only be allowed for this one time.
+    pub once_only: bool,
+    pub title: String,
+    pub command: String,
+    /// The user changed the command, so it is checked like one they typed.
+    pub edited: bool,
+    pub target: Option<String>,
+    /// The saved login it signs in with, and its name.
+    pub login_id: Option<String>,
+    pub login_label: Option<String>,
+    /// Why the agent wants it.
+    pub reason: Option<String>,
+    /// What the user should know before allowing it.
+    pub warning: Option<String>,
+    pub stop_after_seconds: Option<u64>,
+    /// The user allowed exactly this command.
+    pub approved: bool,
+    pub state: QueueState,
+    /// Why it is in this state, in the user's words.
+    pub note: Option<String>,
+    pub result: Option<RunResult>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// Switches that outlive a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSwitches {
+    /// Nothing new starts.
+    pub queue_paused: bool,
+    /// The queue was paused by a restart, not by the user.
+    pub paused_by_restart: bool,
+    /// The agent takes no new step.
+    pub agent_paused: bool,
+}

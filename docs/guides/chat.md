@@ -1,14 +1,14 @@
 # Chat
 
-Open **Chat** under an engagement to ask about it, for example "What have we found so far?" or "Which endpoint should I test first?". You need at least one model first; see [AI connections](ai-connections.md).
+Open **Chat** under an engagement to ask about it, for example "What have we found so far?", or to have something tested. How testing works is in [The agent and the Queue](agent-and-queue.md). You need at least one model first; see [AI connections](ai-connections.md).
 
-The model can read what Rift has saved for this engagement: discovered hosts, endpoints and services, the plan, the scope, past terminal commands with their output, and uploaded files. Each time it does, a line in the chat says what it read. Click the line to see exactly that text. It can't run tools, change anything or contact the target.
+The model can read what Rift has saved for this engagement: discovered hosts, endpoints and services, the plan, the scope, past terminal commands with their output, and uploaded files. Each time it does, a line in the chat says what it read. Click the line to see exactly that text.
 
 ## Writing
 
 - Type **@** to attach something from the engagement: the plan, a command, a host or a file.
 - Use the paperclip to attach a file. The engagement's container has to be running, because files are kept there. With the container running, pasted text of 20,000 characters or more is attached as a file too.
-- You can write the next message while an answer is being written. It waits above the message box and is sent when the answer is done. After an answer that failed or was stopped, it waits until you click **Send now**.
+- You can write the next message while an answer is being written. It waits above the message box and is read after the current step. After an answer that failed, was stopped or paused, it waits until you click **Send now**.
 - **Fork** copies a chat up to a message, so you can try another idea without losing the first one.
 
 If a chat's model is no longer offered, choose another one in the model menu. Rift never switches by itself.
@@ -44,7 +44,7 @@ A model reads the whole chat again for every message. Providers charge much less
 
 When a chat fills three quarters of what its model can read, Rift has the model summarize the start and tells you. You can still read everything. If a server doesn't say how much its model can read, Rift asks you.
 
-An engagement can also pause a chat after a number of lookups in a row, so a model can't go on reading forever. Send a message or click **Try again** to go on.
+A chat also pauses after a number of steps or an amount spent on one message, so a model can't go on forever. Both limits are in **Scope & rules**. Click **Continue** to go on.
 
 ## What it costs
 

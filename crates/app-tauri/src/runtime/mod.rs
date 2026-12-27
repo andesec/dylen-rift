@@ -4,7 +4,6 @@ pub mod local_container;
 
 use core_domain::{
     ContainerIsolationMode, Engagement, FirewallSelfTestReport, RunnerRequest, RunnerResponse,
-    ScopePolicy,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -18,6 +17,11 @@ pub enum RuntimeError {
     Unavailable(String),
     #[error("container operation failed: {0}")]
     Container(String),
+    #[error("The engagement's container is off.")]
+    NotRunning,
+    /// The scope isn't enforced, so nothing may run.
+    #[error("The container's firewall couldn't be verified, so nothing runs in it. {0}")]
+    Unsafe(String),
     #[error("runner communication error: {0}")]
     Rpc(String),
     #[error("image build error: {0}")]
@@ -47,7 +51,7 @@ pub struct ContainerProvisionStatus {
 }
 
 /// Execution plane abstraction implemented by LocalContainerBackend (Phase 1A)
-/// and extended by RemoteContainerBackend & DirectSshBackend in Phase 3.
+/// and later by remote servers.
 #[allow(async_fn_in_trait)]
 pub trait ExecutionBackend: Send + Sync {
     async fn provision_for_engagement(
@@ -66,7 +70,6 @@ pub trait ExecutionBackend: Send + Sync {
     async fn apply_scope(
         &self,
         engagement: &Engagement,
-        scope: &ScopePolicy,
         socket_override: Option<&str>,
     ) -> Result<(), RuntimeError>;
 

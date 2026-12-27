@@ -29,7 +29,7 @@ import type {
   PlanCheck,
   PlanCheckStatus,
   PracticeLabRecord,
-  PrepareToolRunResult,
+  QueueItem,
 } from "../../lib/types";
 
 interface PlanChecklistViewProps {
@@ -38,7 +38,7 @@ interface PlanChecklistViewProps {
   refreshToken: number;
   lab: PracticeLabRecord | null;
   labBusy: boolean;
-  onToolRunPrepared: (result: PrepareToolRunResult) => Promise<void>;
+  onQueued: (item: QueueItem) => void;
   onJumpToBlock: (blockId: string) => void;
   onOpenBrowser: (url: string) => Promise<void>;
   onResetLab: (engagementId: string) => Promise<void>;
@@ -90,7 +90,7 @@ export function PlanChecklistView({
   refreshToken,
   lab,
   labBusy,
-  onToolRunPrepared,
+  onQueued,
   onJumpToBlock,
   onOpenBrowser,
   onResetLab,
@@ -218,12 +218,12 @@ export function PlanChecklistView({
     setStartingId(check.id);
     setError(null);
     try {
-      const result = await api.runPlanCheck({
+      const queued = await api.runPlanCheck({
         engagementId: engagement.id,
         checkId: check.id,
         targetOverride: targetOverride.trim() || null,
       });
-      await onToolRunPrepared(result);
+      onQueued(queued);
       void loadChecks();
     } catch (err) {
       setError(toUserError(err, "Could not start that step."));

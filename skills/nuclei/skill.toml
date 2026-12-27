@@ -6,9 +6,23 @@ category = "Active Checks"
 default_risk_tier = "tier2_active_scan"
 output_format = "nuclei_jsonl"
 target_kind = "host_or_url"
-summary = "Template configuration & exposure checks"
-description = "Runs user-approved exposure and configuration checks against an authorized target and streams JSONL output."
-default_rate_flag = "-rl"
+summary = "Known weaknesses and bad settings"
+description = "Compares a target with thousands of templates for known vulnerabilities, exposed files and bad settings."
 supports_auth_env = true
 auth_header_flag = "-H"
-command_args = ["-u", "{target}", "-jsonl", "-silent", "-rl", "{rate}", "-severity", "info,low,medium"]
+picks_paths = true
+command_args = ["-u", "{target}", "-t", "/usr/share/rift/nuclei-templates", "-etags", "dos,intrusive,bruteforce", "-ni", "-duc", "-nc", "-stats", "-rl", "{rate}", "-jle", "$RIFT_OUT"]
+
+[[options]]
+name = "severity"
+help = "Only templates of these levels: info, low, medium, high, critical."
+kind = "words"
+allowed = ["info", "low", "medium", "high", "critical"]
+default = "low,medium,high,critical"
+args = ["-severity", "{value}"]
+
+[[options]]
+name = "tags"
+help = "Only templates about these subjects, such as cve, exposure, misconfig, default-login, or a product like wordpress."
+kind = "words"
+args = ["-tags", "{value}"]

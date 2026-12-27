@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowClockwise, GitFork, Plus, Trash, X } from "@phosphor-icons/react";
+import { ArrowClockwise, GitFork, Play, Plus, Trash, X } from "@phosphor-icons/react";
 import { IconButton } from "../../components/IconButton";
 import { api, toUserError } from "../../lib/api";
-import type { AiConnection, ChatTurn, Engagement } from "../../lib/types";
+import type { AiConnection, ChatTurn, Engagement, QueueView } from "../../lib/types";
 import {
   deleteThread,
   forkThread,
@@ -13,13 +13,17 @@ import {
   threadState,
   useChat,
 } from "./chatStore";
-import { ChatTurnView, PhaseLine } from "./ChatTurns";
+import { ChatTurnView, OpenRuns, PhaseLine } from "./ChatTurns";
 import { Composer } from "./Composer";
 import { pickOf, type OfferedModel } from "./ModelMenu";
 
 interface ChatViewProps {
   engagement: Engagement;
   containerRunning: boolean;
+  queue: QueueView | null;
+  startingContainer: boolean;
+  onStartContainer: () => void;
+  onShowOutput: (itemId: string) => void;
   onOpenActivity: () => void;
   onOpenConnections: () => void;
   onOpenScope: () => void;
@@ -31,6 +35,10 @@ const FOLLOW_WITHIN = 60;
 export function ChatView({
   engagement,
   containerRunning,
+  queue,
+  startingContainer,
+  onStartContainer,
+  onShowOutput,
   onOpenActivity,
   onOpenConnections,
   onOpenScope,
@@ -86,7 +94,7 @@ export function ChatView({
   useLayoutEffect(() => {
     const stream = streamRef.current;
     if (stream && following.current) stream.scrollTop = stream.scrollHeight;
-  }, [turns, phase, running]);
+  }, [turns, phase, running, queue]);
 
   // The composer grows and shrinks, and answers render a moment after their text arrives.
   useEffect(() => {
@@ -103,11 +111,32 @@ export function ChatView({
 
   const last: ChatTurn | undefined = turns?.[turns.length - 1];
   const writing = last?.status === "streaming" && last.content !== "";
+  // An answer that asked for something to be done, with nothing after it, was interrupted.
+  const interrupted = last?.role === "assistant" && last.status === "complete" && last.hasCalls;
   const canRetry =
     !running &&
     last !== undefined &&
-    (last.role !== "assistant" || last.status !== "complete") &&
+    (last.role !== "assistant" || last.status !== "complete" || interrupted) &&
     current !== null;
+  // What went wrong is tried again. Everything else simply goes on from where it is.
+  const failed =
+    last?.role === "user" ||
+    last?.status === "failed" ||
+    last?.status === "refused" ||
+    last?.status === "cut_off" ||
+    (last?.status === "stopped" && last.content !== "");
+  const openRuns = queue?.open.some((item) => item.threadId === threadId) ?? false;
+  const [runError, setRunError] = useState<string | null>(null);
+  const showOutput = useRef(onShowOutput);
+  showOutput.current = onShowOutput;
+  // Stays the same between renders, so finished turns aren't drawn again.
+  const handleShowOutput = useCallback((itemId: string) => showOutput.current(itemId), []);
+  const handleStopRun = (itemId: string) => {
+    setRunError(null);
+    api
+      .stopQueueItem(itemId)
+      .catch((err) => setRunError(toUserError(err, "Could not stop that run.")));
+  };
 
   const handleFork = useCallback(
     (turnId: string) => {
@@ -216,15 +245,15 @@ export function ChatView({
         <div className="stream-inner">
           {threadId === null && (
             <div className="chat-hello">
-              <p>Ask about {engagement.name}. For example:</p>
+              <p>Ask about {engagement.name}, or say what should be tested. For example:</p>
               <ul>
-                <li>What have we found so far?</li>
-                <li>Which endpoint should I test first, and why?</li>
+                <li>Find out what is running here.</li>
+                <li>Look for pages nothing links to, and tell me which are worth a closer look.</li>
                 <li>What does the last scan result mean?</li>
               </ul>
               <p>
-                The model can read what Rift has saved for this engagement. It can’t run tools or
-                contact the target.
+                The agent runs tools inside your scope, where you can watch. It asks before active
+                scans, before other commands, and before using a login.
               </p>
             </div>
           )}
@@ -233,9 +262,32 @@ export function ChatView({
               key={turn.id}
               turn={turn}
               onFork={running ? null : handleFork}
+              onShowOutput={handleShowOutput}
             />
           ))}
-          {running && !writing && <PhaseLine phase={phase} />}
+          {queue && threadId && (
+            <OpenRuns
+              queue={queue}
+              threadId={threadId}
+              startingContainer={startingContainer}
+              onStartContainer={onStartContainer}
+              onStop={handleStopRun}
+            />
+          )}
+          {runError && (
+            <div className="turn-notice warn" role="alert">
+              {runError}
+            </div>
+          )}
+          {interrupted && !running && (
+            <div className="turn-notice warn">
+              This was interrupted. Continue picks up where it stopped, without running anything
+              twice.
+            </div>
+          )}
+          {running && !writing && (!openRuns || phase.kind === "paused") && (
+            <PhaseLine phase={phase} />
+          )}
           {canRetry && threadId && current && (
             <div>
               <button
@@ -243,8 +295,8 @@ export function ChatView({
                 className="pbtn"
                 onClick={() => void retryAnswer(threadId, pickOf(current, wanted.level))}
               >
-                <ArrowClockwise size={14} />
-                Try again
+                {failed ? <ArrowClockwise size={14} /> : <Play size={14} />}
+                {failed ? "Try again" : "Continue"}
               </button>
             </div>
           )}
@@ -258,6 +310,9 @@ export function ChatView({
         current={current}
         wantedLevel={wanted.level}
         containerRunning={containerRunning}
+        runningItem={
+          queue?.open.find((item) => item.threadId === threadId && item.state === "running") ?? null
+        }
         onConnectionsChanged={setConnections}
         onOpenActivity={onOpenActivity}
         onOpenConnections={onOpenConnections}

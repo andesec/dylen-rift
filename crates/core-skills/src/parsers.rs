@@ -6,8 +6,7 @@ use uuid::Uuid;
 
 use crate::registry::SkillOutputFormat;
 
-/// Deterministically parses structured output from Phase 1B CLI tools into `Asset` rows.
-/// Tolerates truncated trailing lines caused by `Ctrl+C` preemption without panicking.
+/// Reads what a tool wrote into `Asset` rows. A last line that was cut off by a stop is left out.
 pub fn parse_tool_output(
     engagement_id: &str,
     format: SkillOutputFormat,
@@ -174,6 +173,7 @@ fn parse_nuclei_jsonl(engagement_id: &str, raw: &str) -> Vec<Asset> {
                 serde_json::json!({
                     "source": "nuclei",
                     "template_id": template_id,
+                    "name": val.get("info").and_then(|i| i.get("name")),
                     "severity": severity,
                 }),
             ));
@@ -183,118 +183,92 @@ fn parse_nuclei_jsonl(engagement_id: &str, raw: &str) -> Vec<Asset> {
 }
 
 fn parse_nmap_xml(engagement_id: &str, raw: &str) -> Vec<Asset> {
+    #[derive(Default)]
+    struct Port {
+        id: String,
+        protocol: String,
+        open: bool,
+        service: String,
+        product: String,
+        version: String,
+    }
     let mut out = Vec::new();
     let mut reader = Reader::from_str(raw);
     reader.config_mut().trim_text(true);
+    let mut host: Option<String> = None;
+    let mut port: Option<Port> = None;
 
-    let mut current_host: Option<String> = None;
-    let mut current_port: Option<(String, String)> = None;
-    let mut buf = Vec::new();
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                match e.name().as_ref() {
-                    b"address" => {
-                        for attr in e.attributes().flatten() {
-                            if attr.key.as_ref() == b"addr" {
-                                if let Ok(addr) = attr.unescape_value() {
-                                    let host = addr.into_owned();
-                                    current_host = Some(host.clone());
-                                    out.push(make_asset(
-                                        engagement_id,
-                                        AssetKind::Host,
-                                        host,
-                                        serde_json::json!({ "source": "nmap" }),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    b"hostname" => {
-                        for attr in e.attributes().flatten() {
-                            if attr.key.as_ref() == b"name" {
-                                if let Ok(name) = attr.unescape_value() {
-                                    let host = name.into_owned().to_ascii_lowercase();
-                                    current_host = Some(host.clone());
-                                    out.push(make_asset(
-                                        engagement_id,
-                                        AssetKind::Host,
-                                        host,
-                                        serde_json::json!({ "source": "nmap" }),
-                                    ));
-                                }
-                            }
-                        }
-                    }
+    while let Ok(event) = reader.read_event() {
+        let (tag, is_empty) = match &event {
+            Event::Start(tag) => (tag, false),
+            Event::Empty(tag) => (tag, true),
+            Event::End(tag) => {
+                match tag.name().as_ref() {
                     b"port" => {
-                        let mut portid = String::new();
-                        let mut proto = "tcp".to_string();
-                        for attr in e.attributes().flatten() {
-                            match attr.key.as_ref() {
-                                b"portid" => {
-                                    if let Ok(v) = attr.unescape_value() {
-                                        portid = v.into_owned();
-                                    }
-                                }
-                                b"protocol" => {
-                                    if let Ok(v) = attr.unescape_value() {
-                                        proto = v.into_owned();
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        if !portid.is_empty() {
-                            current_port = Some((portid, proto));
-                        }
-                    }
-                    b"service" => {
-                        if let (Some(host), Some((portid, proto))) = (&current_host, &current_port) {
-                            let mut svc_name = "unknown".to_string();
-                            let mut product = String::new();
-                            for attr in e.attributes().flatten() {
-                                match attr.key.as_ref() {
-                                    b"name" => {
-                                        if let Ok(v) = attr.unescape_value() {
-                                            svc_name = v.into_owned();
-                                        }
-                                    }
-                                    b"product" => {
-                                        if let Ok(v) = attr.unescape_value() {
-                                            product = v.into_owned();
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
+                        // Closed and filtered ports are listed too, with a guess at their service.
+                        if let (Some(host), Some(port)) = (&host, port.take().filter(|p| p.open)) {
                             out.push(make_asset(
                                 engagement_id,
                                 AssetKind::Service,
-                                format!("{host}:{portid}/{proto}"),
+                                format!("{host}:{}/{}", port.id, port.protocol),
                                 serde_json::json!({
                                     "source": "nmap",
-                                    "service": svc_name,
-                                    "product": product,
+                                    "service": port.service,
+                                    "product": port.product,
+                                    "version": port.version,
                                 }),
                             ));
                         }
                     }
+                    b"host" => host = None,
                     _ => {}
                 }
+                continue;
             }
-            Ok(Event::End(e)) => {
-                if e.name().as_ref() == b"port" {
-                    current_port = None;
-                } else if e.name().as_ref() == b"host" {
-                    current_host = None;
-                    current_port = None;
+            Event::Eof => break,
+            _ => continue,
+        };
+        let value = |name: &str| {
+            tag.attributes()
+                .flatten()
+                .find(|attribute| attribute.key.as_ref() == name.as_bytes())
+                .and_then(|attribute| attribute.unescape_value().ok())
+                .map(|value| value.into_owned())
+                .unwrap_or_default()
+        };
+        let mut found = |name: String| {
+            out.push(make_asset(
+                engagement_id,
+                AssetKind::Host,
+                name.clone(),
+                serde_json::json!({ "source": "nmap" }),
+            ));
+            host = Some(name);
+        };
+        match tag.name().as_ref() {
+            b"address" if value("addrtype") != "mac" => found(value("addr")),
+            b"hostname" => found(value("name").to_ascii_lowercase()),
+            b"port" if !is_empty => {
+                port = Some(Port {
+                    id: value("portid"),
+                    protocol: value("protocol"),
+                    ..Port::default()
+                });
+            }
+            b"state" => {
+                if let Some(port) = &mut port {
+                    port.open = value("state") == "open";
                 }
             }
-            Ok(Event::Eof) | Err(_) => break,
-            Ok(_) => {}
+            b"service" => {
+                if let Some(port) = &mut port {
+                    port.service = value("name");
+                    port.product = value("product");
+                    port.version = value("version");
+                }
+            }
+            _ => {}
         }
-        buf.clear();
     }
     out
 }

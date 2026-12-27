@@ -49,6 +49,13 @@ pub struct AppSettings {
     pub container_socket_override: Option<String>,
     /// Software GL / DMABUF workaround preference for Linux/ChromeOS Crostini.
     pub disable_webkit_dmabuf: bool,
+    /// System notifications when Rift needs the user and isn't in front.
+    #[serde(default = "on")]
+    pub desktop_alerts: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -60,6 +67,7 @@ impl Default for AppSettings {
             default_container_mode: ContainerIsolationMode::Shared,
             container_socket_override: None,
             disable_webkit_dmabuf: false,
+            desktop_alerts: true,
         }
     }
 }
@@ -109,6 +117,8 @@ pub struct PlanCheck {
     pub sort_order: i32,
     pub notes: String,
     pub last_block_id: Option<String>,
+    /// The user chose this state, so the agent leaves it alone.
+    pub settled_by_user: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -126,7 +136,9 @@ pub struct AssetCounts {
 #[serde(rename_all = "snake_case")]
 pub enum TerminalBlockOrigin {
     Human,
+    /// The user ran a tool.
     Dispatch,
+    Agent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,7 +278,7 @@ pub struct ChatThread {
 pub enum TurnRole {
     User,
     Assistant,
-    /// Results of the lookups the assistant asked for.
+    /// Results of the lookups and runs the assistant asked for.
     Tool,
 }
 
@@ -284,6 +296,8 @@ pub enum TurnStatus {
     Refused,
     /// Nothing arrived.
     Failed,
+    /// A limit was reached. The user can let it go on.
+    Paused,
     /// The user asked for another try. Kept, but neither shown nor sent.
     Replaced,
 }

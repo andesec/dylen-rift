@@ -1,5 +1,6 @@
 //! Accepts messages, and runs a model until it has answered.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,16 +20,19 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::actions::{act, definitions, Acted, Caller};
 use crate::history::{forget_thinking, hide, History};
 use crate::lookups::{
-    definitions, describe_engagement, describe_scope, one_line, Lookups, Mention, WorkspaceFiles,
+    describe_engagement, describe_scope, one_line, Lookup, Lookups, Mention, WorkspaceFiles,
 };
+use crate::queue::{told_to_agent, told_to_user, Queue};
 use crate::records::RunLog;
 
 /// How often an answer that is still arriving is saved.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 const TITLE_CHARS: usize = 60;
 const STOPPED_EARLY: &str = "Stopped before there was an answer.";
+const STOPPED: &str = "Stopped.";
 
 /// A thread is shortened once it fills this much of what the model can read.
 const SHORTEN_AT_PERCENT: u64 = 75;
@@ -73,8 +77,11 @@ pub trait ChatObserver: Send + Sync {
     fn waiting(&self, turn_id: &str, wait: Duration, reason: &str);
     /// The start of the thread is being summarized before the answer.
     fn shortening(&self);
+    /// The user paused the agent, or let it go on.
+    fn paused(&self, paused: bool);
 }
 
+#[derive(Clone)]
 pub struct NewMessage {
     /// Chosen by the sender, so sending the same message twice adds it once.
     pub id: String,
@@ -90,7 +97,13 @@ pub struct ChatEngine {
     pub policy: RetryPolicy,
     /// Held while an engagement's privacy key is made, so two threads can't make two.
     pub key_guard: Mutex<()>,
+    pub queue: Arc<Queue>,
+    /// What the user wrote while an answer was running, by thread. Taken between two steps.
+    pub offered: Mutex<HashMap<String, Vec<NewMessage>>>,
 }
+
+/// A tool call: its ID, name and arguments.
+type Call = (String, String, String);
 
 /// Everything one request needs, as it is right now.
 struct Step {
@@ -187,6 +200,7 @@ impl ChatEngine {
             .map_err(stored)?;
         let rules = self.check(&engagement, &thread)?;
         let scrubber = rules.scrubber.as_deref();
+        self.close_open_calls(&thread, scrubber).await.map_err(ChatError::other)?;
         let hidden = |text: &str| hide(scrubber, text).map_err(unhidden);
         let hide_all = |text: &str| hide(scrubber, text);
 
@@ -275,10 +289,12 @@ impl ChatEngine {
         let run_id = Uuid::new_v4().to_string();
         let mut notice = None;
         let mut steps = 0u32;
+        let mut may_shorten = true;
         loop {
+            self.wait_while_paused(thread_id, cancel, observer).await;
             if cancel.is_cancelled() {
-                let notice = STOPPED_EARLY.to_string();
-                self.report(thread_id, TurnStatus::Stopped, notice, observer);
+                let notice = if steps == 0 { STOPPED_EARLY } else { STOPPED };
+                self.report(thread_id, TurnStatus::Stopped, notice.to_string(), observer);
                 return;
             }
             let step = match self.step(thread_id) {
@@ -288,29 +304,41 @@ impl ChatEngine {
                     return;
                 }
             };
-            if steps == 0 {
-                notice = self.shorten(&step, &run_id, cancel, observer).await;
-            }
-            steps += 1;
-            match self.one_answer(&step, &run_id, notice.take(), cancel, observer).await {
-                Ok(calls) if !calls.is_empty() => {
-                    let limit = step.engagement.scope.auto_pause_steps;
-                    let stored = self.look_up(&step, calls, observer).await;
-                    if let Err(err) = stored {
+            // Also finishes what was under way when Rift last closed.
+            match self.open_calls(thread_id) {
+                Ok(Some((turn_id, calls))) => {
+                    let done = self.carry_out(&step, &turn_id, calls, cancel, observer).await;
+                    if let Err(err) = done {
                         self.report_failure(thread_id, err, observer);
                         return;
                     }
-                    if limit.is_some_and(|limit| steps >= limit) {
-                        self.report(
-                            thread_id,
-                            TurnStatus::Stopped,
-                            format!("Paused after {steps} rounds of lookups. Send a message to go on."),
-                            observer,
-                        );
+                    self.take_offered(thread_id, observer).await;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    self.report_failure(thread_id, err, observer);
+                    return;
+                }
+            }
+            if let Some(limit) = self.limit_reached(&step, &run_id, steps) {
+                self.report(thread_id, TurnStatus::Paused, limit, observer);
+                return;
+            }
+            if may_shorten {
+                if let Some((told, worked)) = self.shorten(&step, &run_id, cancel, observer).await {
+                    notice = Some(told);
+                    may_shorten = worked;
+                }
+            }
+            steps += 1;
+            match self.one_answer(&step, &run_id, notice.take(), cancel, observer).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    if self.take_offered(thread_id, observer).await == 0 {
                         return;
                     }
                 }
-                Ok(_) => return,
                 Err(err) => {
                     self.report_failure(thread_id, err, observer);
                     return;
@@ -319,7 +347,81 @@ impl ChatEngine {
         }
     }
 
-    /// Asks the model once. Returns the lookups it wants, or none when it is finished.
+    /// Why the agent should stop and let the user look, if it should.
+    fn limit_reached(&self, step: &Step, run_id: &str, steps: u32) -> Option<String> {
+        let scope = &step.engagement.scope;
+        if let Some(limit) = scope.auto_pause_steps.filter(|limit| steps >= *limit) {
+            return Some(format!("Paused after {limit} steps, the limit in Scope & rules."));
+        }
+        let limit = f64::from(scope.auto_pause_spend_usd?) / 100.0;
+        // An unknown cost can't be counted. The steps still are.
+        let (spent, _) = self.storage.run_cost(run_id).ok()?;
+        (spent >= limit).then(|| {
+            format!("Paused after spending ${spent:.2} on this message. The limit in Scope & rules is ${limit:.2}.")
+        })
+    }
+
+    /// Keeps what the user has written so far, to be read at the next pause between two steps.
+    /// Replaces what was kept for the thread before.
+    pub fn offer(&self, thread_id: &str, messages: Vec<NewMessage>) {
+        if let Ok(mut offered) = self.offered.lock() {
+            if messages.is_empty() {
+                offered.remove(thread_id);
+            } else {
+                offered.insert(thread_id.to_string(), messages);
+            }
+        }
+    }
+
+    /// Adds what the user wrote meanwhile. Returns how many messages that were.
+    async fn take_offered(&self, thread_id: &str, observer: &dyn ChatObserver) -> usize {
+        let messages = self
+            .offered
+            .lock()
+            .ok()
+            .and_then(|mut offered| offered.remove(thread_id))
+            .unwrap_or_default();
+        let mut added = 0;
+        for message in messages {
+            let thread = match self.storage.get_chat_thread(thread_id) {
+                Ok(thread) => thread,
+                Err(_) => return added,
+            };
+            match self.add_message(thread, message).await {
+                Ok((_, turn)) => {
+                    added += 1;
+                    observer.turn(&turn);
+                }
+                // It is still in the window, which sends it when the answer ends and shows why
+                // it can't.
+                Err(err) => tracing::warn!("a waiting message wasn't taken: {}", err.message),
+            }
+        }
+        added
+    }
+
+    async fn wait_while_paused(
+        &self,
+        thread_id: &str,
+        cancel: &CancellationToken,
+        observer: &dyn ChatObserver,
+    ) {
+        let Ok(thread) = self.storage.get_chat_thread(thread_id) else {
+            return;
+        };
+        let paused = || self.queue.is_agent_paused(&thread.engagement_id);
+        if !paused() {
+            return;
+        }
+        observer.paused(true);
+        tokio::select! {
+            () = self.queue.wait_until(|| !paused()) => {}
+            () = cancel.cancelled() => {}
+        }
+        observer.paused(false);
+    }
+
+    /// Asks the model once. Returns whether it wants something done before it goes on.
     async fn one_answer(
         &self,
         step: &Step,
@@ -327,7 +429,7 @@ impl ChatEngine {
         notice: Option<String>,
         cancel: &CancellationToken,
         observer: &dyn ChatObserver,
-    ) -> Result<Vec<(String, String, String)>, String> {
+    ) -> Result<bool, String> {
         let request = self.request(step)?;
         let mut turn = self
             .storage
@@ -426,6 +528,11 @@ impl ChatEngine {
         if status != TurnStatus::Complete {
             forget_thinking(&mut parts);
         }
+        let wants_more = reply.finish == Some(Finish::ToolCalls);
+        if !wants_more {
+            // Its calls may be cut short, so they are neither run nor sent back.
+            parts.retain(|part| !matches!(part, Part::ToolCall { .. }));
+        }
         let mut texts = Vec::new();
         for part in &mut parts {
             if let Part::Text { text } = part {
@@ -448,36 +555,148 @@ impl ChatEngine {
             .map_err(|err| stored(err).message)?;
         observer.turn(&turn);
 
-        if reply.finish != Some(Finish::ToolCalls) {
-            return Ok(Vec::new());
-        }
-        Ok(parts
-            .into_iter()
-            .filter_map(|part| match part {
-                Part::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                } => Some((id, name, arguments)),
-                _ => None,
-            })
-            .collect())
+        Ok(wants_more && parts.iter().any(|part| matches!(part, Part::ToolCall { .. })))
     }
 
-    /// Runs the lookups a model asked for, and stores the results together.
-    async fn look_up(
+    /// The calls at the end of a thread that have no results yet, with their turn.
+    fn open_calls(&self, thread_id: &str) -> Result<Option<(String, Vec<Call>)>, String> {
+        let turns = self
+            .storage
+            .list_chat_turns(thread_id)
+            .map_err(|err| stored(err).message)?;
+        let Some(last) = turns
+            .iter()
+            .rfind(|turn| !matches!(turn.status, TurnStatus::Replaced | TurnStatus::Paused))
+            .filter(|turn| {
+                turn.role == TurnRole::Assistant && turn.status == TurnStatus::Complete
+            })
+        else {
+            return Ok(None);
+        };
+        let calls: Vec<Call> = open_calls_in(&last.parts_json);
+        Ok((!calls.is_empty()).then(|| (last.id.clone(), calls)))
+    }
+
+    /// Does what a model asked for, waits until all of it is over, and stores the results together.
+    async fn carry_out(
         &self,
         step: &Step,
-        calls: Vec<(String, String, String)>,
+        turn_id: &str,
+        calls: Vec<Call>,
+        cancel: &CancellationToken,
         observer: &dyn ChatObserver,
     ) -> Result<(), String> {
         let scrubber = step.rules.scrubber.as_deref();
         let hide_all = |text: &str| hide(scrubber, text);
         let lookups = self.lookups(&step.engagement, &hide_all);
+        let (engagement_id, thread_id) = (&step.engagement.id, &step.thread.id);
+        let mut results = Vec::new();
+        for (call_id, name, arguments) in calls {
+            let caller = Caller {
+                engagement_id,
+                thread_id,
+                turn_id,
+                call_id: &call_id,
+            };
+            let result = match act(&self.queue, &caller, &name, &arguments) {
+                Some(acted) => acted,
+                None => Acted::Answered(lookups.run(&name, &arguments).await),
+            };
+            results.push((call_id, result));
+        }
+        let waiting: Vec<String> = results
+            .iter()
+            .filter_map(|(_, result)| match result {
+                Acted::Queued(item_id) => Some(item_id.clone()),
+                Acted::Answered(_) => None,
+            })
+            .collect();
+        let all_over = || waiting.iter().all(|id| self.is_over(id));
+        let stopped = tokio::select! {
+            () = self.queue.wait_until(all_over) => false,
+            () = cancel.cancelled() => true,
+        };
+        if stopped {
+            self.queue.stop_thread(engagement_id, thread_id);
+            self.queue.wait_until(all_over).await;
+        }
+        let results = results
+            .into_iter()
+            .map(|(call_id, result)| match result {
+                Acted::Queued(item_id) => {
+                    let outcome = self.outcome(&item_id);
+                    (call_id, Some(item_id), outcome)
+                }
+                Acted::Answered(answer) => (call_id, None, answer),
+            })
+            .collect();
+        self.store_results(thread_id, results, scrubber, Some(observer))
+    }
+
+    fn is_over(&self, item_id: &str) -> bool {
+        // One that is gone went with its engagement.
+        self.storage
+            .get_queue_item(item_id)
+            .map_or(true, |item| item.state.is_over())
+    }
+
+    fn outcome(&self, item_id: &str) -> Lookup {
+        match self.storage.get_queue_item(item_id) {
+            Ok(item) => {
+                let (content, is_error) = told_to_agent(&item);
+                Lookup {
+                    content,
+                    summary: told_to_user(&item),
+                    is_error,
+                }
+            }
+            Err(_) => not_done(),
+        }
+    }
+
+    /// The user writes something else instead of letting an interrupted run go on. What it was
+    /// waiting for is taken out of the queue, and what is known is kept.
+    async fn close_open_calls(
+        &self,
+        thread: &ChatThread,
+        scrubber: Option<&OutboundScrubber>,
+    ) -> Result<(), String> {
+        let Some((turn_id, calls)) = self.open_calls(&thread.id)? else {
+            return Ok(());
+        };
+        let items = self
+            .storage
+            .queue_items_of_turn(&turn_id)
+            .map_err(|err| stored(err).message)?;
+        for item in items.iter().filter(|item| !item.state.is_over()) {
+            self.queue.stop(&item.id)?;
+        }
+        self.queue
+            .wait_until(|| items.iter().all(|item| self.is_over(&item.id)))
+            .await;
+        let results = calls
+            .into_iter()
+            .map(|(call_id, _, _)| {
+                let item = items.iter().find(|item| item.call_id.as_ref() == Some(&call_id));
+                match item {
+                    Some(item) => (call_id, Some(item.id.clone()), self.outcome(&item.id)),
+                    None => (call_id, None, not_done()),
+                }
+            })
+            .collect();
+        self.store_results(&thread.id, results, scrubber, None)
+    }
+
+    fn store_results(
+        &self,
+        thread_id: &str,
+        results: Vec<(String, Option<String>, Lookup)>,
+        scrubber: Option<&OutboundScrubber>,
+        observer: Option<&dyn ChatObserver>,
+    ) -> Result<(), String> {
         let mut parts = Vec::new();
         let mut summaries = Vec::new();
-        for (call_id, name, arguments) in calls {
-            let found = lookups.run(&name, &arguments).await;
+        for (call_id, run, found) in results {
             let summary = hide(scrubber, &found.summary)?;
             summaries.push(summary.clone());
             parts.push(Part::ToolResult {
@@ -485,13 +704,14 @@ impl ChatEngine {
                 content: hide(scrubber, &found.content)?,
                 is_error: found.is_error,
                 summary,
+                run,
             });
         }
         let turn = self
             .storage
             .add_chat_turn(&ChatTurn {
                 id: Uuid::new_v4().to_string(),
-                thread_id: step.thread.id.clone(),
+                thread_id: thread_id.to_string(),
                 seq: 0,
                 role: TurnRole::Tool,
                 status: TurnStatus::Complete,
@@ -503,19 +723,21 @@ impl ChatEngine {
                 created_at: Utc::now(),
             })
             .map_err(|err| stored(err).message)?;
-        observer.turn(&turn);
+        if let Some(observer) = observer {
+            observer.turn(&turn);
+        }
         Ok(())
     }
 
     /// Summarizes the start of a thread that has nearly filled what its model can read. Returns
-    /// what to tell the user about it.
+    /// what to tell the user about it, and whether it worked.
     async fn shorten(
         &self,
         step: &Step,
         run_id: &str,
         cancel: &CancellationToken,
         observer: &dyn ChatObserver,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         let context = step.model.context()?;
         let scrubber = step.rules.scrubber.as_deref();
         let history = History::load(&self.storage, &step.thread.id, scrubber).ok()?;
@@ -534,9 +756,12 @@ impl ChatEngine {
         if size > context {
             // It can't read the thread to summarize it either, for example after a switch from a
             // model that reads more.
-            return Some(format!(
-                "This chat is longer than {} can read. If it doesn't answer, choose a model that reads more, or start a new chat.",
-                step.model.name()
+            return Some((
+                format!(
+                    "This chat is longer than {} can read. If it doesn't answer, choose a model that reads more, or start a new chat.",
+                    step.model.name()
+                ),
+                false,
             ));
         }
         let request = self.request(step).ok()?;
@@ -561,9 +786,12 @@ impl ChatEngine {
             Ok(_) => String::new(),
             Err(failure) if failure.error.kind == ErrorKind::Cancelled => return None,
             Err(failure) => {
-                return Some(format!(
-                    "This chat is getting long, but its start couldn't be summarized: {}",
-                    failure.error.message
+                return Some((
+                    format!(
+                        "This chat is getting long, but its start couldn't be summarized: {}",
+                        failure.error.message
+                    ),
+                    false,
                 ));
             }
         };
@@ -579,11 +807,12 @@ impl ChatEngine {
                 })
                 .is_ok()
         });
-        Some(if saved {
+        let told = if saved {
             "The start of this chat was summarized for the model to make room. You can still read all of it.".into()
         } else {
             "This chat is getting long, but the model gave no usable summary of its start.".into()
-        })
+        };
+        Some((told, saved))
     }
 
     async fn send(
@@ -872,6 +1101,30 @@ impl ChatEngine {
 
 pub fn connection_secret_id(connection_id: &str) -> String {
     format!("ai-connection:{connection_id}")
+}
+
+/// The tool calls in a stored turn. Empty when it has none.
+fn open_calls_in(parts_json: &str) -> Vec<Call> {
+    serde_json::from_str::<Vec<Part>>(parts_json)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|part| match part {
+            Part::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Some((id, name, arguments)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn not_done() -> Lookup {
+    Lookup {
+        content: "This wasn't done, because the person went on with something else.".into(),
+        summary: "Not done".into(),
+        is_error: true,
+    }
 }
 
 fn has_text(reply: &Reply) -> bool {

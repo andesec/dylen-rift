@@ -1,284 +1,22 @@
 //! Runs whole chats against a scripted server on this computer.
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod common;
+
+use std::sync::Arc;
 
 use chrono::Utc;
-use core_ai::{HttpClients, RetryPolicy};
 use core_domain::{
-    AiCallStatus, AiConnection, Asset, AssetKind, AutonomyMode, ChatThread, ChatTurn,
-    ConnectionKind, ContainerIsolationMode, Engagement, EngagementPreset, ModelPrices,
-    ReportedModel, RequestFormat, RunsOn, ScopePolicy, TerminalBlockOrigin, TerminalCommandBlock,
-    TerminalSessionRecord, Thinking, ThinkingLevel, TurnRole, TurnStatus,
+    AiCallStatus, Asset, AssetKind, ContainerIsolationMode, ModelPrices, ReportedModel,
+    RequestFormat, RunsOn, TerminalBlockOrigin, TerminalCommandBlock, TerminalSessionRecord,
+    TurnRole, TurnStatus,
 };
 use core_orchestrator::lookups::Lookups;
-use core_orchestrator::{
-    ChatEngine, ChatErrorKind, ChatObserver, Mention, NewMessage, WorkspaceFiles,
-};
-use core_security::{EncryptedVault, InMemoryMasterKeyProvider, MasterKeyProvider, VaultError};
-use core_storage::Storage;
-use futures_util::future::BoxFuture;
-use futures_util::FutureExt;
+use core_orchestrator::{ChatErrorKind, Mention, NewMessage};
+use core_security::{EncryptedVault, InMemoryMasterKeyProvider};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
-use zeroize::Zeroizing;
 
-const FORMATS: [RequestFormat; 3] = [
-    RequestFormat::ChatCompletions,
-    RequestFormat::Messages,
-    RequestFormat::Responses,
-];
-
-struct Server {
-    address: String,
-    requests: Arc<Mutex<Vec<Value>>>,
-}
-
-impl Server {
-    /// Answers each request with the events `reply` makes for it. The number is its place.
-    async fn start(reply: impl Fn(usize, &Value) -> Vec<Value> + Send + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let requests: Arc<Mutex<Vec<Value>>> = Arc::default();
-        let seen = requests.clone();
-        tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let body = read_request(&mut socket).await;
-                let number = seen.lock().unwrap().len();
-                let events = reply(number, &body);
-                seen.lock().unwrap().push(body);
-                let text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-                let answer = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                     content-length: {}\r\nconnection: close\r\n\r\n{text}",
-                    text.len()
-                );
-                socket.write_all(answer.as_bytes()).await.unwrap();
-            }
-        });
-        Self { address, requests }
-    }
-
-    fn sent(&self) -> Vec<Value> {
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-async fn read_request(socket: &mut TcpStream) -> Value {
-    let mut data = Vec::new();
-    let mut buffer = [0u8; 16384];
-    loop {
-        let read = socket.read(&mut buffer).await.unwrap();
-        assert!(read > 0, "the request ended early");
-        data.extend_from_slice(&buffer[..read]);
-        let Some(split) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
-            continue;
-        };
-        let head = String::from_utf8_lossy(&data[..split]).to_lowercase();
-        let length: usize = head
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length:"))
-            .map_or(0, |value| value.trim().parse().unwrap());
-        if data.len() >= split + 4 + length {
-            return serde_json::from_slice(&data[split + 4..split + 4 + length]).unwrap();
-        }
-    }
-}
-
-/// An answer with some thinking the provider wants back.
-fn says(format: RequestFormat, text: &str, input: u64) -> Vec<Value> {
-    match format {
-        RequestFormat::ChatCompletions => vec![
-            json!({ "choices": [{ "delta": { "content": text } }] }),
-            json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }],
-                "usage": { "prompt_tokens": input, "completion_tokens": 10 } }),
-        ],
-        RequestFormat::Messages => vec![
-            json!({ "type": "message_start", "message": { "usage": { "input_tokens": input } } }),
-            json!({ "type": "content_block_start", "index": 0, "content_block": {
-                "type": "thinking", "thinking": "", "signature": "signed" } }),
-            json!({ "type": "content_block_stop", "index": 0 }),
-            json!({ "type": "content_block_start", "index": 1,
-                "content_block": { "type": "text", "text": text } }),
-            json!({ "type": "content_block_stop", "index": 1 }),
-            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" },
-                "usage": { "output_tokens": 10 } }),
-        ],
-        RequestFormat::Responses => vec![
-            json!({ "type": "response.output_item.done", "output_index": 0, "item": {
-                "type": "reasoning", "summary": [], "encrypted_content": "signed" } }),
-            json!({ "type": "response.output_text.delta", "output_index": 1, "delta": text }),
-            json!({ "type": "response.completed", "response": { "status": "completed",
-                "usage": { "input_tokens": input, "output_tokens": 10 } } }),
-        ],
-    }
-}
-
-fn calls(name: &str, arguments: Value) -> Vec<Value> {
-    vec![
-        json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": {
-            "name": name, "arguments": arguments.to_string() } }] } }] }),
-        json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
-    ]
-}
-
-struct NoFiles;
-
-impl WorkspaceFiles for NoFiles {
-    fn read<'a>(
-        &'a self,
-        _engagement: &'a Engagement,
-        _relative_path: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<u8>, String>> {
-        async { Err("The container isn't running.".to_string()) }.boxed()
-    }
-}
-
-struct Quiet;
-
-impl ChatObserver for Quiet {
-    fn turn(&self, _turn: &ChatTurn) {}
-    fn text(&self, _turn_id: &str, _more: &str) {}
-    fn thinking(&self, _turn_id: &str) {}
-    fn waiting(&self, _turn_id: &str, _wait: Duration, _reason: &str) {}
-    fn shortening(&self) {}
-}
-
-/// A key store where the user presses Deny.
-struct Denies;
-
-impl MasterKeyProvider for Denies {
-    fn load_master_key(&self, _: &[u8; 16]) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-        Err(VaultError::KeychainUnavailable("denied".into()))
-    }
-    fn new_master_key(&self, _: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        Err(VaultError::KeychainUnavailable("denied".into()))
-    }
-    fn backend_label(&self) -> &'static str {
-        "Denies"
-    }
-}
-
-struct Lab {
-    engine: ChatEngine,
-    engagement: Engagement,
-    server: Server,
-    dir: std::path::PathBuf,
-}
-
-impl Drop for Lab {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn engagement(name: &str) -> Engagement {
-    let (id, slug) = Engagement::generate_id_and_slug();
-    let now = Utc::now();
-    Engagement {
-        id,
-        slug,
-        name: name.into(),
-        preset: EngagementPreset::WebAppApi,
-        focus_goals: "Find broken access control".into(),
-        container_mode: ContainerIsolationMode::Shared,
-        autonomy_mode: AutonomyMode::CoPilot,
-        scope: ScopePolicy {
-            allowed_targets: vec!["app.acme.test".into()],
-            ..ScopePolicy::default()
-        },
-        created_at: now,
-        updated_at: now,
-    }
-}
-
-fn lab(server: Server, format: RequestFormat, model: ReportedModel, runs_on: RunsOn) -> Lab {
-    let dir = std::env::temp_dir().join(format!("rift-chat-{}", uuid::Uuid::new_v4()));
-    let provider = Box::new(InMemoryMasterKeyProvider::random());
-    let storage = Arc::new(Storage::open_in_memory().unwrap());
-    let engagement = engagement("Acme");
-    storage.create_engagement(&engagement).unwrap();
-    storage
-        .save_ai_connection(
-            &AiConnection {
-                id: "conn".into(),
-                name: "Test".into(),
-                kind: ConnectionKind::OwnServer,
-                base_url: server.address.clone(),
-                format: Some(format),
-                runs_on,
-                has_key: false,
-                created_at: Utc::now(),
-                models_loaded_at: Utc::now(),
-            },
-            Some(&[model]),
-        )
-        .unwrap();
-    storage.set_ai_model_chosen("conn", "m", true).unwrap();
-    Lab {
-        engine: ChatEngine {
-            storage,
-            vault: Arc::new(EncryptedVault::open(dir.join("vault.enc"), provider).unwrap()),
-            clients: HttpClients::new().unwrap(),
-            files: Arc::new(NoFiles),
-            policy: RetryPolicy {
-                first_wait: Duration::from_millis(1),
-                ..RetryPolicy::default()
-            },
-            key_guard: Mutex::new(()),
-        },
-        engagement,
-        server,
-        dir,
-    }
-}
-
-fn model() -> ReportedModel {
-    ReportedModel {
-        id: "m".into(),
-        thinking: Some(Thinking::Levels(vec![ThinkingLevel::Low, ThinkingLevel::High])),
-        ..ReportedModel::default()
-    }
-}
-
-impl Lab {
-    fn thread(&self) -> ChatThread {
-        self.engine.new_thread(&self.engagement, "conn", "m")
-    }
-
-    async fn say(&self, thread: ChatThread, text: &str) -> ChatThread {
-        self.say_with(thread, text, Vec::new()).await
-    }
-
-    async fn say_with(
-        &self,
-        thread: ChatThread,
-        text: &str,
-        mentions: Vec<Mention>,
-    ) -> ChatThread {
-        let message = NewMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            text: text.into(),
-            mentions,
-        };
-        let (thread, _) = self
-            .engine
-            .add_message(thread, message)
-            .await
-            .unwrap_or_else(|err| panic!("{}", err.message));
-        self.engine
-            .answer(&thread.id, &CancellationToken::new(), &Quiet)
-            .await;
-        thread
-    }
-
-    fn turns(&self, thread: &ChatThread) -> Vec<ChatTurn> {
-        self.engine.storage.list_chat_turns(&thread.id).unwrap()
-    }
-}
+use common::*;
 
 /// The turns of a request, without the marks that say what to remember. Those move with the end.
 fn history(request: &Value) -> Vec<Value> {
@@ -345,7 +83,7 @@ async fn every_request_starts_with_the_one_before() {
             assert!(!request.to_string().contains("opensesame2"), "{format:?}");
         }
         if format != RequestFormat::ChatCompletions {
-            let signed = |request: &Value| request.to_string().matches("signed").count();
+            let signed = |request: &Value| request.to_string().matches(SIGNATURE).count();
             assert_eq!(signed(&sent[6]), 6, "{format:?}");
             assert_eq!(signed(&sent[7]), 2, "{format:?}");
             assert_eq!(signed(&sent[8]), 3, "{format:?}");
@@ -600,7 +338,7 @@ async fn a_long_chat_is_summarized_once_and_goes_on() {
         assert!(after.contains("SUMMARY of the start"), "{format:?}: {after}");
         assert!(!after.contains("Message 1"), "{format:?}: {after}");
         assert!(after.contains("Message 2") && after.contains("Message 3"), "{format:?}");
-        assert!(!after.contains("signed"), "{format:?}: {after}");
+        assert!(!after.contains(SIGNATURE), "{format:?}: {after}");
         assert!(history(&sent[5]).starts_with(&history(&sent[4])), "{format:?}");
 
         let turns = lab.turns(&thread);

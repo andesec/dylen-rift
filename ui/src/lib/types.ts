@@ -47,8 +47,9 @@ export type SecretKind =
 
 export interface TestingHours {
   enabled: boolean;
-  startHourUtc: number;
-  endHourUtc: number;
+  /** Minutes after midnight UTC. The end itself is outside. */
+  startMinuteUtc: number;
+  endMinuteUtc: number;
 }
 
 export interface ScopePolicy {
@@ -101,6 +102,7 @@ export interface AppSettings {
   defaultContainerMode: ContainerIsolationMode;
   containerSocketOverride: string | null;
   disableWebkitDmabuf: boolean;
+  desktopAlerts: boolean;
 }
 
 export interface PermissionGrant {
@@ -113,17 +115,77 @@ export interface PermissionGrant {
   revokedAt: string | null;
 }
 
-export interface PendingApproval {
+export type QueueState =
+  | "needs_approval"
+  | "waiting"
+  | "running"
+  | "held_by_hours"
+  | "finished"
+  | "failed"
+  | "stopped"
+  | "denied"
+  | "blocked"
+  | "removed"
+  | "interrupted";
+
+export interface QueueItem {
   id: string;
   engagementId: string;
-  toolId: string;
+  position: number;
+  askedBy: "user" | "agent";
+  threadId: string | null;
+  turnId: string | null;
+  callId: string | null;
+  planCheckId: string | null;
+  /** `null` for a command that isn't one of the tools. */
+  toolId: string | null;
   tier: CapabilityTier;
-  destructiveCeiling: boolean;
-  summary: string;
-  commandPreview: string;
-  targetDisplay: string;
-  maxRequestsPerSec: number;
+  onceOnly: boolean;
+  title: string;
+  command: string;
+  edited: boolean;
+  target: string | null;
+  loginId: string | null;
+  loginLabel: string | null;
+  /** Why the agent wants it. */
+  reason: string | null;
+  warning: string | null;
+  stopAfterSeconds: number | null;
+  approved: boolean;
+  state: QueueState;
+  note: string | null;
+  result: {
+    outcome: "found" | "nothing_found" | "couldnt_check" | "incomplete" | "done";
+    summary: string;
+    text: string;
+  } | null;
   createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface QueueView {
+  engagementId: string;
+  /** Everything that isn't over, in order. */
+  open: QueueItem[];
+  /** The latest that are over, newest first. */
+  past: QueueItem[];
+  switches: { queuePaused: boolean; pausedByRestart: boolean; agentPaused: boolean };
+  /** Why nothing starts, although something waits. */
+  hold:
+    | { kind: "container_off" }
+    | { kind: "unsafe"; reason: string }
+    | { kind: "testing_hours" }
+    | null;
+  hoursOpen: boolean;
+  hoursChangeAt: string | null;
+  resumesByItself: boolean;
+}
+
+export interface UpdatedScope {
+  engagement: Engagement;
+  /** Why the running container doesn't enforce it yet. */
+  containerProblem: string | null;
 }
 
 export type AuditOutcome =
@@ -134,7 +196,8 @@ export type AuditOutcome =
   | "grant_revoked"
   | "firewall_self_test_passed"
   | "firewall_self_test_failed"
-  | "secret_accessed";
+  | "secret_accessed"
+  | "testing_hours_changed";
 
 export interface AuditEntry {
   id: string;
@@ -205,7 +268,6 @@ export interface NewEngagementDraft {
   focusGoals: string;
   containerMode: ContainerIsolationMode;
   localAiOnly: boolean;
-  autonomyMode: AutonomyMode;
   logins: InitialLoginInput[];
 }
 
@@ -250,10 +312,11 @@ export interface PlanCheck {
   sortOrder: number;
   notes: string;
   lastBlockId: string | null;
+  settledByUser: boolean;
   updatedAt: string;
 }
 
-export type TerminalBlockOrigin = "human" | "dispatch";
+export type TerminalBlockOrigin = "human" | "dispatch" | "agent";
 
 export interface TerminalSessionRecord {
   id: string;
@@ -280,12 +343,11 @@ export interface TerminalCommandBlock {
 
 export type PtyEvent =
   | { event: "ready"; cwd: string; uid: number }
-  | { event: "block_started"; command_id: string; is_dispatch: boolean; command: string; cwd: string }
+  | { event: "block_started"; command_id: string; command: string; cwd: string }
   | { event: "block_output_chunk"; command_id: string; chunk: string }
   | { event: "block_finished"; command_id: string; exit_code: number; duration_ms: number }
   | { event: "cwd_changed"; cwd: string }
   | { event: "interactive_changed"; interactive: boolean; reason: string }
-  | { event: "paused_changed"; paused: boolean }
   | { event: "snapshot"; text: string }
   | { event: "exited"; exit_code: number | null }
   | { event: "error"; message: string };
@@ -293,7 +355,6 @@ export type PtyEvent =
 export interface TerminalEventPayload {
   sessionId: string;
   event: PtyEvent;
-  assetsIngested: number | null;
 }
 
 export type PracticeLabKind = "juice_shop";
@@ -335,7 +396,6 @@ export interface SkillDescriptor {
   summary: string;
   description: string;
   supportsAuthEnv: boolean;
-  authHeaderFlag: string | null;
   playbookMarkdown: string;
 }
 
@@ -344,28 +404,6 @@ export interface ToolInventoryItem {
   available: boolean;
   version: string | null;
   checkedRuntime: boolean;
-}
-
-export type PrepareToolRunResult =
-  | {
-      outcome: "ready_to_run";
-      toolId: string;
-      command: string;
-      targetDisplay: string;
-      secretId: string | null;
-      planCheckId: string | null;
-    }
-  | {
-      outcome: "needs_approval";
-      approval: PendingApproval;
-    };
-
-export interface ApprovedDispatch {
-  engagementId: string;
-  toolId: string;
-  command: string;
-  secretId: string | null;
-  planCheckId: string | null;
 }
 
 export interface UploadWorkspaceFileResult {
@@ -478,20 +516,24 @@ export type TurnStatus =
   | "stopped"
   | "refused"
   | "failed"
-  | "replaced";
+  | "replaced"
+  /** A limit was reached. */
+  | "paused";
 
 export interface ChatLookup {
   summary: string;
   /** Exactly what the model got to read. */
   content: string;
   isError: boolean;
+  /** The queue item it came from. */
+  run: string | null;
 }
 
 export interface ChatTurn {
   id: string;
   threadId: string;
   seq: number;
-  /** `tool` holds the results of lookups the model asked for. */
+  /** `tool` holds the results of lookups and runs the model asked for. */
   role: "user" | "assistant" | "tool";
   status: TurnStatus;
   content: string;
@@ -500,6 +542,8 @@ export interface ChatTurn {
   notice: string | null;
   createdAt: string;
   lookups: ChatLookup[];
+  /** It asked for something to be done. Without a turn after it, that was interrupted. */
+  hasCalls: boolean;
 }
 
 /** Something from the engagement attached to a message. */
@@ -520,6 +564,7 @@ export type ChatEvent = { threadId: string; engagementId: string } & (
   | { type: "thinking"; turnId: string }
   | { type: "waiting"; turnId: string; seconds: number; reason: string }
   | { type: "shortening" }
+  | { type: "paused"; paused: boolean }
   | { type: "ended" }
 );
 

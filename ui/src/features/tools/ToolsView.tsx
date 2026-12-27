@@ -15,7 +15,7 @@ import { api, toUserError } from "../../lib/api";
 import type {
   Engagement,
   PermissionGrant,
-  PrepareToolRunResult,
+  QueueItem,
   ToolInventoryItem,
   VaultSecretMeta,
 } from "../../lib/types";
@@ -25,7 +25,7 @@ interface ToolsViewProps {
   containerRunning: boolean;
   /** Changes when approvals do, so each tool shows what will really happen. */
   refreshToken: number;
-  onToolRunPrepared: (result: PrepareToolRunResult) => Promise<void>;
+  onQueued: (item: QueueItem) => void;
 }
 
 /** What happens when the tool is run: Scope & rules, plus anything the user already allowed. */
@@ -54,7 +54,7 @@ export function ToolsView({
   engagement,
   containerRunning,
   refreshToken,
-  onToolRunPrepared,
+  onQueued,
 }: ToolsViewProps) {
   const [items, setItems] = useState<ToolInventoryItem[]>([]);
   const [secrets, setSecrets] = useState<VaultSecretMeta[]>([]);
@@ -134,42 +134,25 @@ export function ToolsView({
       setError("Enter a scoped target host, domain, CIDR, or URL.");
       return;
     }
-    let normalized = rawTarget;
-    if (item.skill.targetKind === "url_with_fuzz_marker" && !rawTarget.includes("FUZZ")) {
-      normalized = rawTarget.startsWith("http://") || rawTarget.startsWith("https://")
-        ? `${rawTarget.replace(/\/+$/, "")}/FUZZ`
-        : `http://${rawTarget.replace(/\/+$/, "")}/FUZZ`;
-    } else if (
-      item.skill.targetKind === "host_or_url" &&
-      !rawTarget.startsWith("http://") &&
-      !rawTarget.startsWith("https://")
-    ) {
-      normalized = `http://${rawTarget}`;
-    } else if (item.skill.targetKind === "domain") {
-      normalized = rawTarget
-        .replace(/^https?:\/\//i, "")
-        .split("/")[0]
-        .split(":")[0];
-    } else if (item.skill.targetKind === "host_or_cidr") {
-      normalized = rawTarget.replace(/^https?:\/\//i, "").split("/")[0];
-    }
-
     setBusyTool(item.skill.id);
     setError(null);
     try {
-      const res = await api.prepareToolRun({
+      const queued = await api.runTool({
         engagementId: engagement.id,
         toolId: item.skill.id,
-        target: normalized,
+        target: rawTarget,
         secretId: item.skill.supportsAuthEnv && selectedSecretId ? selectedSecretId : null,
       });
-      await onToolRunPrepared(res);
+      onQueued(queued);
     } catch (err) {
       setError(toUserError(err, `Could not launch ${item.skill.name}.`));
     } finally {
       setBusyTool(null);
     }
   };
+
+  // A password isn't something a tool can send with a request.
+  const usable = secrets.filter((s) => s.kind === "api_token" || s.kind === "session_cookie");
 
   return (
     <section className="sheet">
@@ -207,7 +190,7 @@ export function ToolsView({
             aria-label="Saved login to use"
           >
             <option value="">Without a login</option>
-            {secrets.map((sec) => (
+            {usable.map((sec) => (
               <option key={sec.id} value={sec.id}>
                 As {sec.label}
               </option>

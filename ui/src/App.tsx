@@ -6,6 +6,8 @@ import {
   FolderOpen,
   GearSix,
   ListChecks,
+  Pause,
+  Play,
   Plus,
   ShieldCheck,
   SidebarSimple,
@@ -23,8 +25,11 @@ import { WelcomeView } from "./features/onboarding/WelcomeView";
 import { PlanChecklistView } from "./features/plan/PlanChecklistView";
 import { ScopeRulesView } from "./features/scope/ScopeRulesView";
 import { AiActivityView } from "./features/activity/AiActivityView";
-import { openThread, startChatEvents } from "./features/chat/chatStore";
+import { openThread, startChatEvents, useAgentWorks } from "./features/chat/chatStore";
 import { ChatView } from "./features/chat/ChatView";
+import { HoursBanner } from "./features/queue/HoursBanner";
+import { QueueButton } from "./features/queue/QueueButton";
+import { forgetQueue, loadQueue, startQueueEvents, useQueues } from "./features/queue/queueStore";
 import { SettingsView } from "./features/settings/SettingsView";
 import { NewEngagementView } from "./features/setup/NewEngagementView";
 import { TerminalPane, type TerminalPaneHandle } from "./features/terminal/TerminalPane";
@@ -42,10 +47,9 @@ import type {
   CreateEngagementInput,
   Engagement,
   NewEngagementDraft,
-  PendingApproval,
   PermissionDecision,
   PracticeLabRecord,
-  PrepareToolRunResult,
+  QueueItem,
   RuntimeDiscoveryStatus,
   VaultBackendStatus,
 } from "./lib/types";
@@ -63,7 +67,6 @@ function emptyEngagementDraft(
     focusGoals: "",
     containerMode: defaultContainerMode,
     localAiOnly: false,
-    autonomyMode: "co_pilot",
     logins: [],
   };
 }
@@ -87,6 +90,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultContainerMode: "shared",
   containerSocketOverride: null,
   disableWebkitDmabuf: false,
+  desktopAlerts: true,
 };
 
 const PAGE_NAMES: Record<ActiveScreen["kind"], string> = {
@@ -151,21 +155,13 @@ export function App() {
   const [labProgress, setLabProgress] = useState<string | null>(null);
   const [labError, setLabError] = useState<string | null>(null);
 
-  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  const queues = useQueues();
   const [resolvingApproval, setResolvingApproval] = useState(false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
 
   const [creatingEngagement, setCreatingEngagement] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [assetsRefreshToken, setAssetsRefreshToken] = useState(0);
-  const [pendingDispatch, setPendingDispatch] = useState<{
-    engagementId: string;
-    toolId?: string | null;
-    command: string;
-    secretId?: string | null;
-    planCheckId?: string | null;
-  } | null>(null);
-
   const terminalRef = useRef<TerminalPaneHandle | null>(null);
 
   const systemMode = useSystemThemeMode();
@@ -187,11 +183,11 @@ export function App() {
       .catch((err) => console.error("[Dylen Rift] vault status error", err));
   }, []);
 
-  // Answers go on arriving on every screen, so this listens for as long as the app is open.
+  // Answers and runs go on on every screen, so this listens for as long as the app is open.
   useEffect(() => {
-    const listening = startChatEvents();
-    listening.catch((err) => console.error("[Dylen Rift] chat events", err));
-    return () => void listening.then((stop) => stop());
+    const listening = Promise.all([startChatEvents(), startQueueEvents()]);
+    listening.catch((err) => console.error("[Dylen Rift] events", err));
+    return () => void listening.then((stops) => stops.forEach((stop) => stop()));
   }, []);
 
   // Saving the first login changes how logins are protected, so Settings asks again.
@@ -201,15 +197,6 @@ export function App() {
 
   // Crossing the width limit goes back to the automatic choice.
   useEffect(() => setRailChoice(null), [narrowWindow]);
-
-  const refreshApprovals = useCallback(async () => {
-    try {
-      const list = await api.listPendingApprovals(null);
-      setPendingApprovals(list);
-    } catch (err) {
-      console.error("[Dylen Rift] failed to refresh approvals", err);
-    }
-  }, []);
 
   const refreshLabs = useCallback(async () => {
     try {
@@ -268,14 +255,14 @@ export function App() {
         }
         await Promise.all([
           checkRuntime(loadedSettings.containerSocketOverride),
-          refreshApprovals(),
+          ...loadedEngagements.map((engagement) => loadQueue(engagement.id)),
         ]);
       } catch (err) {
         console.error("[Dylen Rift] bootstrap error", err);
       }
     };
     void bootstrap();
-  }, [checkRuntime, refreshApprovals]);
+  }, [checkRuntime]);
 
   const activeEngagementId = screenEngagementId(screen);
   const activeEngagement = activeEngagementId
@@ -385,6 +372,7 @@ export function App() {
     setSetupError(null);
     try {
       const created = await api.createEngagement(input);
+      void loadQueue(created.id);
       setEngagements((prev) => [created, ...prev]);
       setNewDraft(emptyEngagementDraft(settings.defaultContainerMode));
       setScreen({ kind: "engagement_plan", engagementId: created.id });
@@ -413,7 +401,7 @@ export function App() {
           ? prev.map((e) => (e.id === res.engagement.id ? res.engagement : e))
           : [res.engagement, ...prev];
       });
-      await refreshLabs();
+      await Promise.all([refreshLabs(), loadQueue(res.engagement.id)]);
       const st = await api.getContainerStatus(res.engagement.id);
       setContainerStatuses((prev) => ({ ...prev, [res.engagement.id]: st }));
       setScreen({ kind: "engagement_plan", engagementId: res.engagement.id });
@@ -459,98 +447,35 @@ export function App() {
     }
   };
 
-  const dispatchToTerminal = useCallback(
-    async (params: {
-      toolId?: string | null;
-      command: string;
-      secretId?: string | null;
-      planCheckId?: string | null;
-    }) => {
-      setTerminalOpen(true);
-      await terminalRef.current?.dispatchCommand(params);
-    },
-    [],
-  );
+  /** Shows a run the user started, unless it still has to be allowed. */
+  const handleQueued = useCallback((item: QueueItem) => {
+    if (item.state === "needs_approval") return;
+    setTerminalOpen(true);
+    terminalRef.current?.showRuns();
+  }, []);
 
-  useEffect(() => {
-    if (!pendingDispatch) return;
-    if (activeEngagement?.id !== pendingDispatch.engagementId) return;
-    if (!terminalRef.current) return;
-    // Wait until it is known whether the container runs, or the approved command would be lost.
-    if (!containerStatuses[pendingDispatch.engagementId]) return;
-    const item = pendingDispatch;
-    setPendingDispatch(null);
-    void dispatchToTerminal({
-      toolId: item.toolId,
-      command: item.command,
-      secretId: item.secretId,
-      planCheckId: item.planCheckId,
-    });
-  }, [activeEngagement?.id, containerStatuses, dispatchToTerminal, pendingDispatch]);
-
-  const handleToolRunPrepared = useCallback(
-    async (result: PrepareToolRunResult) => {
-      if (result.outcome === "needs_approval") {
-        await refreshApprovals();
-        setAssetsRefreshToken((n) => n + 1);
-        return;
-      }
-      await dispatchToTerminal({
-        toolId: result.toolId,
-        command: result.command,
-        secretId: result.secretId,
-        planCheckId: result.planCheckId,
-      });
-    },
-    [dispatchToTerminal, refreshApprovals],
-  );
-
-  const handleResolveApproval = async (
-    approvalId: string,
+  const handleAnswerApproval = async (
+    itemId: string,
     decision: PermissionDecision,
-    editedCommand?: string | null,
+    editedCommand: string | null,
+    message: string | null,
   ) => {
     setResolvingApproval(true);
     setApprovalError(null);
     try {
-      const approved = await api.resolveApproval({
-        approvalId,
-        decision,
-        editedCommand,
-      });
-      await refreshApprovals();
-      setAssetsRefreshToken((n) => n + 1);
-      if (approved) {
-        if (activeEngagementId === approved.engagementId && terminalRef.current) {
-          await dispatchToTerminal({
-            toolId: approved.toolId,
-            command: approved.command,
-            secretId: approved.secretId,
-            planCheckId: approved.planCheckId,
-          });
-        } else {
-          setPendingDispatch({
-            engagementId: approved.engagementId,
-            toolId: approved.toolId,
-            command: approved.command,
-            secretId: approved.secretId,
-            planCheckId: approved.planCheckId,
-          });
-          setScreen({
-            kind: "engagement_plan",
-            engagementId: approved.engagementId,
-          });
-          setTerminalOpen(true);
-        }
-      }
+      await api.answerApproval({ itemId, decision, editedCommand, message });
     } catch (err) {
-      setApprovalError(
-        toUserError(err, "Could not apply that approval decision."),
-      );
+      setApprovalError(toUserError(err, "Could not save that answer."));
     } finally {
       setResolvingApproval(false);
     }
   };
+
+  const activeQueue = activeEngagementId ? queues[activeEngagementId] ?? null : null;
+  // Plan steps, approvals and what was found change with the queue.
+  useEffect(() => {
+    if (activeQueue) setAssetsRefreshToken((n) => n + 1);
+  }, [activeQueue]);
 
   const handleJumpToBlock = (blockId: string) => {
     setTerminalOpen(true);
@@ -559,10 +484,21 @@ export function App() {
     });
   };
 
+  const approvals = Object.values(queues)
+    .flatMap((queue) => queue.open)
+    .filter((item) => item.state === "needs_approval");
   const activeApproval =
-    (activeEngagement
-      ? pendingApprovals.find((a) => a.engagementId === activeEngagement.id)
-      : undefined) ?? pendingApprovals[0] ?? null;
+    approvals.find((item) => item.engagementId === activeEngagementId) ?? approvals[0] ?? null;
+  // An error belongs to the request it was about.
+  useEffect(() => setApprovalError(null), [activeApproval?.id]);
+
+  // Something on hold needs an answer wherever the user is, so any engagement can show it.
+  const hoursQueue =
+    Object.values(queues).find((q) => q.open.some((item) => item.state === "held_by_hours")) ??
+    activeQueue;
+  const hoursEngagement = engagements.find((e) => e.id === hoursQueue?.engagementId);
+  const agentPaused = activeQueue?.switches.agentPaused ?? false;
+  const agentWorks = useAgentWorks(activeEngagementId);
 
   const activeContainer = activeEngagement
     ? containerStatuses[activeEngagement.id] ?? null
@@ -609,6 +545,47 @@ export function App() {
         </div>
 
         <div className="tb-right" data-tauri-drag-region>
+          {activeEngagement && activeQueue && (
+            <>
+              <QueueButton
+                key={activeEngagement.id}
+                queue={activeQueue}
+                maxRequestsPerSec={activeEngagement.scope.maxRequestsPerSec}
+                startingContainer={provisioningId === activeEngagement.id}
+                onStartContainer={() => void handleProvision(activeEngagement.id)}
+                onOpenScope={() =>
+                  setScreen({ kind: "engagement_scope", engagementId: activeEngagement.id })
+                }
+                onWatch={() => {
+                  setTerminalOpen(true);
+                  terminalRef.current?.showRuns();
+                }}
+                onShowOutput={handleJumpToBlock}
+              />
+              {(agentWorks || agentPaused) && (
+                <button
+                  type="button"
+                  className="tb-btn"
+                  aria-label={agentPaused ? "Resume agent" : "Pause agent"}
+                  data-tip={
+                    agentPaused
+                      ? "Let the agent go on"
+                      : "The agent takes no new step. What runs now goes on."
+                  }
+                  onClick={() => {
+                    api
+                      .pauseAgent(activeEngagement.id, !agentPaused)
+                      .catch((err) => console.error("[Dylen Rift] pause agent", err));
+                  }}
+                >
+                  {agentPaused ? <Play size={14} /> : <Pause size={14} />}
+                  <span className="tb-btn-text">
+                    {agentPaused ? "Resume agent" : "Pause agent"}
+                  </span>
+                </button>
+              )}
+            </>
+          )}
           {runtime && !runtime.available && (
             <button
               type="button"
@@ -687,8 +664,8 @@ export function App() {
             ) : (
               engagements.map((eng) => {
                 const isSelected = activeEngagementId === eng.id;
-                const pendingCount = pendingApprovals.filter(
-                  (a) => a.engagementId === eng.id,
+                const pendingCount = approvals.filter(
+                  (item) => item.engagementId === eng.id,
                 ).length;
                 const st = containerStatuses[eng.id];
                 const failed = Boolean(st?.selfTest && !st.selfTest.passed);
@@ -803,15 +780,26 @@ export function App() {
         </aside>
 
         <main className="center">
+          {hoursQueue && hoursEngagement && (
+            <HoursBanner
+              name={hoursEngagement.name}
+              queue={hoursQueue}
+              onOpenScope={() =>
+                setScreen({ kind: "engagement_scope", engagementId: hoursEngagement.id })
+              }
+            />
+          )}
+
           {activeApproval && (
             <PermissionGateDock
               key={activeApproval.id}
-              approval={activeApproval}
+              item={activeApproval}
+              more={approvals.length - 1}
               otherEngagementName={otherApprovalEngagement}
               busy={resolvingApproval}
               errorMessage={approvalError}
               onDismissError={() => setApprovalError(null)}
-              onResolve={handleResolveApproval}
+              onAnswer={handleAnswerApproval}
             />
           )}
 
@@ -879,7 +867,7 @@ export function App() {
               refreshToken={assetsRefreshToken}
               lab={activeLab}
               labBusy={labBusy}
-              onToolRunPrepared={handleToolRunPrepared}
+              onQueued={handleQueued}
               onJumpToBlock={handleJumpToBlock}
               onOpenBrowser={handleOpenLabBrowser}
               onResetLab={handleResetLab}
@@ -891,6 +879,10 @@ export function App() {
               key={activeEngagement.id}
               engagement={activeEngagement}
               containerRunning={Boolean(activeContainer?.running)}
+              queue={activeQueue}
+              startingContainer={provisioningId === activeEngagement.id}
+              onStartContainer={() => void handleProvision(activeEngagement.id)}
+              onShowOutput={handleJumpToBlock}
               onOpenActivity={() =>
                 setScreen({ kind: "engagement_activity", engagementId: activeEngagement.id })
               }
@@ -927,7 +919,7 @@ export function App() {
               engagement={activeEngagement}
               containerRunning={Boolean(activeContainer?.running)}
               refreshToken={assetsRefreshToken}
-              onToolRunPrepared={handleToolRunPrepared}
+              onQueued={handleQueued}
             />
           )}
 
@@ -967,7 +959,7 @@ export function App() {
                   setTerminalOpen(false);
                   setScreen({ kind: "welcome" });
                 }
-                void refreshApprovals();
+                forgetQueue(deletedId);
               }}
               onProvision={handleProvision}
               onRunSelfTest={handleRunSelfTest}
@@ -995,6 +987,7 @@ export function App() {
             containerRunning={Boolean(containerStatuses[terminalEngagement.id]?.running)}
             isOpen={terminalOpen && activeEngagement !== null}
             themeKey={`${settings.orbitTheme}-${resolvedMode}-${settings.monochrome}`}
+            queue={queues[terminalEngagement.id] ?? null}
             onBlockFinished={() => setAssetsRefreshToken((n) => n + 1)}
             onClose={() => setTerminalOpen(false)}
           />

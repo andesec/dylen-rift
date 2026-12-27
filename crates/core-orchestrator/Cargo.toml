@@ -8,9 +8,11 @@ license.workspace = true
 core-ai.workspace = true
 core-domain.workspace = true
 core-security.workspace = true
+core-skills.workspace = true
 core-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 tokio-util.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
@@ -18,6 +20,3 @@ chrono.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 hex.workspace = true
-
-[dev-dependencies]
-tokio.workspace = true

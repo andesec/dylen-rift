@@ -15,6 +15,7 @@ import { IconButton } from "../../components/IconButton";
 import { Fold } from "../../components/Fold";
 import { Segmented } from "../../components/Segmented";
 import { StateIcon } from "../../components/StateIcon";
+import { LimitRow, TestingHoursRow } from "./RuleRows";
 import { TargetList } from "../../components/TargetList";
 import { api, toUserError } from "../../lib/api";
 import type {
@@ -37,10 +38,19 @@ const AUDIT_LABELS: Record<AuditOutcome, string> = {
   grant_revoked: "Approval revoked",
   firewall_self_test_passed: "Firewall passed",
   firewall_self_test_failed: "Firewall failed",
-  secret_accessed: "Login viewed",
+  secret_accessed: "Login used",
+  testing_hours_changed: "Hours changed",
 };
 
 const AUDIT_LIMIT = 30;
+
+/** The same list as in the app's core. */
+const PUBLIC_LOOKUP_SITES = [
+  "crt.sh",
+  "api.hackertarget.com",
+  "rapiddns.io",
+  "web.archive.org",
+] as const;
 
 interface ScopeRulesViewProps {
   engagement: Engagement;
@@ -85,7 +95,6 @@ export function ScopeRulesView({
     setScope(engagement.scope);
     setContainerMode(engagement.containerMode);
     setDirty(false);
-    setError(null);
     setScopeTestResult(null);
     setConfirmDelete(false);
   }, [engagement]);
@@ -120,7 +129,7 @@ export function ScopeRulesView({
     setSaving(true);
     setError(null);
     try {
-      const updated = await api.updateEngagementScope(
+      const { engagement: updated, containerProblem } = await api.updateEngagementScope(
         engagement.id,
         scope,
         containerMode,
@@ -128,6 +137,9 @@ export function ScopeRulesView({
       setDirty(false);
       onUpdated(updated);
       await reloadSecurityState();
+      if (containerProblem) {
+        setError(`Saved, but the running container didn’t take the new rules. Nothing runs in it until it does. ${containerProblem}`);
+      }
     } catch (err) {
       setError(toUserError(err, "Could not save Scope & rules."));
     } finally {
@@ -335,7 +347,7 @@ export function ScopeRulesView({
             <div className="sr-info">
               <div className="sr-name">Do not touch</div>
               <div className="sr-desc">
-                Hosts are blocked at the network. Paths are checked before a command runs.
+                Hosts are blocked at the network. Paths are checked before a command runs. Scanners that pick their own paths always ask when they could reach one.
               </div>
             </div>
             <TargetList
@@ -403,7 +415,9 @@ export function ScopeRulesView({
           <div className="setting-row">
             <div className="sr-info">
               <div className="sr-name">Speed limit</div>
-              <div className="sr-desc">Requests per second for each tool run. Commands you type yourself aren’t limited.</div>
+              <div className="sr-desc">
+                Requests per second for the whole engagement, because tools run one at a time. Commands you type yourself stay in scope but aren’t slowed down.
+              </div>
             </div>
             <div className="sr-ctrl">
               <input
@@ -420,6 +434,34 @@ export function ScopeRulesView({
               />
             </div>
           </div>
+        </div>
+
+        <div className="sec-block">
+          <div className="sec-label">When and how far</div>
+          <TestingHoursRow
+            hours={scope.testingHours}
+            onChange={(testingHours) => mutateScope((prev) => ({ ...prev, testingHours }))}
+          />
+          <LimitRow
+            name="Pause after steps"
+            description="The agent stops and waits for you after this many steps for one message."
+            value={scope.autoPauseSteps}
+            usual={40}
+            onChange={(autoPauseSteps) => mutateScope((prev) => ({ ...prev, autoPauseSteps }))}
+          />
+          <LimitRow
+            name="Pause after spending"
+            description="In US dollars, for one message. Only counts models whose cost Rift knows."
+            unit="$"
+            value={scope.autoPauseSpendUsd === null ? null : scope.autoPauseSpendUsd / 100}
+            usual={5}
+            onChange={(dollars) =>
+              mutateScope((prev) => ({
+                ...prev,
+                autoPauseSpendUsd: dollars === null ? null : Math.round(dollars * 100),
+              }))
+            }
+          />
         </div>
 
         {/* Permissions & Safety */}
@@ -562,6 +604,31 @@ export function ScopeRulesView({
                   setContainerMode(next);
                   setDirty(true);
                 }}
+              />
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div className="sr-info">
+              <div className="sr-name">Public lookup sites</div>
+              <div className="sr-desc">
+                Lets Subfinder ask {PUBLIC_LOOKUP_SITES.join(", ")} which subdomains they know. They learn which domain you are looking at. They never become a target.
+              </div>
+            </div>
+            <div className="sr-ctrl">
+              <button
+                type="button"
+                className="switch"
+                role="switch"
+                aria-checked={scope.passiveReconAllowlist.length > 0}
+                aria-label="Public lookup sites"
+                onClick={() =>
+                  mutateScope((prev) => ({
+                    ...prev,
+                    passiveReconAllowlist:
+                      prev.passiveReconAllowlist.length > 0 ? [] : [...PUBLIC_LOOKUP_SITES],
+                  }))
+                }
               />
             </div>
           </div>

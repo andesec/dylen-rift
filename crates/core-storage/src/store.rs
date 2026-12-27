@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use core_domain::{
-    AppSettings, Asset, AssetCounts, AssetKind, AuditEntry, AuditOutcome, AutonomyMode,
+    AppSettings, AskedBy, Asset, AssetCounts, AssetKind, AuditEntry, AuditOutcome, AutonomyMode,
     CapabilityTier, ContainerIsolationMode, Engagement, EngagementPreset, EvidenceArtifact,
     GrantScope, PermissionGrant, PlanCheck, PlanCheckStatus, PracticeLabKind, PracticeLabRecord,
     PracticeLabStatus, ScopePolicy, SecretKind, TerminalBlockOrigin, TerminalCommandBlock,
@@ -529,8 +529,8 @@ impl Storage {
         for check in checks {
             tx.execute(
                 "INSERT INTO plan_checks (
-                    id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at, settled_by_user
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     check.id,
                     check.engagement_id,
@@ -543,6 +543,7 @@ impl Storage {
                     check.notes,
                     check.last_block_id,
                     check.updated_at.to_rfc3339(),
+                    check.settled_by_user,
                 ],
             )?;
         }
@@ -553,7 +554,7 @@ impl Storage {
     pub fn list_plan_checks(&self, engagement_id: &str) -> Result<Vec<PlanCheck>, StorageError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at
+            "SELECT id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at, settled_by_user
              FROM plan_checks
              WHERE engagement_id = ?1
              ORDER BY sort_order ASC, id ASC",
@@ -570,9 +571,9 @@ impl Storage {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO plan_checks (
-                id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT OR IGNORE INTO plan_checks (
+                id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at, settled_by_user
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 check.id,
                 check.engagement_id,
@@ -585,27 +586,33 @@ impl Storage {
                 check.notes,
                 check.last_block_id,
                 check.updated_at.to_rfc3339(),
+                check.settled_by_user,
             ],
         )?;
         tx.commit()?;
         Ok(())
     }
 
+    /// Sets a step's state. The agent can't change one the user settled.
     pub fn update_plan_check_status(
         &self,
         engagement_id: &str,
         check_id: &str,
         status: PlanCheckStatus,
+        by: AskedBy,
     ) -> Result<PlanCheck, StorageError> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         let updated = tx.execute(
-            "UPDATE plan_checks SET status = ?1, updated_at = ?2 WHERE id = ?3 AND engagement_id = ?4",
+            "UPDATE plan_checks SET status = ?1, updated_at = ?2, settled_by_user = ?5
+             WHERE id = ?3 AND engagement_id = ?4 AND (?6 OR settled_by_user = 0)",
             params![
                 serde_json::to_string(&status)?,
                 Utc::now().to_rfc3339(),
                 check_id,
-                engagement_id
+                engagement_id,
+                by == AskedBy::User && status != PlanCheckStatus::Queued,
+                by == AskedBy::User,
             ],
         )?;
         if updated == 0 {
@@ -653,23 +660,28 @@ impl Storage {
         Ok(())
     }
 
+    /// Shows what a run means for its step.
     pub fn link_plan_check_block(
         &self,
         engagement_id: &str,
         check_id: &str,
-        block_id: &str,
+        block_id: Option<&str>,
         status: PlanCheckStatus,
+        by: AskedBy,
     ) -> Result<(), StorageError> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         tx.execute(
-            "UPDATE plan_checks SET last_block_id = ?1, status = ?2, updated_at = ?3 WHERE id = ?4 AND engagement_id = ?5",
+            "UPDATE plan_checks SET last_block_id = COALESCE(?1, last_block_id), status = ?2,
+                 updated_at = ?3, settled_by_user = 0
+             WHERE id = ?4 AND engagement_id = ?5 AND (?6 OR settled_by_user = 0)",
             params![
                 block_id,
                 serde_json::to_string(&status)?,
                 Utc::now().to_rfc3339(),
                 check_id,
-                engagement_id
+                engagement_id,
+                by == AskedBy::User,
             ],
         )?;
         tx.commit()?;
@@ -684,7 +696,7 @@ impl Storage {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
-                "SELECT id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at
+                "SELECT id, engagement_id, phase_name, title, subtitle, tool_id, status, sort_order, notes, last_block_id, updated_at, settled_by_user
                  FROM plan_checks
                  WHERE engagement_id = ?1 AND id = ?2",
                 params![engagement_id, check_id],
@@ -1102,6 +1114,7 @@ fn map_plan_check_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<PlanChec
     let notes: String = r.get(8)?;
     let last_block_id: Option<String> = r.get(9)?;
     let updated_raw: String = r.get(10)?;
+    let settled_by_user: bool = r.get(11)?;
     let parsed = (|| -> Result<PlanCheck, StorageError> {
         let status: PlanCheckStatus = serde_json::from_str(&status_raw)?;
         let updated_at = if updated_raw.is_empty() {
@@ -1120,6 +1133,7 @@ fn map_plan_check_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<PlanChec
             sort_order,
             notes,
             last_block_id,
+            settled_by_user,
             updated_at,
         })
     })();

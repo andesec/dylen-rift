@@ -308,6 +308,29 @@ ALTER TABLE threads ADD COLUMN level TEXT;
 ALTER TABLE ai_calls ADD COLUMN level TEXT;
 "#;
 
+const SCHEMA_V6: &str = r#"
+ALTER TABLE plan_checks ADD COLUMN settled_by_user INTEGER NOT NULL DEFAULT 0;
+
+-- The columns beside item_json are the ones that are searched or must be unique.
+CREATE TABLE queue_items (
+    id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    turn_id TEXT,
+    call_id TEXT,
+    item_json TEXT NOT NULL,
+    UNIQUE (turn_id, call_id)
+);
+
+CREATE INDEX idx_queue_items_engagement ON queue_items(engagement_id, position);
+
+CREATE TABLE queue_switches (
+    engagement_id TEXT PRIMARY KEY REFERENCES engagements(id) ON DELETE CASCADE,
+    switches_json TEXT NOT NULL
+);
+"#;
+
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -367,6 +390,14 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![5_i64, chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    if current_version < 6 {
+        tx.execute_batch(SCHEMA_V6)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![6_i64, chrono::Utc::now().to_rfc3339()],
         )?;
     }
 

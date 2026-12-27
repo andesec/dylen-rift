@@ -13,7 +13,7 @@ import {
 import { IconButton } from "../../components/IconButton";
 import { modelName } from "../../lib/aiFormat";
 import { api, toUserError } from "../../lib/api";
-import type { AiConnection, Engagement, ThinkingLevel } from "../../lib/types";
+import type { AiConnection, Engagement, QueueItem, ThinkingLevel } from "../../lib/types";
 import {
   attachMention,
   draftOf,
@@ -43,6 +43,8 @@ interface ComposerProps {
   /** The thinking level chosen in this chat, if any. */
   wantedLevel: ThinkingLevel | null;
   containerRunning: boolean;
+  /** What this chat is running now. */
+  runningItem: QueueItem | null;
   onConnectionsChanged: (next: AiConnection[]) => void;
   onOpenActivity: () => void;
   onOpenConnections: () => void;
@@ -92,6 +94,7 @@ export function Composer({
   current,
   wantedLevel,
   containerRunning,
+  runningItem,
   onConnectionsChanged,
   onOpenActivity,
   onOpenConnections,
@@ -310,6 +313,16 @@ export function Composer({
           {thread.queue.map((message, index) => (
             <div key={message.id} className="next-msg">
               <span>{message.text || message.mentions.map((m) => m.label).join(", ")}</span>
+              {index === 0 && thread.running && runningItem && (
+                <button
+                  type="button"
+                  className="link-btn"
+                  data-tip={`Stops ${runningItem.title}`}
+                  onClick={() => void api.stopQueueItem(runningItem.id)}
+                >
+                  Stop the scan and send now
+                </button>
+              )}
               {index === 0 && !thread.running && (
                 <button
                   type="button"
@@ -376,8 +389,8 @@ export function Composer({
           aria-label="Message"
           placeholder={
             thread.running
-              ? "Write the next message. It is sent when this answer is done."
-              : "Ask about this engagement, or type @ to attach something from it"
+              ? "Write the next message. It is read after the current step."
+              : "Ask, or say what to test. Type @ to attach something"
           }
           value={draft.text}
           onChange={(e) => {
@@ -441,13 +454,15 @@ export function Composer({
               />
             )}
             {threadId && thread.running && (
-              <IconButton label="Stop this answer" onClick={() => void stopAnswer(threadId)}>
+              <IconButton
+                label="Stop, also what it is running"
+                onClick={() => void stopAnswer(threadId)}>
                 <Stop size={15} weight="fill" />
               </IconButton>
             )}
             {(!thread.running || !empty) && (
               <IconButton
-                label={thread.running ? "Send when this answer is done" : "Send"}
+                label={thread.running ? "Send. It is read after the current step" : "Send"}
                 className="send-btn"
                 disabled={!canSend}
                 onClick={submit}

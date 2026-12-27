@@ -39,6 +39,9 @@ pub enum Part {
         is_error: bool,
         /// What the user reads about it. Never sent.
         summary: String,
+        /// The queue item it came from, so the user can look at the run. Never sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
     },
 }
 

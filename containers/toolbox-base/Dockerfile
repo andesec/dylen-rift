@@ -61,6 +61,23 @@ COPY --from=tools-builder /go/bin/dnsx /usr/local/bin/dnsx
 COPY --from=tools-builder /go/bin/ffuf /usr/local/bin/ffuf
 COPY --from=tools-builder /go/bin/nuclei /usr/local/bin/nuclei
 
+# What the tools compare with. Both projects are MIT licensed. The container can't download them later:
+# its firewall only lets traffic to the engagement's scope through.
+ARG NUCLEI_TEMPLATES=10.5.4
+ARG SECLISTS=2026.2
+RUN mkdir -p /usr/share/rift/nuclei-templates /usr/share/rift/wordlists && \
+    curl -fsSL "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v${NUCLEI_TEMPLATES}.tar.gz" \
+      -o /tmp/templates.tar.gz && \
+    tar -xzf /tmp/templates.tar.gz --strip-components=1 -C /usr/share/rift/nuclei-templates && \
+    rm /tmp/templates.tar.gz && \
+    for list in quickhits.txt common.txt raft-small-words.txt api/api-endpoints.txt; do \
+      curl -fsSL "https://raw.githubusercontent.com/danielmiessler/SecLists/${SECLISTS}/Discovery/Web-Content/${list}" \
+        -o "/usr/share/rift/wordlists/$(basename "${list}")" || exit 1; \
+    done && \
+    chmod -R a+rX /usr/share/rift
+ENV NUCLEI_TEMPLATES_DIR=/usr/share/rift/nuclei-templates \
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true
+
 RUN mkdir -p /workspaces /run/rift && chmod 0711 /workspaces
 
 ENTRYPOINT ["/usr/local/bin/rift-runner", "init"]

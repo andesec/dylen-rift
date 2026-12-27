@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use core_domain::{CapabilityTier, ScopePolicy};
-use core_security::ScopeEnforcer;
+use core_domain::{CapabilityTier, ScopePolicy, LOGIN_HEADER_VAR};
+use core_security::{could_reach_excluded_path, ScopeEnforcer};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -14,8 +15,13 @@ pub enum SkillError {
     Manifest(String, String),
     #[error("unknown tool '{0}'")]
     UnknownTool(String),
-    #[error("invalid target: {0}")]
+    #[error("{0}")]
     InvalidTarget(String),
+    /// Written for the user and the model.
+    #[error("{0}")]
+    InvalidOption(String),
+    #[error("{0}")]
+    Unavailable(String),
     #[error("Blocked by Scope: {0}")]
     ScopeDenied(String),
 }
@@ -52,12 +58,74 @@ pub struct SkillManifest {
     pub target_kind: SkillTargetKind,
     pub summary: String,
     pub description: String,
-    pub default_rate_flag: Option<String>,
     pub supports_auth_env: bool,
     pub auth_header_flag: Option<String>,
-    /// Safe baseline arguments with placeholders `{target}`, `{rate}`, `{output_file}`.
-    /// Never embeds raw secret values.
+    /// The tool reads its target from a pipe instead of an argument.
+    #[serde(default)]
+    pub target_on_stdin: bool,
+    /// It asks public websites, so it is useless until the user allows those.
+    #[serde(default)]
+    pub asks_public_sites: bool,
+    /// It chooses the paths it requests by itself.
+    #[serde(default)]
+    pub picks_paths: bool,
+    /// Arguments of every run, with `{target}` and `{rate}`. `$RIFT_OUT` is where results go.
     pub command_args: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<SkillOption>,
+}
+
+/// One thing about a run that can be chosen. Nothing else can be added to a command, because many
+/// flags of these tools can name another target.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct SkillOption {
+    pub name: String,
+    pub help: String,
+    pub kind: OptionKind,
+    /// Added when the option is used, with `{value}`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Added when it isn't used and has no default.
+    #[serde(default)]
+    pub otherwise: Vec<String>,
+    #[serde(default)]
+    pub default: Option<String>,
+    /// For `words`: only these.
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    #[serde(default)]
+    pub min: u64,
+    #[serde(default)]
+    pub max: u64,
+    #[serde(default)]
+    pub choices: Vec<OptionChoice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionKind {
+    /// `80,443,8000-8100`
+    Ports,
+    Number,
+    /// Names separated by commas.
+    Words,
+    /// Paths on the target, separated by commas.
+    Paths,
+    Switch,
+    Choice,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct OptionChoice {
+    pub value: String,
+    pub help: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// When it makes the run riskier than the tool usually is.
+    #[serde(default)]
+    pub tier: Option<CapabilityTier>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,7 +142,7 @@ pub struct SkillDescriptor {
     pub summary: String,
     pub description: String,
     pub supports_auth_env: bool,
-    pub auth_header_flag: Option<String>,
+    pub options: Vec<SkillOption>,
     pub playbook_markdown: String,
 }
 
@@ -83,10 +151,13 @@ pub struct SkillDescriptor {
 pub struct BuiltToolCommand {
     pub tool_id: String,
     pub tier: CapabilityTier,
+    /// The target as it is checked against the scope.
     pub target_display: String,
+    /// The target as the tool gets it.
+    pub target: String,
     pub command: String,
-    pub output_format: SkillOutputFormat,
-    pub uses_auth_env: bool,
+    /// Paths it could request although the scope excludes them.
+    pub excluded_path: Option<String>,
 }
 
 pub struct SkillRegistry {
@@ -142,7 +213,7 @@ impl SkillRegistry {
                 summary: m.summary.clone(),
                 description: m.description.clone(),
                 supports_auth_env: m.supports_auth_env,
-                auth_header_flag: m.auth_header_flag.clone(),
+                options: m.options.clone(),
                 playbook_markdown: md.clone(),
             })
             .collect()
@@ -156,93 +227,303 @@ impl SkillRegistry {
         self.skills.get(tool_id).map(|(_, md)| md.clone())
     }
 
-    /// Validates `raw_target` deterministically against `scope` and constructs a shell-safe
-    /// command line. Credentials are never interpolated into arguments — callers supply
-    /// `$RIFT_AUTH_HEADER` via an ephemeral `0600` workspace env file sourced right before run.
+    /// Why a tool may not run against `target`, or `None` when it may.
+    pub fn refused_target(
+        &self,
+        tool_id: &str,
+        target: &str,
+        scope: &ScopePolicy,
+    ) -> Option<String> {
+        // Looking up a name involves no port, so any port of that host in the scope is enough.
+        let only_the_name = self
+            .get(tool_id)
+            .is_some_and(|skill| skill.target_kind == SkillTargetKind::Domain);
+        if only_the_name && ScopeEnforcer::check_dns_host(scope, target) {
+            return None;
+        }
+        // `*.example.com` doesn't cover `example.com`, but asking others for the names below it is
+        // about exactly what is in scope, and sends nothing to it.
+        let asks_others = self.get(tool_id).is_some_and(|skill| skill.asks_public_sites);
+        if asks_others && ScopeEnforcer::check_dns_host(scope, &format!("any-name.{target}")) {
+            return None;
+        }
+        let decision = ScopeEnforcer::check_target(scope, target);
+        (!decision.allowed).then_some(decision.reason)
+    }
+
+    /// Checks the target against the scope and builds a command line for it. A login never becomes
+    /// part of it: the command reads the header from its environment.
     pub fn build_command(
         &self,
         tool_id: &str,
         raw_target: &str,
+        options: &BTreeMap<String, Value>,
         scope: &ScopePolicy,
-        use_auth_env: bool,
+        with_login: bool,
     ) -> Result<BuiltToolCommand, SkillError> {
         let manifest = self
             .get(tool_id)
             .ok_or_else(|| SkillError::UnknownTool(tool_id.to_string()))?;
-
-        let target = raw_target.trim();
-        if target.is_empty() || target.chars().any(char::is_whitespace) {
-            return Err(SkillError::InvalidTarget(
-                "Enter a single valid target host, domain, CIDR, or URL.".into(),
-            ));
+        let target = normalize_target(manifest.target_kind, raw_target)?;
+        let shown = target.replace("FUZZ", "index");
+        if let Some(reason) = self.refused_target(tool_id, &shown, scope) {
+            return Err(SkillError::ScopeDenied(reason));
+        }
+        if manifest.asks_public_sites && scope.passive_recon_allowlist.is_empty() {
+            return Err(SkillError::Unavailable(format!(
+                "{} asks public websites what they know about a domain. Turn on Public lookup sites in Scope & rules to use it.",
+                manifest.name
+            )));
+        }
+        if with_login && !manifest.supports_auth_env {
+            return Err(SkillError::InvalidOption(format!(
+                "{} can't sign in. Run it without a login.",
+                manifest.name
+            )));
+        }
+        if let Some(unknown) = options
+            .keys()
+            .find(|name| !manifest.options.iter().any(|option| option.name == **name))
+        {
+            let known: Vec<&str> = manifest.options.iter().map(|o| o.name.as_str()).collect();
+            return Err(SkillError::InvalidOption(format!(
+                "{} has no option {unknown}. It has: {}.",
+                manifest.name,
+                if known.is_empty() { "none".into() } else { known.join(", ") }
+            )));
         }
 
-        // Check normalized target against Scope Policy before building any command.
-        let check_target = target.replace("FUZZ", "index");
-        let decision = ScopeEnforcer::check_target(scope, &check_target);
-        if !decision.allowed {
-            return Err(SkillError::ScopeDenied(decision.reason));
-        }
-
+        let is_nmap = manifest.output_format == SkillOutputFormat::NmapXml;
+        let pinned = is_nmap.then(|| split_nmap_host_port(&target)).flatten();
+        let host = pinned.as_ref().map_or(target.as_str(), |(host, _)| host);
         let rate = scope.max_requests_per_sec.max(1).to_string();
-        let mut parts: Vec<String> = Vec::with_capacity(manifest.command_args.len() + 4);
-        parts.push(manifest.binary.clone());
-
-        // For nmap targeting a port-pinned host:port / IP:port (such as a Practice Lab),
-        // split into `-p <port>` + `<host>` so port-pinned scopes validate and scan cleanly.
-        let nmap_pinned = if manifest.id == "nmap" {
-            split_nmap_host_port(target)
-        } else {
-            None
+        let quoted = |arg: &str| {
+            if arg.contains("{target}") {
+                posix_single_quote(&arg.replace("{target}", host))
+            } else if arg.starts_with('$') {
+                format!("\"{arg}\"")
+            } else {
+                arg.replace("{rate}", &rate)
+            }
         };
 
-        let mut skip_next = false;
-        for arg in &manifest.command_args {
-            if skip_next {
-                skip_next = false;
+        let mut tier = manifest.default_risk_tier;
+        let mut parts = vec![manifest.binary.clone()];
+        // The target comes last for Nmap, after every option.
+        let (last, fixed): (Vec<&String>, Vec<&String>) =
+            manifest.command_args.iter().partition(|arg| *arg == "{target}" && is_nmap);
+        parts.extend(fixed.into_iter().map(|arg| quoted(arg)));
+        if is_nmap && host.parse::<ipnet::IpNet>().is_err() {
+            // Its own check for a live host uses ports the scope may not include, and a host that
+            // doesn't answer there would be skipped.
+            parts.push("-Pn".into());
+        }
+        for option in &manifest.options {
+            let given = options.get(&option.name).filter(|value| !value.is_null());
+            if let (OptionKind::Ports, Some((_, port))) = (option.kind, &pinned) {
+                if given.is_some() {
+                    return Err(SkillError::InvalidOption(format!(
+                        "The target already names port {port}, so ports can't be given too."
+                    )));
+                }
+                parts.extend(["-p".to_string(), port.to_string()]);
                 continue;
             }
-            if let Some((ref host_only, port)) = nmap_pinned {
-                if arg == "--top-ports" {
-                    parts.push("-p".to_string());
-                    parts.push(port.to_string());
-                    skip_next = true;
-                    continue;
+            let value = match given {
+                Some(value) => Some(plain(option, value)?),
+                None => option.default.clone(),
+            };
+            match value {
+                Some(value) => {
+                    let (args, raised) = option_args(option, &value, scope, &target)?;
+                    tier = raised.map_or(tier, |raised| tier.max(raised));
+                    parts.extend(args.iter().map(|arg| quoted(arg)));
                 }
-                if arg == "{target}" {
-                    parts.push(posix_single_quote(host_only));
-                    continue;
-                }
-            }
-            let expanded = arg
-                .replace("{target}", target)
-                .replace("{rate}", &rate);
-            if arg == "{target}" || arg.contains("{target}") {
-                parts.push(posix_single_quote(&expanded));
-            } else {
-                parts.push(expanded);
+                None => parts.extend(option.otherwise.iter().map(|arg| quoted(arg))),
             }
         }
-
-        let mut uses_auth_env = false;
-        if use_auth_env && manifest.supports_auth_env {
-            if let Some(ref flag) = manifest.auth_header_flag {
-                parts.push(flag.clone());
-                // Double-quoted shell env variable reference; value comes from ephemeral 0600 file.
-                parts.push("\"$RIFT_AUTH_HEADER\"".to_string());
-                uses_auth_env = true;
-            }
+        parts.extend(last.into_iter().map(|arg| quoted(arg)));
+        if let (true, Some(flag)) = (with_login, &manifest.auth_header_flag) {
+            parts.push(flag.clone());
+            parts.push(format!("\"${LOGIN_HEADER_VAR}\""));
+        }
+        let mut command = parts.join(" ");
+        if manifest.target_on_stdin {
+            command = format!("echo {} | {command}", posix_single_quote(&target));
         }
 
+        let excluded_path = manifest
+            .picks_paths
+            .then(|| {
+                let start = target.split("FUZZ").next().unwrap_or(&target);
+                could_reach_excluded_path(scope, start)
+            })
+            .flatten();
         Ok(BuiltToolCommand {
             tool_id: manifest.id.clone(),
-            tier: manifest.default_risk_tier,
-            target_display: check_target,
-            command: parts.join(" "),
-            output_format: manifest.output_format,
-            uses_auth_env,
+            tier,
+            target_display: shown,
+            target,
+            command,
+            excluded_path,
         })
     }
+}
+
+/// Brings what someone typed or a model wrote into the form a tool expects.
+fn normalize_target(kind: SkillTargetKind, raw: &str) -> Result<String, SkillError> {
+    let target = raw.trim().trim_start_matches("*.");
+    if target.is_empty() || target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(SkillError::InvalidTarget(
+            "Give one target: a host, a domain, an address range or a URL.".into(),
+        ));
+    }
+    if target.starts_with('-') {
+        return Err(SkillError::InvalidTarget("A target can't start with a dash.".into()));
+    }
+    let without_scheme = target
+        .strip_prefix("https://")
+        .or_else(|| target.strip_prefix("http://"));
+    let bare = without_scheme.unwrap_or(target);
+    let as_url = || {
+        if without_scheme.is_some() {
+            target.to_string()
+        } else {
+            format!("http://{target}")
+        }
+    };
+    Ok(match kind {
+        SkillTargetKind::HostOrUrl => as_url(),
+        SkillTargetKind::UrlWithFuzzMarker if target.contains("FUZZ") => {
+            let url = as_url();
+            let after_host = url.splitn(4, '/').nth(3).unwrap_or_default();
+            if url.matches("FUZZ").count() != 1 || !after_host.contains("FUZZ") {
+                return Err(SkillError::InvalidTarget(
+                    "FUZZ marks the one place that is filled in, and has to come after the host."
+                        .into(),
+                ));
+            }
+            url
+        }
+        SkillTargetKind::UrlWithFuzzMarker => {
+            format!("{}/FUZZ", as_url().trim_end_matches('/'))
+        }
+        SkillTargetKind::HostOrCidr => {
+            if target.parse::<ipnet::IpNet>().is_ok() {
+                target.to_string()
+            } else {
+                bare.split('/').next().unwrap_or(bare).to_string()
+            }
+        }
+        SkillTargetKind::Domain => {
+            let host = bare.split('/').next().unwrap_or(bare);
+            host.split(':').next().unwrap_or(host).to_string()
+        }
+    })
+}
+
+/// An option's value as text, whatever JSON type a model used for it.
+fn plain(option: &SkillOption, value: &Value) -> Result<String, SkillError> {
+    match value {
+        Value::String(text) => Ok(text.trim().to_string()),
+        Value::Number(number) => Ok(number.to_string()),
+        Value::Bool(on) => Ok(on.to_string()),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| plain(option, item))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|items| items.join(",")),
+        _ => Err(SkillError::InvalidOption(format!(
+            "{} needs a plain value.",
+            option.name
+        ))),
+    }
+}
+
+/// Checks a value and turns it into arguments. Every kind only lets characters through that mean
+/// nothing to a shell.
+fn option_args(
+    option: &SkillOption,
+    value: &str,
+    scope: &ScopePolicy,
+    target: &str,
+) -> Result<(Vec<String>, Option<CapabilityTier>), SkillError> {
+    let refuse = |why: String| Err(SkillError::InvalidOption(format!("{}: {why}", option.name)));
+    let parts = || value.split(',').map(str::trim);
+    let words = |extra: &str| {
+        parts().all(|word| {
+            !word.is_empty()
+                && !word.starts_with('-')
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+        })
+    };
+    match option.kind {
+        OptionKind::Switch => {
+            return match value {
+                "true" => Ok((option.args.clone(), None)),
+                "false" => Ok((Vec::new(), None)),
+                _ => refuse("true or false.".into()),
+            };
+        }
+        OptionKind::Choice => {
+            return match option.choices.iter().find(|choice| choice.value == value) {
+                Some(choice) => Ok((choice.args.clone(), choice.tier)),
+                None => {
+                    let known: Vec<&str> =
+                        option.choices.iter().map(|c| c.value.as_str()).collect();
+                    refuse(format!("one of {}.", known.join(", ")))
+                }
+            };
+        }
+        OptionKind::Number => {
+            if !value
+                .parse::<u64>()
+                .is_ok_and(|n| (option.min..=option.max).contains(&n))
+            {
+                return refuse(format!("a number from {} to {}.", option.min, option.max));
+            }
+        }
+        OptionKind::Ports => {
+            let port = |text: &str| text.parse::<u16>().is_ok_and(|port| port > 0);
+            let fine = parts().all(|part| match part.split_once('-') {
+                Some((from, to)) => port(from) && port(to),
+                None => port(part),
+            });
+            if !fine {
+                return refuse("ports like 80,443 or 8000-8100.".into());
+            }
+        }
+        OptionKind::Words => {
+            if !words("_-.") {
+                return refuse("names separated by commas.".into());
+            }
+            if let Some(unknown) = parts()
+                .find(|word| !option.allowed.is_empty() && !option.allowed.iter().any(|a| a == word))
+            {
+                return refuse(format!(
+                    "{unknown} isn't possible. Possible: {}.",
+                    option.allowed.join(", ")
+                ));
+            }
+        }
+        OptionKind::Paths => {
+            if !words("/_-.~") || !parts().all(|path| path.starts_with('/')) {
+                return refuse("paths like /login,/api/users.".into());
+            }
+            let base = target.trim_end_matches('/');
+            for path in parts() {
+                let decision = ScopeEnforcer::check_target(scope, &format!("{base}{path}"));
+                if !decision.allowed {
+                    return Err(SkillError::ScopeDenied(decision.reason));
+                }
+            }
+        }
+    }
+    let value = parts().collect::<Vec<_>>().join(",");
+    let args = option.args.iter().map(|arg| arg.replace("{value}", &value)).collect();
+    Ok((args, None))
 }
 
 /// Splits a port-pinned `host:port`, `IPv4:port`, or `[IPv6]:port` for `nmap -p <port> <host>`.
@@ -282,6 +563,13 @@ pub fn posix_single_quote(value: &str) -> String {
     out
 }
 
+/// `results.csv` in a command is a file, not a host. Whatever this gets wrong, the container's
+/// firewall still decides by address.
+const FILE_ENDINGS: [&str; 24] = [
+    "txt", "json", "jsonl", "xml", "yaml", "yml", "csv", "log", "html", "htm", "js", "css", "php",
+    "sh", "py", "conf", "pcap", "gz", "tar", "sql", "key", "pem", "out", "tmp",
+];
+
 /// Best-effort target token extractor used to re-validate edited commands inside the
 /// Permission Gate before dispatch. Splits on whitespace and shell command delimiters
 /// so chained commands (`;curl`, `&&`, `|`, `$(...)`), URLs, bare IPv4/IPv6 literals,
@@ -296,7 +584,7 @@ pub fn extract_command_targets(command: &str) -> Vec<String> {
             )
     }) {
         let tok = raw_tok.trim();
-        if tok.is_empty() || tok.starts_with('-') || tok.starts_with('$') || tok.starts_with('/') {
+        if tok.is_empty() || tok.starts_with(['-', '$', '/', '.']) {
             continue;
         }
         // Strip leading `user@` or `key=` prefixes (e.g. `URL=http://evil.com`).
@@ -355,12 +643,9 @@ pub fn extract_command_targets(command: &str) -> Vec<String> {
             }
         }
         if cleaned.contains('.')
-            && !cleaned.ends_with(".txt")
-            && !cleaned.ends_with(".json")
-            && !cleaned.ends_with(".jsonl")
-            && !cleaned.ends_with(".xml")
-            && !cleaned.ends_with(".yaml")
-            && !cleaned.ends_with(".yml")
+            && !cleaned
+                .rsplit_once('.')
+                .is_some_and(|(_, ending)| FILE_ENDINGS.contains(&ending))
         {
             let host_only = cleaned.split('/').next().unwrap_or(cleaned);
             // Ignore obvious numeric decimals such as `1.5`, while catching dotted IPv4/hosts.
@@ -379,6 +664,7 @@ pub fn extract_command_targets(command: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn posix_quoting_blocks_shell_metacharacter_escape() {
@@ -386,97 +672,107 @@ mod tests {
         assert_eq!(quoted, "'api.test'\\''; id; echo '\\'''");
     }
 
-    #[test]
-    fn build_command_enforces_scope_and_never_embeds_secrets() {
-        let mut skills = BTreeMap::new();
-        skills.insert(
-            "httpx".into(),
-            (
-                SkillManifest {
-                    id: "httpx".into(),
-                    name: "httpx".into(),
-                    binary: "httpx".into(),
-                    version_args: vec!["-version".into()],
-                    category: "Discovery".into(),
-                    default_risk_tier: CapabilityTier::Tier1Discovery,
-                    output_format: SkillOutputFormat::HttpxJsonl,
-                    target_kind: SkillTargetKind::HostOrUrl,
-                    summary: "HTTP probing".into(),
-                    description: "Probes live HTTP endpoints".into(),
-                    default_rate_flag: Some("-rl".into()),
-                    supports_auth_env: true,
-                    auth_header_flag: Some("-H".into()),
-                    command_args: vec!["-u".into(), "{target}".into(), "-json".into(), "-rl".into(), "{rate}".into()],
-                },
-                String::new(),
-            ),
-        );
-        let reg = SkillRegistry { skills };
-        let scope = ScopePolicy {
-            allowed_targets: vec!["juice-shop:3000".into()],
+    /// The tools as they ship, because their files decide what a command can become.
+    fn shipped() -> SkillRegistry {
+        SkillRegistry::load_from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills"))
+            .expect("the shipped tools load")
+    }
+
+    fn lab() -> ScopePolicy {
+        ScopePolicy {
+            allowed_targets: vec!["juice-shop:3000".into(), "*.shop.example".into()],
+            excluded_targets: vec!["/admin/delete/*".into()],
             ..ScopePolicy::default()
-        };
+        }
+    }
 
-        let err = reg.build_command("httpx", "https://evil.example.com", &scope, false);
-        assert!(matches!(err, Err(SkillError::ScopeDenied(_))));
-
-        let ok = reg
-            .build_command("httpx", "http://juice-shop:3000", &scope, true)
-            .expect("in-scope");
-        assert!(ok.uses_auth_env);
-        assert!(ok.command.contains("\"$RIFT_AUTH_HEADER\""));
+    fn build(
+        tool: &str,
+        target: &str,
+        options: serde_json::Value,
+    ) -> Result<BuiltToolCommand, SkillError> {
+        let options = serde_json::from_value(options).unwrap();
+        shipped().build_command(tool, target, &options, &lab(), false)
     }
 
     #[test]
-    fn nmap_port_pinned_target_uses_exact_port_and_stays_in_scope() {
-        let mut skills = BTreeMap::new();
-        skills.insert(
-            "nmap".into(),
-            (
-                SkillManifest {
-                    id: "nmap".into(),
-                    name: "Nmap".into(),
-                    binary: "nmap".into(),
-                    version_args: vec!["--version".into()],
-                    category: "Discovery".into(),
-                    default_risk_tier: CapabilityTier::Tier1Discovery,
-                    output_format: SkillOutputFormat::NmapXml,
-                    target_kind: SkillTargetKind::HostOrCidr,
-                    summary: "Port scan".into(),
-                    description: "Scans ports".into(),
-                    default_rate_flag: None,
-                    supports_auth_env: false,
-                    auth_header_flag: None,
-                    command_args: vec![
-                        "-sT".into(),
-                        "-sV".into(),
-                        "--top-ports".into(),
-                        "100".into(),
-                        "--max-rate".into(),
-                        "{rate}".into(),
-                        "-oX".into(),
-                        "-".into(),
-                        "{target}".into(),
-                    ],
-                },
-                String::new(),
-            ),
-        );
-        let reg = SkillRegistry { skills };
-        let scope = ScopePolicy {
-            allowed_targets: vec!["juice-shop:3000".into()],
-            ..ScopePolicy::default()
-        };
+    fn commands_stay_in_scope_and_never_contain_a_login() {
+        let none = BTreeMap::new();
+        let tools = shipped();
+        for tool in tools.list() {
+            let outside = tools.build_command(&tool.id, "evil.example", &none, &lab(), false);
+            assert!(matches!(outside, Err(SkillError::ScopeDenied(_))), "{}", tool.id);
+        }
+        let signed_in = tools
+            .build_command("httpx", "juice-shop:3000", &none, &lab(), true)
+            .unwrap();
+        assert!(signed_in.command.contains("\"$RIFT_AUTH_HEADER\""));
+        assert!(matches!(
+            tools.build_command("nmap", "juice-shop:3000", &none, &lab(), true),
+            Err(SkillError::InvalidOption(_))
+        ));
+    }
 
-        let built = reg
-            .build_command("nmap", "juice-shop:3000", &scope, false)
-            .expect("port-pinned lab target should pass scope");
+    #[test]
+    fn nmap_scans_exactly_the_port_a_target_names() {
+        let built = build("nmap", "http://juice-shop:3000/", json!({})).unwrap();
         assert!(built.command.contains("-p 3000"));
         assert!(!built.command.contains("--top-ports"));
         assert!(built.command.ends_with("'juice-shop'"));
+        assert!(matches!(
+            build("nmap", "juice-shop:8080", json!({})),
+            Err(SkillError::ScopeDenied(_))
+        ));
+        assert!(build("nmap", "juice-shop:3000", json!({ "ports": "1-65535" })).is_err());
+    }
 
-        let wrong_port = reg.build_command("nmap", "juice-shop:8080", &scope, false);
-        assert!(matches!(wrong_port, Err(SkillError::ScopeDenied(_))));
+    #[test]
+    fn options_cannot_add_a_target_or_a_second_command() {
+        let host = "www.shop.example";
+        let bad = [
+            ("nmap", json!({ "ports": "80 evil.example" })),
+            ("nmap", json!({ "ports": "80;curl evil.example" })),
+            ("nmap", json!({ "scripts": "../evil" })),
+            ("nmap", json!({ "iL": "/etc/hosts" })),
+            ("httpx", json!({ "paths": "@evil.example" })),
+            ("httpx", json!({ "paths": "/a -u http://evil.example" })),
+            ("httpx", json!({ "paths": "/$(id)" })),
+            ("httpx", json!({ "paths": "/admin/delete/1" })),
+            ("nuclei", json!({ "tags": "cve,-u,evil.example" })),
+            ("nuclei", json!({ "severity": "high -u evil.example" })),
+            ("ffuf", json!({ "wordlist": "/etc/passwd" })),
+            ("ffuf", json!({ "extensions": ".php -x http://evil.example" })),
+        ];
+        for (tool, options) in bad {
+            assert!(build(tool, host, options.clone()).is_err(), "{tool} {options}");
+        }
+        for target in ["www.shop.example;id", "-iL", "a b"] {
+            let built = build("httpx", target, json!({}));
+            assert!(built.is_err(), "{target}");
+        }
+    }
+
+    #[test]
+    fn subfinder_asks_about_a_wildcard_only_when_allowed_to() {
+        let mut scope = lab();
+        let ask = |scope: &ScopePolicy, domain: &str| {
+            shipped().build_command("subfinder", domain, &BTreeMap::new(), scope, false)
+        };
+        assert!(matches!(ask(&scope, "*.shop.example"), Err(SkillError::Unavailable(_))));
+        scope.passive_recon_allowlist = vec!["crt.sh".into()];
+        assert!(ask(&scope, "*.shop.example").unwrap().command.contains("'shop.example'"));
+        assert!(matches!(ask(&scope, "example"), Err(SkillError::ScopeDenied(_))));
+        assert!(matches!(ask(&scope, "crt.sh"), Err(SkillError::ScopeDenied(_))));
+    }
+
+    #[test]
+    fn riskier_choices_and_excluded_paths_are_noticed() {
+        let host = "www.shop.example";
+        let vuln = build("nmap", host, json!({ "scripts": "vuln" })).unwrap();
+        assert_eq!(vuln.tier, CapabilityTier::Tier3HighImpact);
+        assert!(build("ffuf", host, json!({})).unwrap().excluded_path.is_some());
+        let elsewhere = build("ffuf", "www.shop.example/img/FUZZ", json!({})).unwrap();
+        assert!(elsewhere.excluded_path.is_none());
     }
 
     #[test]
@@ -489,5 +785,6 @@ mod tests {
         assert!(found.contains(&"192.168.1.9".to_string()));
         assert!(found.contains(&"evil.example".to_string()));
         assert!(!found.contains(&"1.5".to_string()));
+        assert!(extract_command_targets("sort results.csv | tee sorted.csv").is_empty());
     }
 }

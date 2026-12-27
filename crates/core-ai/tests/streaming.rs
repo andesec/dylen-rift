@@ -371,6 +371,7 @@ async fn a_whole_answer_arrives_and_goes_back_unchanged() {
                 content: "found it".into(),
                 is_error: false,
                 summary: "Found it".into(),
+                run: None,
             }],
         });
         run(&server, format, &chat).await.0.unwrap();
@@ -643,6 +644,7 @@ fn leaky() -> ChatRequest {
             content: format!("{encoded} password={PASSWORD}"),
             is_error: true,
             summary: "Read it".into(),
+            run: None,
         }],
     });
     chat

@@ -1,11 +1,13 @@
 mod dns_scope;
 mod firewall;
 mod pty;
+mod run;
 mod workspace;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use core_domain::{
     MAX_RPC_FRAME_BYTES, RpcEnvelope, RunnerRequest, RunnerResponse, ScopePolicy,
@@ -14,26 +16,92 @@ use core_domain::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 
-struct RunnerState {
-    policies: HashMap<String, Arc<RwLock<ScopePolicy>>>,
-    dns_servers: HashMap<String, (SocketAddr, tokio::task::JoinHandle<()>)>,
+/// How often the testing hours are looked at.
+const HOURS_CHECK: Duration = Duration::from_secs(10);
+
+/// What is enforced for one engagement.
+struct Scope {
+    policy: Arc<RwLock<ScopePolicy>>,
+    dns_addr: SocketAddr,
+    /// Addresses the scoped DNS service allowed under the current policy.
+    looked_up: Arc<Mutex<Vec<IpAddr>>>,
+    dedicated: bool,
+    /// Whether the rules that are loaded let anything out.
+    open: bool,
+    dns: tokio::task::JoinHandle<()>,
 }
 
-impl RunnerState {
-    fn new() -> Self {
-        Self {
-            policies: HashMap::new(),
-            dns_servers: HashMap::new(),
-        }
+impl Scope {
+    async fn start(slug: &str, policy: ScopePolicy, dedicated: bool) -> std::io::Result<Self> {
+        let policy = Arc::new(RwLock::new(policy));
+        let looked_up: Arc<Mutex<Vec<IpAddr>>> = Arc::default();
+        let (slug, for_dns, seen) = (slug.to_string(), policy.clone(), looked_up.clone());
+        let allow = move |ip: IpAddr| {
+            let pinned = for_dns
+                .try_read()
+                .map(|p| firewall::is_ip_strictly_port_pinned(&p, ip))
+                .unwrap_or(true);
+            if !pinned {
+                if let Ok(mut seen) = seen.lock() {
+                    if !seen.contains(&ip) {
+                        seen.push(ip);
+                    }
+                }
+                firewall::add_dynamic_allowed_ip(&slug, ip);
+            }
+        };
+        let any_port = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let (dns_addr, dns) =
+            dns_scope::spawn_scoped_dns_forwarder(any_port, policy.clone(), Arc::new(allow)).await?;
+        Ok(Self {
+            policy,
+            dns_addr,
+            looked_up,
+            dedicated,
+            open: false,
+            dns,
+        })
     }
 
-    fn teardown_scope(&mut self, slug: &str) {
-        self.policies.remove(slug);
-        if let Some((_, handle)) = self.dns_servers.remove(slug) {
-            handle.abort();
-        }
-        firewall::remove_container_firewall(slug);
+    async fn load(&mut self, slug: &str) -> Result<usize, firewall::FirewallError> {
+        let policy = self.policy.read().await.clone();
+        let looked_up = self.looked_up.lock().map(|l| l.clone()).unwrap_or_default();
+        let open = policy.testing_hours.is_open(chrono::Utc::now());
+        let loaded = firewall::apply_container_firewall(
+            slug,
+            &policy,
+            self.dedicated,
+            self.dns_addr.port(),
+            &looked_up,
+        )?;
+        self.open = open;
+        Ok(loaded)
     }
+}
+
+type Scopes = Arc<tokio::sync::Mutex<HashMap<String, Scope>>>;
+
+/// Closes and opens the firewall when testing hours end and start, also for typed commands.
+async fn keep_hours(scopes: Scopes) {
+    let mut tick = tokio::time::interval(HOURS_CHECK);
+    loop {
+        tick.tick().await;
+        for (slug, scope) in scopes.lock().await.iter_mut() {
+            let open = scope.policy.read().await.testing_hours.is_open(chrono::Utc::now());
+            if open != scope.open {
+                if let Err(err) = scope.load(slug).await {
+                    tracing::error!("could not follow the testing hours: {err}");
+                }
+            }
+        }
+    }
+}
+
+async fn remove_scope(scopes: &Scopes, slug: &str) {
+    if let Some(scope) = scopes.lock().await.remove(slug) {
+        scope.dns.abort();
+    }
+    firewall::remove_container_firewall(slug);
 }
 
 #[tokio::main]
@@ -49,6 +117,12 @@ async fn main() {
         "serve-stdio" => {
             if let Err(err) = run_stdio_rpc().await {
                 eprintln!("rift-runner rpc exited: {err}");
+                std::process::exit(1);
+            }
+        }
+        "run-command" => {
+            if let Err(err) = run::run_command().await {
+                eprintln!("rift-runner run-command exited: {err}");
                 std::process::exit(1);
             }
         }
@@ -83,12 +157,30 @@ async fn run_container_init() {
         let _ = workspace::ensure_workspaces_root();
     }
 
-    // Stay alive cleanly as the container's lightweight supervisor until stopped.
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+    #[cfg(target_os = "linux")]
+    if let Err(err) = supervise().await {
+        eprintln!("rift-runner init failed: {err}");
+        std::process::exit(1);
+    }
+}
+
+/// Keeps the container alive until it is stopped. As its first process it inherits every program
+/// whose parent is gone, and has to clear away the ones that end.
+#[cfg(target_os = "linux")]
+async fn supervise() -> std::io::Result<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut ended = signal(SignalKind::child())?;
+    let mut stop = signal(SignalKind::terminate())?;
     loop {
         tokio::select! {
-            _ = interval.tick() => {}
-            _ = tokio::signal::ctrl_c() => break,
+            _ = ended.recv() => {
+                // SAFETY: only collects processes that have already ended. This process starts
+                // none itself, so nothing else waits for them.
+                while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
+            }
+            _ = stop.recv() => return Ok(()),
+            _ = tokio::signal::ctrl_c() => return Ok(()),
         }
     }
 }
@@ -96,7 +188,8 @@ async fn run_container_init() {
 async fn run_stdio_rpc() -> std::io::Result<()> {
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let mut state = RunnerState::new();
+    let scopes = Scopes::default();
+    tokio::spawn(keep_hours(scopes.clone()));
 
     loop {
         let mut len_buf = [0u8; 4];
@@ -137,7 +230,7 @@ async fn run_stdio_rpc() -> std::io::Result<()> {
             }
         };
 
-        let response = handle_request(&mut state, envelope.payload).await;
+        let response = handle_request(&scopes, envelope.payload).await;
         let out_env = RpcEnvelope {
             id: envelope.id,
             payload: response,
@@ -158,7 +251,7 @@ async fn write_frame(
     stdout.flush().await
 }
 
-async fn handle_request(state: &mut RunnerState, req: RunnerRequest) -> RunnerResponse {
+async fn handle_request(scopes: &Scopes, req: RunnerRequest) -> RunnerResponse {
     match req {
         RunnerRequest::Ping => RunnerResponse::Pong {
             runner_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -176,7 +269,7 @@ async fn handle_request(state: &mut RunnerState, req: RunnerRequest) -> RunnerRe
         }
 
         RunnerRequest::RemoveWorkspace { engagement_slug } => {
-            state.teardown_scope(&engagement_slug);
+            remove_scope(scopes, &engagement_slug).await;
             match workspace::remove_engagement_workspace(&engagement_slug) {
                 Ok(()) => RunnerResponse::WorkspaceRemoved { engagement_slug },
                 Err(err) => RunnerResponse::Error {
@@ -193,7 +286,7 @@ async fn handle_request(state: &mut RunnerState, req: RunnerRequest) -> RunnerRe
                     message: err.to_string(),
                 };
             }
-            state.teardown_scope(&engagement_slug);
+            remove_scope(scopes, &engagement_slug).await;
             RunnerResponse::ScopeRemoved { engagement_slug }
         }
 
@@ -209,43 +302,22 @@ async fn handle_request(state: &mut RunnerState, req: RunnerRequest) -> RunnerRe
                 };
             }
 
-            let policy_lock = if let Some(existing) = state.policies.get(&engagement_slug) {
-                *existing.write().await = scope.clone();
-                Arc::clone(existing)
+            let mut scopes = scopes.lock().await;
+            if let Some(known) = scopes.get_mut(&engagement_slug) {
+                let mut policy = known.policy.write().await;
+                if !policy.same_reach(&scope) {
+                    // They were allowed for names that may be out of scope now.
+                    if let Ok(mut looked_up) = known.looked_up.lock() {
+                        looked_up.clear();
+                    }
+                }
+                *policy = scope;
+                drop(policy);
+                known.dedicated = dedicated_container;
             } else {
-                let lock = Arc::new(RwLock::new(scope.clone()));
-                state
-                    .policies
-                    .insert(engagement_slug.clone(), Arc::clone(&lock));
-                lock
-            };
-
-            let dns_addr = if let Some((addr, _)) = state.dns_servers.get(&engagement_slug) {
-                *addr
-            } else {
-                let slug_for_cb = engagement_slug.clone();
-                let policy_for_cb = Arc::clone(&policy_lock);
-                let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-                match dns_scope::spawn_scoped_dns_forwarder(
-                    bind,
-                    policy_lock,
-                    Arc::new(move |ip| {
-                        let skip = policy_for_cb
-                            .try_read()
-                            .map(|p| firewall::is_ip_strictly_port_pinned(&p, ip))
-                            .unwrap_or(true);
-                        if !skip {
-                            firewall::add_dynamic_allowed_ip(&slug_for_cb, ip);
-                        }
-                    }),
-                )
-                .await
-                {
-                    Ok((addr, handle)) => {
-                        state
-                            .dns_servers
-                            .insert(engagement_slug.clone(), (addr, handle));
-                        addr
+                match Scope::start(&engagement_slug, scope, dedicated_container).await {
+                    Ok(started) => {
+                        scopes.insert(engagement_slug.clone(), started);
                     }
                     Err(err) => {
                         return RunnerResponse::Error {
@@ -254,18 +326,14 @@ async fn handle_request(state: &mut RunnerState, req: RunnerRequest) -> RunnerRe
                         };
                     }
                 }
+            }
+            let Some(known) = scopes.get_mut(&engagement_slug) else {
+                unreachable!("it was just added");
             };
-
-            match firewall::apply_container_firewall(
-                &engagement_slug,
-                &scope,
-                dedicated_container,
-                dns_addr.port(),
-            )
-            {
+            match known.load(&engagement_slug).await {
                 Ok(allowed_cidrs_loaded) => RunnerResponse::ScopeApplied {
                     engagement_slug,
-                    dns_listen_addr: dns_addr.to_string(),
+                    dns_listen_addr: known.dns_addr.to_string(),
                     allowed_cidrs_loaded,
                 },
                 Err(err) => RunnerResponse::Error {
@@ -279,10 +347,9 @@ async fn handle_request(state: &mut RunnerState, req: RunnerRequest) -> RunnerRe
             engagement_slug,
             dedicated_container,
         } => {
-            let policy = if let Some(lock) = state.policies.get(&engagement_slug) {
-                lock.read().await.clone()
-            } else {
-                ScopePolicy::default()
+            let policy = match scopes.lock().await.get(&engagement_slug) {
+                Some(scope) => scope.policy.read().await.clone(),
+                None => ScopePolicy::default(),
             };
             let report =
                 firewall::run_fail_closed_self_test(&engagement_slug, &policy, dedicated_container);

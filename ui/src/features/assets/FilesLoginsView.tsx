@@ -25,6 +25,15 @@ import type {
   VaultSecretMeta,
 } from "../../lib/types";
 
+/** What a saved login is, because each is sent to a target in its own way. */
+const LOGIN_KINDS = {
+  target_login: { label: "Password", ask: "Password", shown: "Password" },
+  api_token: { label: "Token", ask: "Token, without “Bearer”", shown: "Token" },
+  session_cookie: { label: "Cookie", ask: "Cookie, such as session=…", shown: "Cookie" },
+} as const;
+
+type LoginKind = keyof typeof LOGIN_KINDS;
+
 interface FilesLoginsViewProps {
   engagement: Engagement;
   containerRunning: boolean;
@@ -87,6 +96,7 @@ export function FilesLoginsView({
 
   const [newLabel, setNewLabel] = useState("");
   const [newUsername, setNewUsername] = useState("");
+  const [newKind, setNewKind] = useState<LoginKind>("target_login");
   const [newSecret, setNewSecret] = useState("");
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -125,7 +135,7 @@ export function FilesLoginsView({
         label: newLabel.trim(),
         username: newUsername.trim(),
         secret: newSecret,
-        kind: "target_login",
+        kind: newKind,
         notes: "",
       });
       setNewLabel("");
@@ -331,15 +341,32 @@ export function FilesLoginsView({
                   onChange={(e) => setNewUsername(e.target.value)}
                   aria-label="Username"
                 />
+                <select
+                  className="field-select"
+                  value={newKind}
+                  onChange={(e) => setNewKind(e.target.value as LoginKind)}
+                  aria-label="What it is"
+                >
+                  {(Object.keys(LOGIN_KINDS) as LoginKind[]).map((kind) => (
+                    <option key={kind} value={kind}>
+                      {LOGIN_KINDS[kind].label}
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="password"
                   className="field-in"
-                  placeholder="Password or token"
+                  placeholder={LOGIN_KINDS[newKind].ask}
                   value={newSecret}
                   onChange={(e) => setNewSecret(e.target.value)}
-                  aria-label="Password or token"
+                  aria-label={LOGIN_KINDS[newKind].label}
                 />
                 <ShortSecretHint secret={newSecret} />
+                <p className="hint">
+                  {newKind === "target_login"
+                    ? "Tools can’t sign in with a password. Save a token or cookie for that."
+                    : "Tools and the agent can send it with their requests. The agent asks you first."}
+                </p>
                 <button
                   type="submit"
                   className="pbtn pbtn-primary"
@@ -371,7 +398,9 @@ export function FilesLoginsView({
                       <Key size={16} />
                       <div className="drow-main">
                         <div className="drow-name">{sec.label}</div>
-                        <div className="drow-sub">{sec.username || "Token or API key"}</div>
+                        <div className="drow-sub">{[sec.kind in LOGIN_KINDS ? LOGIN_KINDS[sec.kind as LoginKind].shown : null, sec.username]
+                            .filter(Boolean)
+                            .join(" · ")}</div>
                         {shown && <div className="secret-reveal">{revealed[sec.id]}</div>}
                       </div>
                     </div>

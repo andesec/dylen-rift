@@ -139,6 +139,7 @@ pub fn import_openapi_spec(
             sort_order: base_sort_order + 1,
             notes: String::new(),
             last_block_id: None,
+            settled_by_user: false,
             updated_at: Utc::now(),
         }]
     };

@@ -6,9 +6,61 @@ category = "Active Checks"
 default_risk_tier = "tier2_active_scan"
 output_format = "ffuf_json"
 target_kind = "url_with_fuzz_marker"
-summary = "Rate-limited endpoint & path discovery"
-description = "Checks candidate paths against an authorized target URL using a user-supplied wordlist stored in the isolated workspace."
-default_rate_flag = "-rate"
+summary = "Pages and paths nothing links to"
+description = "Tries the words of a list in one place of a web address, and records the ones that answer differently."
 supports_auth_env = true
 auth_header_flag = "-H"
-command_args = ["-u", "{target}", "-w", "uploads/wordlist.txt", "-rate", "{rate}", "-mc", "200,204,301,302,307,401,403", "-of", "json", "-o", "/dev/stdout", "-s"]
+picks_paths = true
+command_args = ["-u", "{target}", "-rate", "{rate}", "-ac", "-ic", "-noninteractive", "-of", "json", "-o", "$RIFT_OUT"]
+
+[[options]]
+name = "wordlist"
+help = "Which words to try."
+kind = "choice"
+default = "common"
+
+[[options.choices]]
+value = "quick"
+help = "About 2,500 names that are interesting when they exist, such as backups and settings."
+args = ["-w", "/usr/share/rift/wordlists/quickhits.txt"]
+
+[[options.choices]]
+value = "common"
+help = "About 4,700 usual file and folder names."
+args = ["-w", "/usr/share/rift/wordlists/common.txt"]
+
+[[options.choices]]
+value = "large"
+help = "About 43,000 words. Takes most of an hour at 15 requests per second."
+args = ["-w", "/usr/share/rift/wordlists/raft-small-words.txt"]
+
+[[options.choices]]
+value = "api"
+help = "Names that APIs use."
+args = ["-w", "/usr/share/rift/wordlists/api-endpoints.txt"]
+
+[[options.choices]]
+value = "uploaded"
+help = "The user's own list, uploaded as wordlist.txt."
+args = ["-w", "uploads/wordlist.txt"]
+
+[[options]]
+name = "extensions"
+help = "Also tries every word with these endings, such as .php,.bak. Each one doubles the requests again."
+kind = "words"
+args = ["-e", "{value}"]
+
+[[options]]
+name = "status_codes"
+help = "Only records answers with these codes, such as 200,403. Without it, every code that usually means something exists."
+kind = "words"
+default = "200-299,301,302,307,401,403,405,500"
+args = ["-mc", "{value}"]
+
+[[options]]
+name = "recursion_depth"
+help = "Searches inside folders it finds, this many levels deep. FUZZ has to be at the end."
+kind = "number"
+min = 1
+max = 3
+args = ["-recursion", "-recursion-depth", "{value}"]

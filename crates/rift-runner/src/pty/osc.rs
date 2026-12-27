@@ -211,6 +211,7 @@ pub fn strip_ansi_lossy(raw: &[u8]) -> String {
 }
 
 /// Single-quotes an arbitrary value safely for POSIX `/bin/bash`.
+#[cfg(target_os = "linux")]
 pub fn posix_single_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');

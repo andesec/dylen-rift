@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::runtime::RuntimeError;
 
-pub const TOOLBOX_IMAGE_NAME: &str = "dylen-rift-toolbox:phase1";
+pub const TOOLBOX_IMAGE_REPO: &str = "dylen-rift-toolbox";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,12 +105,15 @@ pub async fn connect_local_runtime(
     ))
 }
 
-pub async fn discover_container_runtime(socket_override: Option<&str>) -> RuntimeDiscoveryStatus {
+pub async fn discover_container_runtime(
+    socket_override: Option<&str>,
+    toolbox_image: &str,
+) -> RuntimeDiscoveryStatus {
     match connect_local_runtime(socket_override).await {
         Ok(connected) => {
             let image_ready = connected
                 .docker
-                .inspect_image(TOOLBOX_IMAGE_NAME)
+                .inspect_image(toolbox_image)
                 .await
                 .is_ok();
             let message = if image_ready {

@@ -4,6 +4,7 @@ pub mod chat;
 pub mod engagements;
 pub mod labs;
 pub mod plan;
+pub mod queue;
 pub mod runtime;
 pub mod security;
 pub mod settings;

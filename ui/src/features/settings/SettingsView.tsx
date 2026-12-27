@@ -242,6 +242,25 @@ export function SettingsView({
 
           <div className="setting-row">
             <div className="sr-info">
+              <div className="sr-name">Desktop alerts</div>
+              <div className="sr-desc">
+                Your computer tells you when an approval is needed or the agent is done and Rift isn’t in front. Alerts name the engagement, never a target.
+              </div>
+            </div>
+            <div className="sr-ctrl">
+              <button
+                type="button"
+                className="switch"
+                role="switch"
+                aria-checked={settings.desktopAlerts}
+                aria-label="Desktop alerts"
+                onClick={() => void patchSettings({ desktopAlerts: !settings.desktopAlerts })}
+              />
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div className="sr-info">
               <div className="sr-name">Linux graphics fallback</div>
               <div className="sr-desc">
                 Turn on if the window flickers or stays blank on Linux or ChromeOS. Applies the next time you open the app.

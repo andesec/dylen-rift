@@ -157,6 +157,7 @@ pub fn default_plan_checks(engagement_id: &str, preset: EngagementPreset) -> Vec
             sort_order: (idx as i32) * 10,
             notes: String::new(),
             last_block_id: None,
+            settled_by_user: false,
             updated_at: now,
         })
         .collect()

@@ -145,16 +145,7 @@ pub enum PtyClientMsg {
         cols: u16,
         rows: u16,
     },
-    RunCommand {
-        command_id: String,
-        command: String,
-        /// Optional container-relative `.tmp/...` path holding `0600` KEY=VALUE env exports
-        /// that the shell sources quietly and immediately unlinks before executing.
-        ephemeral_env_file: Option<String>,
-    },
     Interrupt,
-    Pause,
-    Resume,
     Snapshot,
     Close,
 }
@@ -168,7 +159,6 @@ pub enum PtyEvent {
     },
     BlockStarted {
         command_id: String,
-        is_dispatch: bool,
         command: String,
         cwd: String,
     },
@@ -188,14 +178,60 @@ pub enum PtyEvent {
         interactive: bool,
         reason: String,
     },
-    PausedChanged {
-        paused: bool,
-    },
     Snapshot {
         text: String,
     },
     Exited {
         exit_code: Option<i32>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// One piece of a run's result file, in `rift-runner run-command` output. The other tags are the
+/// same as for a terminal, with `RunEvent` as the JSON.
+pub const RUN_TAG_RESULT: u8 = 0x03;
+
+/// A result file is read up to this size.
+pub const MAX_RESULT_BYTES: usize = 32 * 1024 * 1024;
+
+/// Where a tool writes the results Rift reads. Set by the runner for every run.
+pub const RESULT_FILE_VAR: &str = "RIFT_OUT";
+/// The header of the login a run uses, such as `Authorization: Bearer …`.
+pub const LOGIN_HEADER_VAR: &str = "RIFT_AUTH_HEADER";
+
+/// The first message to `rift-runner run-command`. Not logged: `env` can hold a login.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RunJob {
+    pub engagement_slug: String,
+    pub command: String,
+    pub env: Vec<(String, String)>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// Every later message to `rift-runner run-command`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum RunControl {
+    Input { data_b64: String },
+    Resize { cols: u16, rows: u16 },
+    /// Asks the program to end, and ends it when it doesn't.
+    Stop,
+    /// Freezes the program.
+    Hold,
+    Continue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum RunEvent {
+    /// `exit_code` is `None` when a signal ended the program.
+    Finished {
+        exit_code: Option<i32>,
+        /// The result file was read to its end.
+        result_complete: bool,
     },
     Error {
         message: String,

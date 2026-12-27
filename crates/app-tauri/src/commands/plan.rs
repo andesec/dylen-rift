@@ -1,9 +1,10 @@
 use chrono::Utc;
-use core_domain::{PlanCheck, PlanCheckStatus};
+use core_domain::{AskedBy, PlanCheck, PlanCheckStatus, QueueItem};
+use core_orchestrator::{Ask, What};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::commands::tools::{prepare_tool_run, PrepareToolRunResult};
+use crate::commands::tools::submit;
 use crate::AppState;
 
 #[tauri::command]
@@ -55,6 +56,7 @@ pub fn add_plan_check(
         sort_order: max_order + 10,
         notes: String::new(),
         last_block_id: None,
+        settled_by_user: false,
         updated_at: Utc::now(),
     };
     state.storage.add_plan_check(&check).map_err(|err| {
@@ -73,7 +75,7 @@ pub fn update_plan_check_status(
 ) -> Result<PlanCheck, String> {
     state
         .storage
-        .update_plan_check_status(&engagement_id, &check_id, status)
+        .update_plan_check_status(&engagement_id, &check_id, status, AskedBy::User)
         .map_err(|err| {
             tracing::error!("update_plan_check_status error: {err}");
             "Could not update checklist status.".to_string()
@@ -117,7 +119,7 @@ pub fn run_plan_check(
     engagement_id: String,
     check_id: String,
     target_override: Option<String>,
-) -> Result<PrepareToolRunResult, String> {
+) -> Result<QueueItem, String> {
     let check = state
         .storage
         .get_plan_check(&engagement_id, &check_id)
@@ -132,46 +134,20 @@ pub fn run_plan_check(
         tracing::error!("run_plan_check engagement lookup error: {err}");
         "Could not load engagement scope.".to_string()
     })?;
-    let raw_target = target_override
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let target = target_override
+        .filter(|target| !target.trim().is_empty())
         .or_else(|| engagement.scope.allowed_targets.first().cloned())
         .ok_or_else(|| "Add at least one target in Scope & Rules first.".to_string())?;
-
-    let target = match tool_id.as_str() {
-        "ffuf" if !raw_target.contains("FUZZ") => {
-            if raw_target.starts_with("http://") || raw_target.starts_with("https://") {
-                format!("{}/FUZZ", raw_target.trim_end_matches('/'))
-            } else {
-                format!("http://{}/FUZZ", raw_target.trim_end_matches('/'))
-            }
-        }
-        "httpx" | "nuclei"
-            if !raw_target.starts_with("http://") && !raw_target.starts_with("https://") =>
-        {
-            format!("http://{raw_target}")
-        }
-        "nmap" => raw_target
-            .strip_prefix("https://")
-            .or_else(|| raw_target.strip_prefix("http://"))
-            .unwrap_or(&raw_target)
-            .split('/')
-            .next()
-            .unwrap_or(&raw_target)
-            .to_string(),
-        "dnsx" | "subfinder" => raw_target
-            .strip_prefix("https://")
-            .or_else(|| raw_target.strip_prefix("http://"))
-            .unwrap_or(&raw_target)
-            .split('/')
-            .next()
-            .unwrap_or(&raw_target)
-            .split(':')
-            .next()
-            .unwrap_or(&raw_target)
-            .to_string(),
-        _ => raw_target,
-    };
-
-    prepare_tool_run(state, engagement_id, tool_id, target, None, Some(check_id))
+    submit(
+        &state,
+        &engagement_id,
+        Ask {
+            plan_check_id: Some(check_id),
+            ..Ask::by_user(What::Tool {
+                tool_id,
+                target,
+                options: Default::default(),
+            })
+        },
+    )
 }

@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
-.PHONY: help setup dev run build bundle check test toolbox-image pull gp pr
+.PHONY: help setup dev run build bundle check test pull gp pr
 
 help:
 	@echo "Dylen Rift — available targets:"
@@ -12,7 +12,6 @@ help:
 	@echo "  make bundle         Build native desktop installers (.app/.dmg/.deb/.msi)"
 	@echo "  make check          Run TypeScript, Rust, and static UI/doc hygiene checks"
 	@echo "  make test           Run focused high-risk AI, security, storage, skills & runner tests"
-	@echo "  make toolbox-image  Pre-build the local container toolbox image (optional)"
 	@echo ""
 	@echo "Git helpers:"
 	@echo "  make pull"
@@ -81,10 +80,6 @@ check:
 # Run focused high-risk deterministic tests (no live containers or external network calls).
 test:
 	cargo test -p core-ai -p core-orchestrator -p core-security -p core-storage -p core-skills -p rift-runner
-
-# Optionally pre-build the local security toolbox container image (also built automatically on first start).
-toolbox-image:
-	docker build -f containers/toolbox-base/Dockerfile -t dylen-rift-toolbox:phase1 .
 
 # Pull using a merge so divergent branches need no pull.rebase configuration.
 # On conflicts, leave the merge in progress for the caller to resolve.

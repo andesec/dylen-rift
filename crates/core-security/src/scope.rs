@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use chrono::{DateTime, Timelike, Utc};
-use core_domain::{ScopePolicy, TestingHours};
+use chrono::Utc;
+use core_domain::{ScopePolicy, MINUTES_PER_DAY};
 use ipnet::IpNet;
 use thiserror::Error;
 
@@ -13,7 +13,7 @@ pub enum ScopeValidationError {
     OverbroadTarget(String),
     #[error("invalid target syntax: '{0}'")]
     InvalidTarget(String),
-    #[error("invalid testing hours: start/end must be 0..=23")]
+    #[error("testing hours need a start and an end that differ")]
     InvalidTestingHours,
 }
 
@@ -62,7 +62,12 @@ pub fn validate_scope_policy(policy: &ScopePolicy) -> Result<(), ScopeValidation
     if policy.allowed_targets.is_empty() {
         return Err(ScopeValidationError::EmptyAllowedTargets);
     }
-    if policy.testing_hours.start_hour_utc > 23 || policy.testing_hours.end_hour_utc > 23 {
+    let hours = &policy.testing_hours;
+    if hours.enabled
+        && (hours.start_minute_utc >= MINUTES_PER_DAY
+            || hours.end_minute_utc >= MINUTES_PER_DAY
+            || hours.start_minute_utc == hours.end_minute_utc)
+    {
         return Err(ScopeValidationError::InvalidTestingHours);
     }
     for raw in &policy.allowed_targets {
@@ -91,24 +96,14 @@ pub fn validate_scope_policy(policy: &ScopePolicy) -> Result<(), ScopeValidation
 pub struct ScopeEnforcer;
 
 impl ScopeEnforcer {
-    /// Checks a target URL, domain, IP, `host:port`, or `IP:port` at a specific UTC time.
-    pub fn check_target_at(
-        policy: &ScopePolicy,
-        raw_target: &str,
-        now_utc: DateTime<Utc>,
-    ) -> ScopeDecision {
+    /// Checks a target URL, domain, IP, `host:port`, or `IP:port`. Testing hours aren't part of it:
+    /// outside them an action waits, while a target outside the scope is never allowed.
+    pub fn check_target(policy: &ScopePolicy, raw_target: &str) -> ScopeDecision {
         if policy.allowed_targets.is_empty() {
             return ScopeDecision::deny("Scope has no allowed targets (default deny)");
         }
-        if !within_testing_hours(&policy.testing_hours, now_utc) {
-            return ScopeDecision::deny(format!(
-                "Outside permitted testing hours ({:02}:00–{:02}:00 UTC)",
-                policy.testing_hours.start_hour_utc, policy.testing_hours.end_hour_utc
-            ));
-        }
-
         let Some(parsed) = parse_target(raw_target) else {
-            return ScopeDecision::deny("Target could not be parsed cleanly (fail-closed)");
+            return ScopeDecision::deny(format!("'{raw_target}' isn't an address Rift can check"));
         };
 
         // 1. Exclusions always take precedence over allowed targets.
@@ -123,24 +118,13 @@ impl ScopeEnforcer {
             }
         }
 
-        // 2. Check allowed targets (and passive recon allowlist for domain lookups).
+        // 2. Check allowed targets. Public lookup sites can be reached but are never a target.
         let mut matched_rule: Option<TargetRule> = None;
         for raw_allow in &policy.allowed_targets {
             if let Some(rule) = parse_rule(raw_allow.trim(), false) {
                 if rule_matches_target(&rule, &parsed) {
                     matched_rule = Some(rule);
                     break;
-                }
-            }
-        }
-
-        if matched_rule.is_none() {
-            for raw_passive in &policy.passive_recon_allowlist {
-                if let Some(rule) = parse_rule(raw_passive.trim(), false) {
-                    if rule_matches_target(&rule, &parsed) {
-                        matched_rule = Some(rule);
-                        break;
-                    }
                 }
             }
         }
@@ -163,10 +147,6 @@ impl ScopeEnforcer {
         }
 
         ScopeDecision::allow(format!("In scope for '{}'", parsed.host))
-    }
-
-    pub fn check_target(policy: &ScopePolicy, raw_target: &str) -> ScopeDecision {
-        Self::check_target_at(policy, raw_target, Utc::now())
     }
 
     /// Validates a resolved IP address (anti-DNS-rebinding check for container DNS & proxy).
@@ -242,6 +222,19 @@ impl ScopeEnforcer {
         ScopeDecision::allow(format!("Public resolved IP {canonical} permitted"))
     }
 
+    /// Whether some address on this host is a target, whatever the port.
+    pub fn check_dns_host(policy: &ScopePolicy, host: &str) -> bool {
+        let Some(parsed) = parse_target(host) else {
+            return false;
+        };
+        let matches = |raw: &String, excluded: bool| {
+            parse_rule(raw.trim(), excluded)
+                .is_some_and(|rule| rule_matches_host_only(&rule, &parsed))
+        };
+        policy.allowed_targets.iter().any(|raw| matches(raw, false))
+            && !policy.excluded_targets.iter().any(|raw| matches(raw, true))
+    }
+
     /// Checks a domain name strictly for DNS resolution (no path or port component).
     /// Matches both bare domain rules and port-pinned `host:port` rules (port is enforced
     /// at the container firewall and pre-flight URL checks).
@@ -253,10 +246,10 @@ impl ScopeEnforcer {
         if policy.allowed_targets.is_empty() {
             return ScopeDecision::deny("Scope has no allowed targets (default deny)");
         }
-        if !within_testing_hours(&policy.testing_hours, Utc::now()) {
+        if !policy.testing_hours.is_open(Utc::now()) {
             return ScopeDecision::deny(format!(
-                "Outside permitted testing hours ({:02}:00–{:02}:00 UTC)",
-                policy.testing_hours.start_hour_utc, policy.testing_hours.end_hour_utc
+                "Outside the testing hours ({})",
+                policy.testing_hours.describe()
             ));
         }
         let Some(parsed) = parse_target(&trimmed) else {
@@ -326,17 +319,24 @@ fn is_restricted_v6(v6: Ipv6Addr) -> bool {
         || (seg0 & 0xffc0) == 0xfe80     // fe80::/10 Link-Local
 }
 
-fn within_testing_hours(hours: &TestingHours, now_utc: DateTime<Utc>) -> bool {
-    if !hours.enabled {
-        return true;
-    }
-    let h = now_utc.hour() as u8;
-    if hours.start_hour_utc <= hours.end_hour_utc {
-        h >= hours.start_hour_utc && h <= hours.end_hour_utc
-    } else {
-        // Overnight window, e.g. 22:00 -> 06:00 UTC.
-        h >= hours.start_hour_utc || h <= hours.end_hour_utc
-    }
+/// Whether requests anywhere under `url` could reach a path the scope excludes. For scanners that
+/// choose their own paths, which nothing checks one by one.
+pub fn could_reach_excluded_path(policy: &ScopePolicy, url: &str) -> Option<String> {
+    let base = parse_target(url)?.path.unwrap_or_else(|| "/".into());
+    policy
+        .excluded_targets
+        .iter()
+        .map(|rule| rule.trim())
+        .find(|rule| {
+            rule.starts_with('/') && {
+                let excluded = normalize_path(rule.trim_end_matches('*'));
+                let under = |inner: &str, outer: &str| {
+                    outer == "/" || inner == outer || inner.starts_with(&format!("{outer}/"))
+                };
+                under(&excluded, &base) || under(&base, &excluded)
+            }
+        })
+        .map(str::to_string)
 }
 
 /// Normalizes a URL path (collapsing `//`, `.`, and `..` segments) so traversal tricks
@@ -592,6 +592,7 @@ fn path_matches_exclusion(pattern: &str, normalized_path: &str) -> bool {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use core_domain::TestingHours;
 
     fn sample_policy() -> ScopePolicy {
         ScopePolicy {
@@ -669,16 +670,40 @@ mod tests {
     }
 
     #[test]
-    fn testing_hours_supports_overnight_windows() {
-        let mut policy = sample_policy();
-        policy.testing_hours = TestingHours {
+    fn testing_hours_cross_midnight_and_end_on_time() {
+        let hours = TestingHours {
             enabled: true,
-            start_hour_utc: 22,
-            end_hour_utc: 6,
+            start_minute_utc: 22 * 60,
+            end_minute_utc: 6 * 60,
         };
-        let allowed_time = Utc.with_ymd_and_hms(2026, 12, 26, 23, 30, 0).unwrap();
-        let blocked_time = Utc.with_ymd_and_hms(2026, 12, 26, 14, 0, 0).unwrap();
-        assert!(ScopeEnforcer::check_target_at(&policy, "https://api.staging.acme.test", allowed_time).allowed);
-        assert!(!ScopeEnforcer::check_target_at(&policy, "https://api.staging.acme.test", blocked_time).allowed);
+        let at = |hour, minute| Utc.with_ymd_and_hms(2026, 12, 26, hour, minute, 0).unwrap();
+        assert!(hours.is_open(at(23, 30)));
+        assert!(hours.is_open(at(5, 59)));
+        assert!(!hours.is_open(at(6, 0)));
+        assert!(!hours.is_open(at(14, 0)));
+        assert_eq!(
+            hours.next_change(at(23, 30)),
+            Some(Utc.with_ymd_and_hms(2026, 12, 27, 6, 0, 0).unwrap())
+        );
+        assert_eq!(hours.next_change(at(14, 0)), Some(at(22, 0)));
+    }
+
+    #[test]
+    fn public_lookup_sites_are_reachable_but_never_a_target() {
+        let policy = ScopePolicy {
+            passive_recon_allowlist: vec!["crt.sh".into()],
+            ..sample_policy()
+        };
+        assert!(ScopeEnforcer::check_dns_domain(&policy, "crt.sh").allowed);
+        assert!(!ScopeEnforcer::check_target(&policy, "https://crt.sh").allowed);
+    }
+
+    #[test]
+    fn scanners_are_warned_about_excluded_paths() {
+        let policy = sample_policy();
+        let reach = |url| could_reach_excluded_path(&policy, url).is_some();
+        assert!(reach("https://api.staging.acme.test"));
+        assert!(reach("https://api.staging.acme.test/admin/"));
+        assert!(!reach("https://api.staging.acme.test/shop/index"));
     }
 }

@@ -9,20 +9,21 @@ use bollard::container::{
     StartContainerOptions,
 };
 use bollard::exec::{CreateExecOptions, StartExecResults};
-use bollard::image::BuildImageOptions;
+use bollard::image::{BuildImageOptions, ListImagesOptions};
 use bollard::models::{EndpointSettings, HostConfig};
 use bollard::volume::CreateVolumeOptions;
 use bollard::Docker;
 use bytes::Bytes;
 use core_domain::{
-    ContainerIsolationMode, Engagement, EngagementPreset, FirewallSelfTestReport,
+    terminal_text, ContainerIsolationMode, Engagement, EngagementPreset, FirewallSelfTestReport,
     MAX_RPC_FRAME_BYTES, RpcEnvelope, RunnerRequest, RunnerResponse, ScopePolicy,
 };
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
-use crate::runtime::discovery::{connect_local_runtime, TOOLBOX_IMAGE_NAME};
+use crate::runtime::discovery::{connect_local_runtime, TOOLBOX_IMAGE_REPO};
 use crate::runtime::{
     engine_error_detail, ContainerProvisionStatus, ExecutionBackend, RuntimeError,
 };
@@ -33,6 +34,9 @@ const WORKSPACES_VOLUME_NAME: &str = "dylen-rift-workspaces";
 const BUILD_LOG_TAIL_LINES: usize = 30;
 
 struct ActiveRpcSession {
+    /// Differs for every connection. The runner's DNS service ends with its connection, so rules
+    /// loaded over an earlier one no longer count.
+    number: u64,
     stdin: Pin<Box<dyn AsyncWrite + Send>>,
     stdout: Pin<Box<dyn futures_util::Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>>,
     read_buf: Vec<u8>,
@@ -44,17 +48,45 @@ struct ActiveRpcSession {
 /// - `bollard` `create_exec` / `start_exec` attached bidirectional binary RPC (no broken cross-VM Unix sockets)
 pub struct LocalContainerBackend {
     repo_root: PathBuf,
+    /// Named after the files it is built from, so a change to them is a different image.
+    image: String,
+    /// What was checked, by engagement. Only `ensure_ready` adds to it.
+    verified: Mutex<HashMap<String, Verified>>,
     sessions: Mutex<HashMap<String, Arc<Mutex<ActiveRpcSession>>>>,
     next_rpc_id: AtomicU64,
 }
 
+/// The firewall was checked with this scope, in this start of this container.
+#[derive(PartialEq, Eq)]
+struct Verified {
+    container: String,
+    session: u64,
+    scope: ScopePolicy,
+    dedicated: bool,
+}
+
+type ExecPipes = (
+    Pin<Box<dyn AsyncWrite + Send>>,
+    Pin<Box<dyn futures_util::Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>>,
+);
+
 impl LocalContainerBackend {
     pub fn new(repo_root: PathBuf) -> Self {
+        let image = toolbox_image_name(&repo_root).unwrap_or_else(|err| {
+            tracing::error!("could not read the toolbox build files: {err}");
+            format!("{TOOLBOX_IMAGE_REPO}:unknown")
+        });
         Self {
             repo_root,
+            image,
+            verified: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             next_rpc_id: AtomicU64::new(1),
         }
+    }
+
+    pub fn image(&self) -> &str {
+        &self.image
     }
 
     pub fn container_name_for(engagement: &Engagement) -> String {
@@ -81,7 +113,7 @@ impl LocalContainerBackend {
         docker: &Docker,
         on_progress: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<(), RuntimeError> {
-        if docker.inspect_image(TOOLBOX_IMAGE_NAME).await.is_ok() {
+        if docker.inspect_image(&self.image).await.is_ok() {
             return Ok(());
         }
 
@@ -93,7 +125,7 @@ impl LocalContainerBackend {
 
         let opts = BuildImageOptions {
             dockerfile: "containers/toolbox-base/Dockerfile".to_string(),
-            t: TOOLBOX_IMAGE_NAME.to_string(),
+            t: self.image.clone(),
             rm: true,
             ..Default::default()
         };
@@ -104,7 +136,8 @@ impl LocalContainerBackend {
             let failure = match chunk {
                 Ok(info) => {
                     if let Some(line) = info.stream {
-                        let clean = line.trim();
+                        let clean = terminal_text(line.as_bytes());
+                        let clean = clean.trim();
                         if !clean.is_empty() {
                             on_progress(clean);
                             if recent_output.len() == BUILD_LOG_TAIL_LINES {
@@ -142,16 +175,32 @@ impl LocalContainerBackend {
                 .state
                 .and_then(|s| s.running)
                 .unwrap_or(false);
-            if running {
+            let current = info.config.and_then(|c| c.image).as_deref() == Some(&self.image);
+            if running && current {
                 return Ok(());
             }
             // Drop any stale cached RPC pipe before restarting a stopped container.
             self.sessions.lock().await.remove(container_name);
+            if current {
+                docker
+                    .start_container(container_name, None::<StartContainerOptions<String>>)
+                    .await
+                    .map_err(|e| RuntimeError::Container(e.to_string()))?;
+                return Ok(());
+            }
+            // Made from an older toolbox. The workspaces are in the volume and stay.
             docker
-                .start_container(container_name, None::<StartContainerOptions<String>>)
+                .remove_container(
+                    container_name,
+                    Some(RemoveContainerOptions {
+                        force: true,
+                        ..Default::default()
+                    }),
+                )
                 .await
-                .map_err(|e| RuntimeError::Container(e.to_string()))?;
-            return Ok(());
+                .map_err(|e| {
+                    RuntimeError::Container(format!("replace old container failed: {e}"))
+                })?;
         }
 
         self.ensure_workspaces_volume(docker).await?;
@@ -181,7 +230,7 @@ impl LocalContainerBackend {
         });
 
         let config = Config {
-            image: Some(TOOLBOX_IMAGE_NAME.to_string()),
+            image: Some(self.image.clone()),
             host_config: Some(host_config),
             networking_config,
             ..Default::default()
@@ -242,6 +291,7 @@ impl LocalContainerBackend {
         };
 
         let session = Arc::new(Mutex::new(ActiveRpcSession {
+            number: self.next_rpc_id.fetch_add(1, Ordering::Relaxed),
             stdin: input,
             stdout: output,
             read_buf: Vec::new(),
@@ -253,75 +303,183 @@ impl LocalContainerBackend {
         Ok(session)
     }
 
-    /// Opens a dedicated attached stdio pipe running `rift-runner pty-session` for one
-    /// Shared Terminal tab so high-throughput PTY output never blocks control RPC calls.
+    /// Opens a shell of the user in the engagement's container.
     pub async fn open_pty_exec_stream(
         &self,
         engagement: &Engagement,
         cols: u16,
         rows: u16,
         socket_override: Option<&str>,
-    ) -> Result<
-        (
-            Pin<Box<dyn AsyncWrite + Send>>,
-            Pin<Box<dyn futures_util::Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>>,
-        ),
-        RuntimeError,
-    > {
-        let connected = connect_local_runtime(socket_override).await?;
-        let container_name = Self::container_name_for(engagement);
-        let running = connected
-            .docker
-            .inspect_container(&container_name, None)
-            .await
-            .ok()
-            .and_then(|c| c.state)
-            .and_then(|s| s.running)
-            .unwrap_or(false);
-        if !running {
-            return Err(RuntimeError::Container(
-                "Start the engagement container before opening a terminal.".into(),
-            ));
-        }
+    ) -> Result<ExecPipes, RuntimeError> {
+        let (cols, rows) = (cols.max(20).to_string(), rows.max(5).to_string());
+        self.open_runner(
+            engagement,
+            &["pty-session", "--slug", &engagement.slug, "--cols", &cols, "--rows", &rows],
+            socket_override,
+        )
+        .await
+    }
 
-        let cols_s = cols.max(20).to_string();
-        let rows_s = rows.max(5).to_string();
+    /// Opens a runner for one command. What to run is its first message.
+    pub async fn open_run_exec_stream(
+        &self,
+        engagement: &Engagement,
+        socket_override: Option<&str>,
+    ) -> Result<ExecPipes, RuntimeError> {
+        self.open_runner(engagement, &["run-command"], socket_override).await
+    }
+
+    /// Everything that can send traffic starts here, so nothing does before the firewall was
+    /// checked.
+    async fn open_runner(
+        &self,
+        engagement: &Engagement,
+        args: &[&str],
+        socket_override: Option<&str>,
+    ) -> Result<ExecPipes, RuntimeError> {
+        self.ensure_ready(engagement, socket_override).await?;
+        let connected = connect_local_runtime(socket_override).await?;
+        let mut cmd = vec!["/usr/local/bin/rift-runner"];
+        cmd.extend(args);
         let exec = connected
             .docker
             .create_exec(
-                &container_name,
+                &Self::container_name_for(engagement),
                 CreateExecOptions {
                     attach_stdin: Some(true),
                     attach_stdout: Some(true),
                     attach_stderr: Some(true),
                     tty: Some(false),
-                    cmd: Some(vec![
-                        "/usr/local/bin/rift-runner",
-                        "pty-session",
-                        "--slug",
-                        &engagement.slug,
-                        "--cols",
-                        &cols_s,
-                        "--rows",
-                        &rows_s,
-                    ]),
+                    cmd: Some(cmd),
                     ..Default::default()
                 },
             )
             .await
-            .map_err(|e| RuntimeError::Rpc(format!("create_exec pty failed: {e}")))?;
-
+            .map_err(|e| RuntimeError::Rpc(format!("create_exec failed: {e}")))?;
         let started = connected
             .docker
             .start_exec(&exec.id, None)
             .await
-            .map_err(|e| RuntimeError::Rpc(format!("start_exec pty failed: {e}")))?;
-
+            .map_err(|e| RuntimeError::Rpc(format!("start_exec failed: {e}")))?;
         match started {
             StartExecResults::Attached { output, input } => Ok((input, output)),
-            StartExecResults::Detached => Err(RuntimeError::Rpc(
-                "terminal exec did not attach stdio".into(),
+            StartExecResults::Detached => {
+                Err(RuntimeError::Rpc("the runner did not attach its pipes".into()))
+            }
+        }
+    }
+
+    /// Makes sure the engagement's container runs with its current scope loaded and checked.
+    /// Quick when nothing changed since the last time.
+    pub async fn ensure_ready(
+        &self,
+        engagement: &Engagement,
+        socket_override: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        let connected = match connect_local_runtime(socket_override).await {
+            Ok(connected) => connected,
+            Err(_) => return Err(RuntimeError::NotRunning),
+        };
+        let docker = &connected.docker;
+        let container_name = Self::container_name_for(engagement);
+        let container = running_container(docker, &container_name)
+            .await
+            .ok_or(RuntimeError::NotRunning)?;
+
+        // Also notices a connection that died, and with it the DNS service.
+        let ping = || self.send_rpc_to_container(docker, &container_name, RunnerRequest::Ping);
+        if ping().await.is_err() {
+            ping().await?;
+        }
+        let wanted = |session| Verified {
+            container: container.clone(),
+            session,
+            scope: engagement.scope.clone(),
+            dedicated: engagement.container_mode == ContainerIsolationMode::Dedicated,
+        };
+        let session = self.session_number(docker, &container_name).await?;
+        if self.verified.lock().await.get(&engagement.id) == Some(&wanted(session)) {
+            return Ok(());
+        }
+
+        let report = self.load_and_check(docker, &container_name, engagement).await?;
+        if !report.passed {
+            return Err(RuntimeError::Unsafe(report.diagnostic));
+        }
+        let session = self.session_number(docker, &container_name).await?;
+        self.verified
+            .lock()
+            .await
+            .insert(engagement.id.clone(), wanted(session));
+        Ok(())
+    }
+
+    async fn session_number(
+        &self,
+        docker: &Docker,
+        container_name: &str,
+    ) -> Result<u64, RuntimeError> {
+        let session = self.get_or_open_session(docker, container_name).await?;
+        let number = session.lock().await.number;
+        Ok(number)
+    }
+
+    /// Loads the engagement's scope into its container and tries it out.
+    async fn load_and_check(
+        &self,
+        docker: &Docker,
+        container_name: &str,
+        engagement: &Engagement,
+    ) -> Result<FirewallSelfTestReport, RuntimeError> {
+        self.verified.lock().await.remove(&engagement.id);
+        let dedicated_container = engagement.container_mode == ContainerIsolationMode::Dedicated;
+        let engagement_slug = engagement.slug.clone();
+        for request in [
+            RunnerRequest::EnsureWorkspace {
+                engagement_slug: engagement_slug.clone(),
+            },
+            RunnerRequest::ApplyScopePolicy {
+                engagement_slug: engagement_slug.clone(),
+                scope: engagement.scope.clone(),
+                dedicated_container,
+            },
+        ] {
+            let response = self.send_rpc_to_container(docker, container_name, request).await?;
+            if let RunnerResponse::Error { message, .. } = response {
+                return Err(RuntimeError::Unsafe(message));
+            }
+        }
+        let request = RunnerRequest::RunFirewallSelfTest {
+            engagement_slug,
+            dedicated_container,
+        };
+        match self.send_rpc_to_container(docker, container_name, request).await? {
+            RunnerResponse::SelfTestResult { report } => Ok(report),
+            RunnerResponse::Error { message, .. } => Err(RuntimeError::Unsafe(message)),
+            _ => Err(RuntimeError::Rpc(
+                "unexpected response to firewall self-test".into(),
             )),
+        }
+    }
+
+    /// Removes toolbox images Rift built before this one. Engines refuse to remove one that is
+    /// still used, which is what should happen.
+    async fn remove_old_images(&self, docker: &Docker) {
+        let options = ListImagesOptions::<String> {
+            filters: HashMap::from([(
+                "reference".to_string(),
+                vec![TOOLBOX_IMAGE_REPO.to_string()],
+            )]),
+            ..Default::default()
+        };
+        let images = docker.list_images(Some(options)).await.unwrap_or_default();
+        let ours = format!("{TOOLBOX_IMAGE_REPO}:");
+        for tag in images.iter().flat_map(|image| &image.repo_tags) {
+            if tag.starts_with(&ours) && *tag != self.image {
+                if let Err(err) = docker.remove_image(tag, None, None).await {
+                    tracing::info!("kept the old toolbox image {tag}: {err}");
+                }
+            }
         }
     }
 
@@ -341,72 +499,33 @@ impl LocalContainerBackend {
         self.ensure_container_running(&connected.docker, &container_name, network_name)
             .await?;
 
-        on_progress("Preparing isolated per-engagement workspace (UID + 0700)…");
-        let ws_resp = self
-            .send_rpc_to_container(
-                &connected.docker,
-                &container_name,
-                RunnerRequest::EnsureWorkspace {
-                    engagement_slug: engagement.slug.clone(),
-                },
-            )
-            .await?;
-        if let RunnerResponse::Error { message, .. } = ws_resp {
-            return Err(RuntimeError::Container(message));
-        }
-
-        on_progress("Applying fail-closed DNS and egress scope rules…");
-        let dedicated = engagement.container_mode == ContainerIsolationMode::Dedicated;
-        let scope_resp = self
-            .send_rpc_to_container(
-                &connected.docker,
-                &container_name,
-                RunnerRequest::ApplyScopePolicy {
-                    engagement_slug: engagement.slug.clone(),
-                    scope: engagement.scope.clone(),
-                    dedicated_container: dedicated,
-                },
-            )
-            .await?;
-        if let RunnerResponse::Error { message, .. } = scope_resp {
-            return Err(RuntimeError::Container(message));
-        }
-
-        on_progress("Running fail-closed container firewall self-test…");
-        let self_test = match self
-            .send_rpc_to_container(
-                &connected.docker,
-                &container_name,
-                RunnerRequest::RunFirewallSelfTest {
-                    engagement_slug: engagement.slug.clone(),
-                    dedicated_container: dedicated,
-                },
-            )
-            .await?
-        {
-            RunnerResponse::SelfTestResult { report } => report,
-            RunnerResponse::Error { message, .. } => FirewallSelfTestReport {
+        on_progress("Loading the scope into the container and checking the firewall…");
+        // Its own error would stop the start; here the user should see what the check found.
+        let self_test = match self.ensure_ready(engagement, socket_override).await {
+            Ok(()) => FirewallSelfTestReport {
+                passed: true,
+                backend: "nftables (inet)".into(),
+                dns_scope_enforced: true,
+                egress_drop_verified: true,
+                uid_match_supported: true,
+                diagnostic: "Traffic outside the scope is stopped, and names outside the scope aren't looked up.".into(),
+            },
+            Err(RuntimeError::Unsafe(diagnostic)) => FirewallSelfTestReport {
                 passed: false,
-                backend: "unknown".into(),
+                backend: "nftables (inet)".into(),
                 dns_scope_enforced: false,
                 egress_drop_verified: false,
                 uid_match_supported: false,
-                diagnostic: message,
+                diagnostic,
             },
-            _ => FirewallSelfTestReport {
-                passed: false,
-                backend: "unknown".into(),
-                dns_scope_enforced: false,
-                egress_drop_verified: false,
-                uid_match_supported: false,
-                diagnostic: "Unexpected response from runner firewall self-test".into(),
-            },
+            Err(err) => return Err(err),
         };
+        self.remove_old_images(&connected.docker).await;
 
         let message = if self_test.passed {
-            "Isolated container running and fail-closed scope firewall verified.".into()
+            "The container is running and its firewall holds the scope.".into()
         } else {
-            "Container started, but the fail-closed firewall self-test did not pass. Review diagnostics below before running tools.".into()
+            "The container started, but its firewall check failed, so nothing can run in it.".into()
         };
 
         Ok(ContainerProvisionStatus {
@@ -474,27 +593,72 @@ impl LocalContainerBackend {
     }
 }
 
+/// Identifies one start of a container, or `None` when it isn't running.
+async fn running_container(docker: &Docker, name: &str) -> Option<String> {
+    let info = docker.inspect_container(name, None).await.ok()?;
+    let state = info.state?;
+    (state.running == Some(true)).then(|| {
+        format!(
+            "{} {}",
+            info.id.unwrap_or_default(),
+            state.started_at.unwrap_or_default()
+        )
+    })
+}
+
+const BUILD_FILES: [&str; 3] = [
+    "containers/toolbox-base/Dockerfile",
+    "containers/toolbox-base/runner-workspace.toml",
+    "Cargo.lock",
+];
+const BUILD_CRATES: [&str; 3] = [
+    "crates/core-domain",
+    "crates/core-security",
+    "crates/rift-runner",
+];
+
+fn toolbox_image_name(repo_root: &std::path::Path) -> std::io::Result<String> {
+    fn add(dir: &std::path::Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let name = path.file_name().unwrap_or_default();
+            if name == "target" || name == ".DS_Store" {
+                continue;
+            }
+            if path.is_dir() {
+                add(&path, files)?;
+            } else {
+                files.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut files: Vec<PathBuf> = BUILD_FILES.iter().map(|file| repo_root.join(file)).collect();
+    for dir in BUILD_CRATES {
+        add(&repo_root.join(dir), &mut files)?;
+    }
+    files.sort();
+    let mut hash = Sha256::new();
+    for file in files {
+        let name = file.strip_prefix(repo_root).unwrap_or(&file);
+        // Written the same way on every system.
+        hash.update(name.to_string_lossy().replace('\\', "/"));
+        hash.update([0]);
+        hash.update(Sha256::digest(std::fs::read(&file)?));
+    }
+    let hash = hex::encode(hash.finalize());
+    Ok(format!("{TOOLBOX_IMAGE_REPO}:{}", &hash[..12]))
+}
+
 fn build_context_tar_gz(repo_root: &std::path::Path) -> Result<Vec<u8>, RuntimeError> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     {
         let mut tar = tar::Builder::new(&mut encoder);
-        let dockerfile = repo_root.join("containers/toolbox-base/Dockerfile");
-        if !dockerfile.exists() {
-            return Err(RuntimeError::Build(format!(
-                "Missing toolbox Dockerfile at {}",
-                dockerfile.display()
-            )));
-        }
-        tar.append_path_with_name(&dockerfile, "containers/toolbox-base/Dockerfile")?;
-        for file in ["containers/toolbox-base/runner-workspace.toml", "Cargo.lock"] {
+        for file in BUILD_FILES {
             tar.append_path_with_name(repo_root.join(file), file)?;
         }
 
-        for crate_dir in [
-            "crates/core-domain",
-            "crates/core-security",
-            "crates/rift-runner",
-        ] {
+        for crate_dir in BUILD_CRATES {
             let full = repo_root.join(crate_dir);
             if !full.exists() {
                 return Err(RuntimeError::Build(format!(
@@ -653,40 +817,14 @@ impl ExecutionBackend for LocalContainerBackend {
     async fn apply_scope(
         &self,
         engagement: &Engagement,
-        scope: &ScopePolicy,
         socket_override: Option<&str>,
     ) -> Result<(), RuntimeError> {
-        let connected = connect_local_runtime(socket_override).await?;
-        let container_name = Self::container_name_for(engagement);
-        let running = connected
-            .docker
-            .inspect_container(&container_name, None)
-            .await
-            .ok()
-            .and_then(|c| c.state)
-            .and_then(|s| s.running)
-            .unwrap_or(false);
-        if !running {
-            return Ok(());
+        self.verified.lock().await.remove(&engagement.id);
+        match self.ensure_ready(engagement, socket_override).await {
+            // It is loaded when the container starts.
+            Err(RuntimeError::NotRunning) => Ok(()),
+            other => other,
         }
-
-        let resp = self
-            .send_rpc_to_container(
-                &connected.docker,
-                &container_name,
-                RunnerRequest::ApplyScopePolicy {
-                    engagement_slug: engagement.slug.clone(),
-                    scope: scope.clone(),
-                    dedicated_container: engagement.container_mode
-                        == ContainerIsolationMode::Dedicated,
-                },
-            )
-            .await?;
-
-        if let RunnerResponse::Error { message, .. } = resp {
-            return Err(RuntimeError::Container(message));
-        }
-        Ok(())
     }
 
     async fn remove_scope(
@@ -728,24 +866,10 @@ impl ExecutionBackend for LocalContainerBackend {
     ) -> Result<FirewallSelfTestReport, RuntimeError> {
         let connected = connect_local_runtime(socket_override).await?;
         let container_name = Self::container_name_for(engagement);
-        let dedicated = engagement.container_mode == ContainerIsolationMode::Dedicated;
-        match self
-            .send_rpc_to_container(
-                &connected.docker,
-                &container_name,
-                RunnerRequest::RunFirewallSelfTest {
-                    engagement_slug: engagement.slug.clone(),
-                    dedicated_container: dedicated,
-                },
-            )
-            .await?
-        {
-            RunnerResponse::SelfTestResult { report } => Ok(report),
-            RunnerResponse::Error { message, .. } => Err(RuntimeError::Container(message)),
-            _ => Err(RuntimeError::Rpc(
-                "unexpected response to firewall self-test".into(),
-            )),
+        if running_container(&connected.docker, &container_name).await.is_none() {
+            return Err(RuntimeError::NotRunning);
         }
+        self.load_and_check(&connected.docker, &container_name, engagement).await
     }
 
     async fn cleanup_engagement(

@@ -103,11 +103,21 @@ pub fn apply_container_firewall(
     policy: &ScopePolicy,
     dedicated_container: bool,
     dns_port: u16,
+    looked_up: &[IpAddr],
 ) -> Result<usize, FirewallError> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let (v4_nets, v6_nets, pinned_ports) = extract_static_allowed_rules(policy);
+    // Outside the testing hours nothing may leave, not even what is already connected.
+    let open = policy.testing_hours.is_open(chrono::Utc::now());
+
+    let (mut v4_nets, mut v6_nets, pinned_ports) = extract_static_allowed_rules(policy);
+    for ip in looked_up {
+        match ip {
+            IpAddr::V4(_) => v4_nets.push(ip.to_string()),
+            IpAddr::V6(_) => v6_nets.push(ip.to_string()),
+        }
+    }
     let uid = resolve_assigned_uid(slug).map_err(|e| FirewallError::CommandFailed(e.to_string()))?;
     let table_name = format!("rift_scope_{slug}");
 
@@ -144,6 +154,21 @@ pub fn apply_container_firewall(
         ));
     }
 
+    // A lookup is recognized by where the redirect sent it. Its interface is still the one toward
+    // the resolver the tool had chosen.
+    let allow_rules = if open {
+        format!(
+            r#"        ct state established,related accept
+        {owner_guard} ip daddr 127.0.0.1 udp dport {dns_port} accept
+{pinned_rules}        {owner_guard} ip daddr @allowed_v4 accept
+        {owner_guard} ip6 daddr @allowed_v6 accept
+"#
+        )
+    } else {
+        String::new()
+    };
+
+    // `priority dstnat` is only a valid name in prerouting chains, so the number is used.
     // Transparently redirect engagement UDP/53 DNS to rift-runner's scoped DNS forwarder
     // via native `redirect to :PORT` (works cleanly without altering route_localnet)
     // and drop all non-allowed egress (including unscoped Docker DNS 127.0.0.11).
@@ -155,24 +180,25 @@ table inet {table_name} {{
     set allowed_v4 {{
         type ipv4_addr
         flags interval
+        auto-merge
         {v4_elements}
     }}
     set allowed_v6 {{
         type ipv6_addr
         flags interval
+        auto-merge
         {v6_elements}
     }}
+    counter rift_dropped {{
+        packets 0 bytes 0
+    }}
     chain nat_output {{
-        type nat hook output priority dstnat; policy accept;
+        type nat hook output priority -100; policy accept;
         {owner_guard} udp dport 53 redirect to :{dns_port}
     }}
     chain output {{
         type filter hook output priority 0; policy accept;
-        ct state established,related accept
-        {owner_guard} oifname "lo" udp dport {dns_port} accept
-{pinned_rules}        {owner_guard} ip daddr @allowed_v4 accept
-        {owner_guard} ip6 daddr @allowed_v6 accept
-        {owner_guard} drop
+{allow_rules}        {owner_guard} counter name rift_dropped drop
     }}
 }}
 "#
@@ -232,6 +258,7 @@ pub fn apply_container_firewall(
     _policy: &ScopePolicy,
     _dedicated_container: bool,
     _dns_port: u16,
+    _looked_up: &[IpAddr],
 ) -> Result<usize, FirewallError> {
     Err(FirewallError::UnsupportedPlatform)
 }
@@ -239,9 +266,59 @@ pub fn apply_container_firewall(
 #[cfg(not(target_os = "linux"))]
 pub fn add_dynamic_allowed_ip(_slug: &str, _ip: IpAddr) {}
 
-/// Fail-closed startup self-test verifying:
-/// 1) Scoped DNS logic rejects out-of-scope domains and cloud metadata IPs (`169.254.169.254`),
-/// 2) Container kernel accepts `nftables` (with `meta skuid` owner matching when in Shared mode).
+/// Addresses reserved for documentation, so nothing real ever has one.
+#[cfg(target_os = "linux")]
+const NOBODY: [&str; 3] = ["192.0.2.1", "198.51.100.1", "203.0.113.1"];
+
+/// Sends a packet as the engagement's user to an address outside the scope, and checks that the
+/// firewall caught it.
+#[cfg(target_os = "linux")]
+fn drops_out_of_scope(slug: &str, policy: &ScopePolicy, uid: u32) -> Result<(), String> {
+    use std::process::Command;
+
+    let target = NOBODY
+        .iter()
+        .find(|ip| {
+            !ScopeEnforcer::check_target(policy, ip).allowed
+        })
+        .ok_or("the scope covers every address the check could use")?;
+    let dropped = || -> Result<u64, String> {
+        let out = Command::new("nft")
+            .args(["list", "counter", "inet", &format!("rift_scope_{slug}"), "rift_dropped"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.split_whitespace()
+            .skip_while(|word| *word != "packets")
+            .nth(1)
+            .and_then(|count| count.parse().ok())
+            .ok_or_else(|| "the scope rules are not loaded".to_string())
+    };
+    let before = dropped()?;
+    // The send itself fails when the packet is dropped, which is what should happen.
+    let _ = Command::new("/usr/bin/setpriv")
+        .args([
+            &format!("--reuid={uid}"),
+            &format!("--regid={uid}"),
+            "--clear-groups",
+            "--",
+            "/bin/bash",
+            "-c",
+            &format!("echo rift > /dev/udp/{target}/9"),
+        ])
+        .stderr(std::process::Stdio::null())
+        .status();
+    if dropped()? > before {
+        Ok(())
+    } else {
+        Err(format!("a packet to {target}, outside the scope, was not stopped"))
+    }
+}
+
+/// Checks, before anything may run, that:
+/// 1) scoped DNS refuses out-of-scope domains and cloud metadata IPs (`169.254.169.254`),
+/// 2) the kernel accepts the kinds of rules the scope needs,
+/// 3) the rules that are loaded really stop a packet that leaves the scope.
 #[cfg(target_os = "linux")]
 pub fn run_fail_closed_self_test(
     slug: &str,
@@ -282,7 +359,7 @@ pub fn run_fail_closed_self_test(
         r#"
 table inet {probe_table} {{
     chain selftest_nat {{
-        type nat hook output priority dstnat; policy accept;
+        type nat hook output priority -100; policy accept;
         ip daddr 198.18.255.254 {skuid_line} udp dport 53 redirect to :53535
     }}
     chain selftest_filter {{
@@ -310,17 +387,17 @@ delete table inet {probe_table}
 
     match probe {
         Ok(out) if out.status.success() => {
-            let passed = dns_ok;
+            let stopped = drops_out_of_scope(slug, policy, uid);
             FirewallSelfTestReport {
-                passed,
+                passed: dns_ok && stopped.is_ok(),
                 backend: "nftables (inet)".into(),
                 dns_scope_enforced: dns_ok,
-                egress_drop_verified: true,
+                egress_drop_verified: stopped.is_ok(),
                 uid_match_supported: true,
-                diagnostic: if passed {
-                    "Container nftables egress filtering, UID owner matching, and fail-closed scoped DNS checks all passed.".into()
-                } else {
-                    "Scoped DNS self-test failed to reject out-of-scope or metadata probe.".into()
+                diagnostic: match (dns_ok, stopped) {
+                    (true, Ok(())) => "Traffic outside the scope is stopped, and names outside the scope aren't looked up.".into(),
+                    (false, _) => "Names outside the scope or cloud metadata addresses were not refused.".into(),
+                    (true, Err(reason)) => format!("The firewall check failed: {reason}."),
                 },
             }
         }

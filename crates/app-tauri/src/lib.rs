@@ -1,25 +1,28 @@
+pub mod alerts;
 pub mod commands;
 pub mod ipc_stream;
+pub mod runs;
 pub mod runtime;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use core_ai::{HttpClients, RetryPolicy};
 use core_domain::{AuditEntry, AuditOutcome};
-use core_orchestrator::ChatEngine;
+use core_orchestrator::{ChatEngine, Queue};
 use core_security::{
-    BaseSecretScrubber, EncryptedVault, MasterKeyProvider, OsKeychainProvider, PermissionGate,
+    BaseSecretScrubber, EncryptedVault, MasterKeyProvider, OsKeychainProvider,
 };
 use core_skills::SkillRegistry;
 use core_storage::Storage;
+use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
 use crate::commands::chat::{ChatRuns, ContainerFiles};
 use crate::commands::terminal::PtyManager;
-use crate::commands::tools::QueuedToolDispatch;
+use crate::alerts::Alerts;
+use crate::runs::{ContainerRunner, RunScreens};
 use crate::runtime::LocalContainerBackend;
 
 pub struct AppState {
@@ -29,11 +32,12 @@ pub struct AppState {
     pub http: HttpClients,
     pub chat: Arc<ChatEngine>,
     pub chat_runs: Arc<ChatRuns>,
-    pub permission_gate: Arc<PermissionGate>,
+    pub queue: Arc<Queue>,
+    pub run_screens: Arc<RunScreens>,
+    pub alerts: Alerts,
     pub runtime: Arc<LocalContainerBackend>,
     pub skills: Arc<SkillRegistry>,
     pub pty_manager: Arc<PtyManager>,
-    pub queued_dispatches: Mutex<HashMap<String, QueuedToolDispatch>>,
 }
 
 impl AppState {
@@ -73,6 +77,23 @@ impl AppState {
 
         let http =
             HttpClients::new().map_err(|e| format!("could not prepare network access: {e}"))?;
+        let run_screens = Arc::new(RunScreens::default());
+        let runner = ContainerRunner {
+            runtime: runtime.clone(),
+            storage: storage.clone(),
+            screens: run_screens.clone(),
+        };
+        let queue = Queue::new(
+            storage.clone(),
+            vault.clone(),
+            skills.clone(),
+            Arc::new(runner),
+            Box::new(Utc::now),
+            tauri::async_runtime::handle().inner().clone(),
+        );
+        if let Err(err) = queue.recover() {
+            tracing::error!("could not close runs left open: {err}");
+        }
         let chat = Arc::new(ChatEngine {
             storage: storage.clone(),
             vault: vault.clone(),
@@ -83,6 +104,8 @@ impl AppState {
             }),
             policy: RetryPolicy::default(),
             key_guard: Mutex::new(()),
+            queue: queue.clone(),
+            offered: Mutex::default(),
         });
 
         Ok(Self {
@@ -92,11 +115,12 @@ impl AppState {
             http,
             chat,
             chat_runs: Arc::new(ChatRuns::default()),
-            permission_gate: Arc::new(PermissionGate::new()),
+            queue,
+            run_screens,
+            alerts: Alerts::default(),
             runtime,
             skills,
             pty_manager: Arc::new(PtyManager::new()),
-            queued_dispatches: Mutex::new(HashMap::new()),
         })
     }
 
@@ -200,7 +224,25 @@ pub fn run() {
     let state = AppState::init().expect("failed to initialize Dylen Rift core state");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(state)
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let state = app.state::<AppState>();
+            state.queue.on_change(move |engagement_id| {
+                let state = handle.state::<AppState>();
+                // The engagement may just have been deleted.
+                let Ok(view) = state.queue.view(engagement_id) else {
+                    return;
+                };
+                state.alerts.queue_changed(&handle, &view);
+                if let Err(err) = handle.emit("queue-event", &view) {
+                    tracing::warn!("could not send a queue event: {err}");
+                }
+            });
+            state.queue.watch_the_clock();
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::settings::get_settings,
             commands::settings::save_settings,
@@ -220,10 +262,23 @@ pub fn run() {
             commands::chat::send_chat_message,
             commands::chat::retry_chat_answer,
             commands::chat::stop_chat_answer,
+            commands::chat::offer_chat_messages,
             commands::chat::fork_chat_thread,
             commands::chat::delete_chat_thread,
             commands::chat::unlock_saved_logins,
             commands::chat::open_link,
+            commands::queue::get_queue,
+            commands::queue::answer_approval,
+            commands::queue::stop_queue_item,
+            commands::queue::move_queue_item_up,
+            commands::queue::pause_queue,
+            commands::queue::pause_agent,
+            commands::queue::resume_held_run,
+            commands::queue::attach_runs,
+            commands::queue::detach_runs,
+            commands::queue::send_run_input,
+            commands::queue::resize_runs,
+            commands::queue::interrupt_run,
             commands::engagements::list_engagements,
             commands::engagements::create_engagement,
             commands::engagements::update_engagement_scope,
@@ -236,9 +291,6 @@ pub fn run() {
             commands::security::list_grants,
             commands::security::revoke_grant,
             commands::security::revoke_all_engagement_grants,
-            commands::security::list_pending_approvals,
-            commands::security::request_tool_approval,
-            commands::security::resolve_approval,
             commands::security::list_audit_entries,
             commands::runtime::provision_engagement_container,
             commands::runtime::get_container_status,
@@ -246,11 +298,7 @@ pub fn run() {
             commands::terminal::open_terminal_session,
             commands::terminal::send_terminal_input,
             commands::terminal::resize_terminal,
-            commands::terminal::interrupt_terminal,
-            commands::terminal::pause_terminal,
-            commands::terminal::resume_terminal,
             commands::terminal::close_terminal_session,
-            commands::terminal::run_dispatch_in_terminal,
             commands::terminal::list_terminal_sessions,
             commands::terminal::list_terminal_blocks,
             commands::terminal::get_terminal_block,
@@ -261,7 +309,7 @@ pub fn run() {
             commands::labs::open_lab_in_browser,
             commands::tools::list_tools,
             commands::tools::get_tool_playbook,
-            commands::tools::prepare_tool_run,
+            commands::tools::run_tool,
             commands::plan::list_plan_checks,
             commands::plan::add_plan_check,
             commands::plan::update_plan_check_status,

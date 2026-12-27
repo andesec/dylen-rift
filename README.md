@@ -79,13 +79,12 @@ make run
 | `make test` | Runs focused AI, security, storage, skills, and runner tests |
 | `make build` | Builds the production UI bundle and release Rust workspace binaries |
 | `make bundle` | Packages native installers via `cargo-tauri` (`.app`/`.dmg`, `.deb`/`.AppImage`, `.msi`/`.exe`) |
-| `make toolbox-image` | Optionally pre-builds the local `dylen-rift-toolbox:phase1` container image (also built automatically on first engagement or lab start) |
 
 ### First-run walkthrough
 
 1. Start Docker Desktop, OrbStack, or Podman before launching.
 2. Open **Practice labs** and click **Launch lab** on **OWASP Juice Shop** for a safe, isolated local target (or click **New engagement** to configure your own authorized scope).
-3. On first start, Dylen Rift builds its local multi-arch container toolbox image natively on your machine (one-time build), runs a fail-closed firewall self-test, and opens **Plan & checklist** alongside the built-in **Shared Terminal**.
+3. On first start, Dylen Rift builds its local multi-arch container toolbox image natively on your machine (a few minutes the first time, and again when an update changes it), checks that its firewall really stops traffic outside the scope, and opens **Plan & checklist** alongside the built-in **Shared Terminal**.
 
 ---
 
@@ -117,7 +116,7 @@ Pull requests for bug fixes, improvements, and new features are welcome, provide
 
 Dylen Rift is in active early development.
 
-- **User guides:** [Chat](docs/guides/chat.md), [AI connections](docs/guides/ai-connections.md)
+- **User guides:** [Chat](docs/guides/chat.md), [The agent and the Queue](docs/guides/agent-and-queue.md), [AI connections](docs/guides/ai-connections.md)
 - **Domain & UI vocabulary:** [`docs/vocabulary.md`](docs/vocabulary.md)
 - **Project index:** [`project-index.md`](project-index.md)
 - **System architecture:** [`docs/architecture.md`](docs/architecture.md)

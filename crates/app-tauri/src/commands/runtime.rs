@@ -49,6 +49,7 @@ pub async fn provision_engagement_container(
             &report.diagnostic,
         );
     }
+    state.queue.kick(&engagement_id);
 
     Ok(status)
 }

@@ -100,9 +100,12 @@ impl Lookups<'_> {
                 "Read the scope".to_string(),
             )),
             _ => {
-                let known: Vec<String> = definitions().into_iter().map(|d| d.name).collect();
+                let known: Vec<String> = crate::actions::definitions()
+                    .into_iter()
+                    .map(|definition| definition.name)
+                    .collect();
                 Err(format!(
-                    "There is no lookup called {name}. Available: {}.",
+                    "There is nothing called {name}. Available: {}.",
                     known.join(", ")
                 ))
             }
@@ -316,7 +319,15 @@ impl Lookups<'_> {
                 phase = &step.phase_name;
                 text.push_str(&format!("## {phase}\n"));
             }
-            text.push_str(&format!("- [{}] {}", status_name(step.status), step.title));
+            text.push_str(&format!(
+                "- [{}] {} (id {})",
+                status_name(step.status),
+                step.title,
+                step.id
+            ));
+            if step.settled_by_user {
+                text.push_str(", settled by the person");
+            }
             if !step.subtitle.is_empty() {
                 text.push_str(&format!(" ({})", one_line(&(self.hide)(&step.subtitle)?, FACTS_CHARS)));
             }
@@ -368,10 +379,7 @@ pub fn describe_scope(scope: &ScopePolicy) -> String {
         }
     };
     let hours = if scope.testing_hours.enabled {
-        format!(
-            "{}:00 to {}:00 UTC",
-            scope.testing_hours.start_hour_utc, scope.testing_hours.end_hour_utc
-        )
+        scope.testing_hours.describe()
     } else {
         "any time".to_string()
     };
@@ -384,13 +392,13 @@ pub fn describe_scope(scope: &ScopePolicy) -> String {
 }
 
 /// Marks text as data. The tag's name is random, so nothing inside can close it early.
-fn wrap(source: &str, text: &str) -> String {
+pub(crate) fn wrap(source: &str, text: &str) -> String {
     let id = Uuid::new_v4().simple().to_string();
     let tag = format!("data-{}", &id[..8]);
     format!("<{tag} source=\"{source}\">\n{text}\n</{tag}>")
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(arguments: &str) -> Result<T, String> {
+pub(crate) fn parse<T: for<'de> Deserialize<'de>>(arguments: &str) -> Result<T, String> {
     let arguments = if arguments.trim().is_empty() {
         "{}"
     } else {
@@ -405,7 +413,7 @@ fn failed(err: StorageError) -> String {
 }
 
 /// One page of a text, and a note about what is left.
-fn page_of(text: &str, start_line: usize) -> (String, String) {
+pub(crate) fn page_of(text: &str, start_line: usize) -> (String, String) {
     let total = text.lines().count();
     let first = start_line.max(1);
     let mut page = String::new();
@@ -437,7 +445,7 @@ fn page_of(text: &str, start_line: usize) -> (String, String) {
 }
 
 /// What was saved about an asset, as `key: value` pairs.
-fn asset_facts(asset: &Asset) -> String {
+pub(crate) fn asset_facts(asset: &Asset) -> String {
     let facts: Value = serde_json::from_str(&asset.metadata_json).unwrap_or(Value::Null);
     let facts: Vec<String> = facts
         .as_object()
@@ -454,7 +462,7 @@ fn asset_facts(asset: &Asset) -> String {
     facts.join(", ")
 }
 
-fn kind_name(kind: AssetKind) -> &'static str {
+pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
     match kind {
         AssetKind::Host => "host",
         AssetKind::Endpoint => "endpoint",
@@ -491,7 +499,7 @@ pub(crate) fn one_line(text: &str, max_chars: usize) -> String {
     format!("{cut}…")
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub(crate) fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 

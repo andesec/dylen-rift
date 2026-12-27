@@ -18,6 +18,9 @@ const NO_LOOKUPS: &str = include_str!("../../../prompts/no_lookups.md");
 /// The latest messages of the user that a summary leaves word for word, with all that followed.
 const KEPT_MESSAGES: usize = 2;
 
+/// The latest steps of a long run that are left word for word.
+const KEPT_STEPS: usize = 6;
+
 /// Hides secrets before text is stored or sent. Without a scrubber only what looks like a token is
 /// hidden, because nothing is known about saved logins then.
 pub(crate) fn hide(scrubber: Option<&OutboundScrubber>, text: &str) -> Result<String, String> {
@@ -136,9 +139,11 @@ impl History {
             .collect();
         // Keeping fewer is better than not being able to go on at all.
         let kept = messages.len().min(KEPT_MESSAGES);
+        let has_older = |cut: &usize| *cut > 0 && self.turns[cut - 1].0.seq > covered;
         let cut = (messages.len() - kept..messages.len())
             .map(|at| messages[at])
-            .find(|cut| *cut > 0 && self.turns[cut - 1].0.seq > covered)?;
+            .find(has_older)
+            .or_else(|| self.cut_between_steps(covered).filter(has_older))?;
 
         let mut turns = self.sent_turns(cut);
         turns.push(Turn {
@@ -152,6 +157,19 @@ impl History {
             ..request.clone()
         };
         Some((summary, self.turns[cut - 1].0.seq))
+    }
+
+    /// Where to cut when one message led to so many steps that they fill everything: before the
+    /// latest steps. Always between a result and the answer to it.
+    fn cut_between_steps(&self, covered: i64) -> Option<usize> {
+        let steps: Vec<usize> = (1..self.turns.len())
+            .filter(|&at| {
+                self.turns[at].0.role == TurnRole::Assistant
+                    && self.turns[at - 1].0.role == TurnRole::Tool
+                    && self.turns[at].0.seq > covered
+            })
+            .collect();
+        steps.len().checked_sub(KEPT_STEPS).map(|at| steps[at])
     }
 
     pub fn last_seq(&self) -> i64 {

@@ -1,6 +1,6 @@
 # Workspace manifest for building rift-runner inside the toolbox image (copied in as Cargo.toml).
 # Leaves out the desktop crates. Every `workspace = true` dependency of the three crates below
-# must be listed here, even optional ones the runner never compiles (keyring).
+# must be listed here, even optional ones the runner never compiles (keyring, security-framework).
 [workspace]
 resolver = "2"
 members = [
@@ -21,11 +21,12 @@ serde_json = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net", "process", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net", "process", "signal", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ipnet = { version = "2", features = ["serde"] }
 sha2 = "0.10"
+hmac = "0.12"
 hex = "0.4"
 base64 = "0.22"
 regex = "1"
@@ -35,6 +36,7 @@ chacha20poly1305 = "0.10"
 argon2 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
 keyring = "3"
-portable-pty = "0.8"
+security-framework = "2.11"
+portable-pty = "0.9"
 alacritty_terminal = "0.26"
 libc = "0.2"

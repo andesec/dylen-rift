@@ -4,12 +4,10 @@ import type {
   AiConnection,
   AiTotals,
   AppSettings,
-  ApprovedDispatch,
   Asset,
   AssetCounts,
   AssetKind,
   AuditEntry,
-  CapabilityTier,
   ChatThread,
   ChatTurn,
   ContainerProvisionStatus,
@@ -19,13 +17,13 @@ import type {
   LaunchLabResponse,
   Mention,
   OwnModelFacts,
-  PendingApproval,
   PermissionDecision,
   PermissionGrant,
   PlanCheck,
   PlanCheckStatus,
   PracticeLabRecord,
-  PrepareToolRunResult,
+  QueueItem,
+  QueueView,
   RuntimeDiscoveryStatus,
   SaveAiConnectionInput,
   ScopeCheckResult,
@@ -36,6 +34,7 @@ import type {
   TerminalSessionRecord,
   ThinkingLevel,
   ToolInventoryItem,
+  UpdatedScope,
   UploadWorkspaceFileResult,
   VaultBackendStatus,
   VaultSecretMeta,
@@ -72,6 +71,8 @@ export function createBinaryChannel(
   };
   return channel;
 }
+
+let nextRunsView = 1;
 
 export const api = {
   getSettings(): Promise<AppSettings> {
@@ -164,6 +165,14 @@ export const api = {
     return invoke<ChatTurn[]>("retry_chat_answer", params);
   },
 
+  /** Tells a running answer what waits, so it is read between two steps. */
+  offerChatMessages(
+    threadId: string,
+    messages: { messageId: string; text: string; mentions: Mention[] }[],
+  ): Promise<void> {
+    return invoke<void>("offer_chat_messages", { threadId, messages });
+  },
+
   stopChatAnswer(threadId: string): Promise<void> {
     return invoke<void>("stop_chat_answer", { threadId });
   },
@@ -204,8 +213,8 @@ export const api = {
     engagementId: string,
     scope: ScopePolicy,
     containerMode: Engagement["containerMode"],
-  ): Promise<Engagement> {
-    return invoke<Engagement>("update_engagement_scope", {
+  ): Promise<UpdatedScope> {
+    return invoke<UpdatedScope>("update_engagement_scope", {
       engagementId,
       scope,
       containerMode,
@@ -279,22 +288,68 @@ export const api = {
     return invoke<number>("revoke_all_engagement_grants", { engagementId });
   },
 
-  listPendingApprovals(engagementId?: string | null): Promise<PendingApproval[]> {
-    return invoke<PendingApproval[]>("list_pending_approvals", {
-      engagementId: engagementId ?? null,
+  /* --- Queue --- */
+
+  getQueue(engagementId: string): Promise<QueueView> {
+    return invoke<QueueView>("get_queue", { engagementId });
+  },
+
+  answerApproval(params: {
+    itemId: string;
+    decision: PermissionDecision;
+    editedCommand?: string | null;
+    /** Goes to the agent when the answer is no. */
+    message?: string | null;
+  }): Promise<void> {
+    return invoke<void>("answer_approval", {
+      itemId: params.itemId,
+      decision: params.decision,
+      editedCommand: params.editedCommand ?? null,
+      message: params.message ?? null,
     });
   },
 
-  resolveApproval(params: {
-    approvalId: string;
-    decision: PermissionDecision;
-    editedCommand?: string | null;
-  }): Promise<ApprovedDispatch | null> {
-    return invoke<ApprovedDispatch | null>("resolve_approval", {
-      approvalId: params.approvalId,
-      decision: params.decision,
-      editedCommand: params.editedCommand ?? null,
-    });
+  stopQueueItem(itemId: string): Promise<void> {
+    return invoke<void>("stop_queue_item", { itemId });
+  },
+
+  moveQueueItemUp(itemId: string): Promise<void> {
+    return invoke<void>("move_queue_item_up", { itemId });
+  },
+
+  pauseQueue(engagementId: string, paused: boolean): Promise<void> {
+    return invoke<void>("pause_queue", { engagementId, paused });
+  },
+
+  pauseAgent(engagementId: string, paused: boolean): Promise<void> {
+    return invoke<void>("pause_agent", { engagementId, paused });
+  },
+
+  resumeHeldRun(engagementId: string): Promise<void> {
+    return invoke<void>("resume_held_run", { engagementId });
+  },
+
+  /** Shows an engagement's runs, starting with the latest ones. Returns how to end that. */
+  attachRuns(engagementId: string, onRawBytes: (bytes: Uint8Array) => void): () => void {
+    const view = nextRunsView++;
+    const rawChannel = createBinaryChannel(onRawBytes);
+    invoke<void>("attach_runs", { engagementId, view, rawChannel }).catch((err) =>
+      console.error("[Dylen Rift] attach runs", err),
+    );
+    return () => void invoke<void>("detach_runs", { engagementId, view }).catch(() => {});
+  },
+
+  sendRunInput(engagementId: string, data: string): Promise<void> {
+    return invoke<void>("send_run_input", { engagementId, data });
+  },
+
+  resizeRuns(engagementId: string, cols: number, rows: number): Promise<void> {
+    return invoke<void>("resize_runs", { engagementId, cols, rows });
+  },
+
+  /** Ctrl+C in Runs. Also pauses the agent when the run is its own. */
+  interruptRun(engagementId: string): Promise<void> {
+    return invoke<void>("interrupt_run", { engagementId });
   },
 
   /* --- Shared Terminal --- */
@@ -328,38 +383,8 @@ export const api = {
     return invoke<void>("resize_terminal", { sessionId, cols, rows });
   },
 
-  interruptTerminal(sessionId: string): Promise<void> {
-    return invoke<void>("interrupt_terminal", { sessionId });
-  },
-
-  pauseTerminal(sessionId: string): Promise<void> {
-    return invoke<void>("pause_terminal", { sessionId });
-  },
-
-  resumeTerminal(sessionId: string): Promise<void> {
-    return invoke<void>("resume_terminal", { sessionId });
-  },
-
   closeTerminalSession(sessionId: string): Promise<void> {
     return invoke<void>("close_terminal_session", { sessionId });
-  },
-
-  runDispatchInTerminal(params: {
-    engagementId: string;
-    sessionId: string;
-    toolId?: string | null;
-    command: string;
-    secretId?: string | null;
-    planCheckId?: string | null;
-  }): Promise<string> {
-    return invoke<string>("run_dispatch_in_terminal", {
-      engagementId: params.engagementId,
-      sessionId: params.sessionId,
-      toolId: params.toolId ?? null,
-      command: params.command,
-      secretId: params.secretId ?? null,
-      planCheckId: params.planCheckId ?? null,
-    });
   },
 
   listTerminalSessions(engagementId: string): Promise<TerminalSessionRecord[]> {
@@ -430,19 +455,18 @@ export const api = {
     return invoke<string>("get_tool_playbook", { toolId });
   },
 
-  prepareToolRun(params: {
+  /** Puts a tool into the queue. */
+  runTool(params: {
     engagementId: string;
     toolId: string;
     target: string;
     secretId?: string | null;
-    planCheckId?: string | null;
-  }): Promise<PrepareToolRunResult> {
-    return invoke<PrepareToolRunResult>("prepare_tool_run", {
+  }): Promise<QueueItem> {
+    return invoke<QueueItem>("run_tool", {
       engagementId: params.engagementId,
       toolId: params.toolId,
       target: params.target,
       secretId: params.secretId ?? null,
-      planCheckId: params.planCheckId ?? null,
     });
   },
 
@@ -500,8 +524,8 @@ export const api = {
     engagementId: string;
     checkId: string;
     targetOverride?: string | null;
-  }): Promise<PrepareToolRunResult> {
-    return invoke<PrepareToolRunResult>("run_plan_check", {
+  }): Promise<QueueItem> {
+    return invoke<QueueItem>("run_plan_check", {
       engagementId: params.engagementId,
       checkId: params.checkId,
       targetOverride: params.targetOverride ?? null,
@@ -534,18 +558,6 @@ export const api = {
       engagementId,
       target,
     });
-  },
-
-  requestToolApprovalPreview(params: {
-    engagementId: string;
-    toolId: string;
-    tier: CapabilityTier;
-    destructiveCeiling: boolean;
-    summary: string;
-    commandPreview: string;
-    targetDisplay: string;
-  }): Promise<PendingApproval | null> {
-    return invoke<PendingApproval | null>("request_tool_approval", params);
   },
 
   listAuditEntries(engagementId: string, limit = 50): Promise<AuditEntry[]> {

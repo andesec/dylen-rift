@@ -951,6 +951,134 @@ summary:focus-visible,
   font: 12px/1.5 var(--font-mono);
 }
 
+.perm-why {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.perm-warning {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--warn);
+}
+
+.perm-instead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hours-banner {
+  max-width: 760px;
+  margin: 12px auto 0;
+}
+
+/* Queue */
+.queue-menu {
+  width: 400px;
+  max-width: calc(100vw - 16px);
+}
+
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 2px 8px;
+}
+
+.queue-head strong {
+  font-weight: 500;
+}
+
+.queue-head span {
+  flex: 1;
+}
+
+.queue-head span,
+.queue-label,
+.queue-detail,
+.queue-foot,
+.queue-empty {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.queue-label,
+.queue-foot,
+.queue-empty {
+  padding: 6px 8px 2px;
+}
+
+.queue-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.queue-note .pbtn,
+.queue-note .link-btn {
+  flex: none;
+}
+
+.queue-list {
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 2px 5px 8px;
+  border-radius: 6px;
+}
+
+.queue-row:hover {
+  background: var(--bg-hover);
+}
+
+.queue-row .drow-main {
+  flex: 1;
+}
+
+.queue-title,
+.queue-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-title {
+  font-size: 12.5px;
+}
+
+/* What the agent runs, in Chat */
+.run-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.run-line > svg {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.run-line .tl-text {
+  color: var(--ink-1);
+}
+
+.run-line-detail {
+  flex: none;
+  color: var(--ink-3);
+}
+
 .perm-btns {
   display: flex;
   align-items: center;
@@ -1395,10 +1523,6 @@ summary:focus-visible,
   align-items: center;
   gap: 6px;
   flex: none;
-}
-
-.term-state.paused {
-  color: var(--warn);
 }
 
 .term-status-left {

@@ -155,6 +155,8 @@ pub struct LookupView {
     /// Exactly what the model got to read.
     content: String,
     is_error: bool,
+    /// The queue item it came from.
+    run: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -163,34 +165,37 @@ pub struct ChatTurnView {
     #[serde(flatten)]
     turn: ChatTurn,
     lookups: Vec<LookupView>,
+    /// It asked for something to be done. Without a turn after it, that was interrupted.
+    has_calls: bool,
 }
 
 impl From<&ChatTurn> for ChatTurnView {
     fn from(turn: &ChatTurn) -> Self {
-        let lookups = if turn.role == TurnRole::Tool {
-            serde_json::from_str::<Vec<Part>>(&turn.parts_json)
-                .unwrap_or_default()
+        let parts: Vec<Part> = match turn.role {
+            TurnRole::User => Vec::new(),
+            _ => serde_json::from_str(&turn.parts_json).unwrap_or_default(),
+        };
+        Self {
+            has_calls: parts.iter().any(|part| matches!(part, Part::ToolCall { .. })),
+            lookups: parts
                 .into_iter()
                 .filter_map(|part| match part {
                     Part::ToolResult {
                         content,
                         is_error,
                         summary,
+                        run,
                         ..
                     } => Some(LookupView {
                         summary,
                         content,
                         is_error,
+                        run,
                     }),
                     _ => None,
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Self {
+                .collect(),
             turn: turn.clone(),
-            lookups,
         }
     }
 }
@@ -221,6 +226,7 @@ enum What<'a> {
     Thinking { turn_id: &'a str },
     Waiting { turn_id: &'a str, seconds: u64, reason: &'a str },
     Shortening,
+    Paused { paused: bool },
     Ended,
 }
 
@@ -238,6 +244,8 @@ struct Window {
     engagement_id: String,
     pending: Mutex<Pending>,
     wake: Notify,
+    /// The last turn, once this answer has run something: only then is its end worth an alert.
+    worked: Mutex<Option<(String, bool)>>,
 }
 
 impl Window {
@@ -285,7 +293,13 @@ impl Window {
 impl ChatObserver for Window {
     fn turn(&self, turn: &ChatTurn) {
         self.flush();
-        self.emit(What::Turn { turn: turn.into() });
+        let view = ChatTurnView::from(turn);
+        if let Ok(mut worked) = self.worked.lock() {
+            if worked.is_some() || view.lookups.iter().any(|lookup| lookup.run.is_some()) {
+                *worked = Some((turn.id.clone(), turn.status == TurnStatus::Paused));
+            }
+        }
+        self.emit(What::Turn { turn: view });
     }
 
     fn text(&self, turn_id: &str, more: &str) {
@@ -311,6 +325,10 @@ impl ChatObserver for Window {
     fn shortening(&self) {
         self.emit(What::Shortening);
     }
+
+    fn paused(&self, paused: bool) {
+        self.emit(What::Paused { paused });
+    }
 }
 
 /// Lets the thread's model answer in the background. The caller has taken the thread already.
@@ -321,6 +339,7 @@ fn run(app: AppHandle, thread: &ChatThread, cancel: CancellationToken) {
         engagement_id: thread.engagement_id.clone(),
         pending: Mutex::default(),
         wake: Notify::new(),
+        worked: Mutex::default(),
     });
     let sender = window.clone();
     let frames: tauri::async_runtime::JoinHandle<()> = tauri::async_runtime::spawn(async move {
@@ -352,8 +371,14 @@ impl Drop for Running {
         self.frames.abort();
         self.window.flush();
         let state = self.window.app.state::<AppState>();
+        state.chat.offer(&self.window.thread_id, Vec::new());
         state.chat_runs.end(&self.window.thread_id);
         self.window.emit(What::Ended);
+        let worked = self.window.worked.lock().ok().and_then(|worked| worked.clone());
+        if let Some((turn_id, paused)) = worked {
+            let Window { app, engagement_id, .. } = self.window.as_ref();
+            state.alerts.agent_done(app, engagement_id, &turn_id, paused);
+        }
     }
 }
 
@@ -474,7 +499,36 @@ fn take(state: &AppState, thread: &ChatThread) -> Result<CancellationToken, Chat
         .ok_or_else(|| ChatError::other("This chat is still being answered."))
 }
 
-/// Asks for an unfinished or failed answer again.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedMessage {
+    message_id: String,
+    text: String,
+    mentions: Vec<Mention>,
+}
+
+/// Tells a running answer what the user has written meanwhile, so it reads that between two steps.
+/// The window keeps the messages too, and sends what wasn't read when the answer ends.
+#[tauri::command]
+pub fn offer_chat_messages(
+    state: State<'_, AppState>,
+    thread_id: String,
+    messages: Vec<OfferedMessage>,
+) {
+    if state.chat_runs.is_running(&thread_id) {
+        let messages = messages
+            .into_iter()
+            .map(|message| NewMessage {
+                id: message.message_id,
+                text: message.text,
+                mentions: message.mentions,
+            })
+            .collect();
+        state.chat.offer(&thread_id, messages);
+    }
+}
+
+/// Goes on with an answer that was interrupted, stopped, paused or failed.
 #[tauri::command]
 pub fn retry_chat_answer(
     app: AppHandle,
@@ -493,6 +547,12 @@ pub fn retry_chat_answer(
         .storage
         .save_chat_thread(&thread)
         .map_err(failed)
+        .and_then(|()| {
+            state
+                .queue
+                .undo_restart_pause(&thread.engagement_id)
+                .map_err(ChatError::other)
+        })
         .and_then(|()| state.chat.prepare_retry(&thread_id));
     if let Err(err) = prepared {
         state.chat_runs.end(&thread_id);
@@ -525,6 +585,8 @@ pub fn delete_chat_thread(
     thread_id: String,
 ) -> Result<(), ChatError> {
     state.chat_runs.stop(&thread_id);
+    let thread = state.storage.get_chat_thread(&thread_id).map_err(failed)?;
+    state.queue.stop_thread(&thread.engagement_id, &thread_id);
     state.storage.delete_chat_thread(&thread_id).map_err(failed)
 }
 

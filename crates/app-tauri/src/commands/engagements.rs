@@ -1,10 +1,11 @@
 use chrono::Utc;
 use core_domain::{
-    ContainerIsolationMode, CreateEngagementInput, Engagement, EngagementPreset, ScopePolicy,
+    AuditOutcome, ContainerIsolationMode, CreateEngagementInput, Engagement, EngagementPreset, ScopePolicy,
     SecretKind, VaultSecretMeta,
 };
 use core_security::validate_scope_policy;
 use core_skills::default_plan_checks;
+use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
 
@@ -103,13 +104,21 @@ pub fn create_engagement(
     Ok(engagement)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatedScope {
+    engagement: Engagement,
+    /// Why the running container doesn't enforce it yet.
+    container_problem: Option<String>,
+}
+
 #[tauri::command]
 pub async fn update_engagement_scope(
     state: State<'_, AppState>,
     engagement_id: String,
     scope: ScopePolicy,
     container_mode: ContainerIsolationMode,
-) -> Result<Engagement, String> {
+) -> Result<UpdatedScope, String> {
     validate_scope_policy(&scope).map_err(|err| err.to_string())?;
 
     let previous = state.storage.get_engagement(&engagement_id).map_err(|err| {
@@ -155,16 +164,39 @@ pub async fn update_engagement_scope(
         }
     }
 
-    // Push updated rules live into the running container if online.
-    if let Err(err) = state
-        .runtime
-        .apply_scope(&updated, &updated.scope, socket_override.as_deref())
-        .await
-    {
-        tracing::warn!("live runner scope sync skipped/failed: {err}");
+    if previous.scope.testing_hours != updated.scope.testing_hours {
+        let hours = &updated.scope.testing_hours;
+        let now = if hours.enabled {
+            hours.describe()
+        } else {
+            "any time".into()
+        };
+        state.record_scrubbed_audit(
+            &engagement_id,
+            AuditOutcome::TestingHoursChanged,
+            None,
+            None,
+            &format!("Testing hours are now: {now}"),
+        );
     }
 
-    Ok(updated)
+    // Until the container has the new rules, nothing runs in it: every start checks them.
+    let container_problem = state
+        .runtime
+        .apply_scope(&updated, socket_override.as_deref())
+        .await
+        .err()
+        .map(|err| {
+            tracing::error!("the container didn't take the new scope: {err}");
+            err.to_string()
+        });
+    let reach = !previous.scope.same_reach(&updated.scope);
+    state.queue.scope_changed(&engagement_id, reach);
+
+    Ok(UpdatedScope {
+        engagement: updated,
+        container_problem,
+    })
 }
 
 #[tauri::command]
@@ -178,11 +210,9 @@ pub async fn delete_engagement(
     })?;
 
     state.chat_runs.stop_all(&engagement_id);
-    let _ = state.permission_gate.clear_for_engagement(&engagement_id);
+    state.queue.stop_all(&engagement_id);
+    state.run_screens.forget(&engagement_id);
     state.pty_manager.close_all_for_engagement(&engagement_id).await;
-    if let Ok(mut queued) = state.queued_dispatches.lock() {
-        queued.retain(|_, v| v.engagement_id != engagement_id);
-    }
     if let Err(err) = state.vault.delete_engagement_secrets(&engagement_id) {
         tracing::error!("failed wiping vault secrets for deleted engagement: {err}");
         return Err("Could not remove this engagement's saved credentials from the vault.".into());

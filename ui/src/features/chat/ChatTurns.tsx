@@ -1,19 +1,34 @@
-import { memo, useDeferredValue, useEffect, useState } from "react";
+import { memo, useDeferredValue, useState } from "react";
 import {
   At,
   CaretRight,
   CircleNotch,
   Copy,
   GitFork,
+  Circle,
+  LockSimple,
   MagnifyingGlass,
+  Pause,
+  Stop,
+  TerminalWindow,
   WarningCircle,
+  Wrench,
 } from "@phosphor-icons/react";
 import { IconButton } from "../../components/IconButton";
-import type { ChatLookup, ChatTurn } from "../../lib/types";
+import type { ChatLookup, ChatTurn, QueueItem, QueueView } from "../../lib/types";
+import { api } from "../../lib/api";
+import { useNow } from "../../lib/useNow";
+import { elapsed, isActive, whyWaiting } from "../queue/queueStore";
 import type { Phase } from "./chatStore";
 import { Markdown } from "./Markdown";
 
-function LookupLine({ lookup }: { lookup: ChatLookup }) {
+function LookupLine({
+  lookup,
+  onShowOutput,
+}: {
+  lookup: ChatLookup;
+  onShowOutput: (itemId: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div className="tl">
@@ -24,22 +39,131 @@ function LookupLine({ lookup }: { lookup: ChatLookup }) {
         data-tip={open ? undefined : "Show exactly what was read"}
         onClick={() => setOpen((v) => !v)}
       >
-        {lookup.isError ? <WarningCircle size={14} /> : <MagnifyingGlass size={14} />}
+        {lookup.isError ? (
+          <WarningCircle size={14} />
+        ) : lookup.run ? (
+          <Wrench size={14} />
+        ) : (
+          <MagnifyingGlass size={14} />
+        )}
         <span className="tl-text">{lookup.summary}</span>
         <CaretRight size={12} className="tl-caret" />
       </button>
-      {open && <pre className="tl-content">{lookup.content}</pre>}
+      {open && (
+        <>
+          <pre className="tl-content">{lookup.content}</pre>
+          {lookup.run && (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => lookup.run && onShowOutput(lookup.run)}
+            >
+              Show the whole output
+            </button>
+          )}
+        </>
+      )}
     </div>
   );
+}
+
+/** What the agent is running or waiting for right now, before there are results. */
+export function OpenRuns({
+  queue,
+  threadId,
+  startingContainer,
+  onStartContainer,
+  onStop,
+}: {
+  queue: QueueView;
+  threadId: string;
+  startingContainer: boolean;
+  onStartContainer: () => void;
+  onStop: (itemId: string) => void;
+}) {
+  const items = queue.open.filter((item) => item.threadId === threadId);
+  const now = useNow(items.some(isActive));
+  if (items.length === 0) return null;
+  const containerOff =
+    queue.hold?.kind === "container_off" && items.some((item) => item.state === "waiting");
+  return (
+    <div className="turn" role="status">
+      {items.map((item) => (
+        <div key={item.id} className="run-line">
+          <RunIcon item={item} />
+          <span className="tl-text">{item.title}</span>
+          <span className="run-line-detail">
+            {item.state === "running"
+              ? elapsed(item.startedAt ?? item.createdAt, now)
+              : item.state === "held_by_hours"
+                ? "On hold until testing hours start"
+                : whyWaiting(item, queue)}
+          </span>
+          <IconButton
+            label={isActive(item) ? "Stop" : "Take out of the queue"}
+            onClick={() => onStop(item.id)}
+          >
+            <Stop size={13} />
+          </IconButton>
+        </div>
+      ))}
+      {containerOff && (
+        <div>
+          <button
+            type="button"
+            className="pbtn pbtn-primary"
+            disabled={startingContainer}
+            onClick={onStartContainer}
+          >
+            <TerminalWindow size={14} />
+            {startingContainer ? "Starting…" : "Start container"}
+          </button>
+        </div>
+      )}
+      {queue.switches.queuePaused && items.some((item) => item.state === "waiting") && (
+        <div>
+          <button
+            type="button"
+            className="pbtn"
+            onClick={() => void api.pauseQueue(queue.engagementId, false)}
+          >
+            Resume the queue
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RunIcon({ item }: { item: QueueItem }) {
+  switch (item.state) {
+    case "running":
+      return <CircleNotch size={14} className="spin" />;
+    case "needs_approval":
+      return (
+        <span className="st st-warn">
+          <LockSimple size={14} />
+        </span>
+      );
+    case "held_by_hours":
+      return <Pause size={14} />;
+    default:
+      return <Circle size={14} />;
+  }
 }
 
 interface TurnProps {
   turn: ChatTurn;
   /** Only between answers: a fork needs a finished place to start from. */
   onFork: ((turnId: string) => void) | null;
+  onShowOutput: (itemId: string) => void;
 }
 
-export const ChatTurnView = memo(function ChatTurnView({ turn, onFork }: TurnProps) {
+export const ChatTurnView = memo(function ChatTurnView({
+  turn,
+  onFork,
+  onShowOutput,
+}: TurnProps) {
   // Rendering Markdown for a long answer can take longer than the next piece needs to arrive.
   const content = useDeferredValue(turn.content);
 
@@ -47,7 +171,7 @@ export const ChatTurnView = memo(function ChatTurnView({ turn, onFork }: TurnPro
     return (
       <div className="turn">
         {turn.lookups.map((lookup, index) => (
-          <LookupLine key={index} lookup={lookup} />
+          <LookupLine key={index} lookup={lookup} onShowOutput={onShowOutput} />
         ))}
       </div>
     );
@@ -108,24 +232,23 @@ export const ChatTurnView = memo(function ChatTurnView({ turn, onFork }: TurnPro
 
 /** Says what a running answer is doing while there is no text to watch. */
 export function PhaseLine({ phase }: { phase: Phase }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (phase.kind !== "waiting") return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [phase]);
-
+  const now = useNow(phase.kind === "waiting");
   let text = "Thinking…";
   if (phase.kind === "shortening") {
     text = "Summarizing the start of this chat to make room…";
+  } else if (phase.kind === "paused") {
+    text = "The agent is paused. Resume it in the title bar.";
   } else if (phase.kind === "waiting") {
     const left = Math.max(0, Math.ceil((phase.until - now) / 1000));
     text = left > 0 ? `${phase.reason} Trying again in ${left} s.` : "Trying again…";
   }
   return (
     <div className="phase" role="status">
-      <CircleNotch size={14} className="spin" />
+      {phase.kind === "paused" ? (
+        <Pause size={14} />
+      ) : (
+        <CircleNotch size={14} className="spin" />
+      )}
       {text}
     </div>
   );

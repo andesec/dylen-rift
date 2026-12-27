@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, NaiveTime, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -45,23 +45,65 @@ pub enum TierPolicyDefault {
     AskFirst,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// When testing is allowed, each day. The end itself is outside, and the window may cross midnight.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TestingHours {
     pub enabled: bool,
-    /// 24-hour UTC start hour (0..=23).
-    pub start_hour_utc: u8,
-    /// 24-hour UTC end hour (0..=23).
-    pub end_hour_utc: u8,
+    /// Minutes after midnight UTC, 0..=1439.
+    pub start_minute_utc: u16,
+    pub end_minute_utc: u16,
 }
 
-impl Default for TestingHours {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            start_hour_utc: 0,
-            end_hour_utc: 23,
+/// What the "Public lookup sites" switch allows. Each knows subdomains and needs no account.
+pub const PUBLIC_LOOKUP_SITES: [&str; 4] = [
+    "crt.sh",
+    "api.hackertarget.com",
+    "rapiddns.io",
+    "web.archive.org",
+];
+
+pub const MINUTES_PER_DAY: u16 = 24 * 60;
+
+impl TestingHours {
+    pub fn is_open(&self, now: DateTime<Utc>) -> bool {
+        if !self.enabled {
+            return true;
         }
+        let minute = (now.hour() * 60 + now.minute()) as u16;
+        if self.start_minute_utc <= self.end_minute_utc {
+            (self.start_minute_utc..self.end_minute_utc).contains(&minute)
+        } else {
+            minute >= self.start_minute_utc || minute < self.end_minute_utc
+        }
+    }
+
+    /// When the window closes, or opens again if it is closed now.
+    pub fn next_change(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        if !self.enabled {
+            return None;
+        }
+        let next = if self.is_open(now) {
+            self.end_minute_utc
+        } else {
+            self.start_minute_utc
+        };
+        let midnight = now.date_naive().and_time(NaiveTime::MIN).and_utc();
+        let today = midnight + Duration::minutes(next.into());
+        Some(if today > now {
+            today
+        } else {
+            today + Duration::days(1)
+        })
+    }
+
+    pub fn describe(&self) -> String {
+        let time = |minute: u16| format!("{:02}:{:02}", minute / 60, minute % 60);
+        format!(
+            "{} to {} UTC",
+            time(self.start_minute_utc),
+            time(self.end_minute_utc)
+        )
     }
 }
 
@@ -73,7 +115,8 @@ pub struct ScopePolicy {
     pub allowed_targets: Vec<String>,
     /// Domains, hosts, or URL path patterns (`/admin/delete/*`) always blocked.
     pub excluded_targets: Vec<String>,
-    /// Explicit passive recon API hosts allowed (e.g. crt.sh) when enabled.
+    /// Public lookup sites a tool may ask about the target, such as crt.sh. They can be reached, but
+    /// are never a target themselves.
     pub passive_recon_allowlist: Vec<String>,
     /// Maximum requests per second across active tools.
     pub max_requests_per_sec: u32,
@@ -84,9 +127,19 @@ pub struct ScopePolicy {
     pub active_scan_policy: TierPolicyDefault,
     /// When true, blocks all outbound cloud AI calls deterministically.
     pub local_ai_only: bool,
-    /// Optional autonomous spend/step pause cap (e.g. `$5.00 / 40 steps`).
+    /// The agent pauses after this much for one message, in cents, or after this many steps.
+    /// `None` is no limit.
     pub auto_pause_spend_usd: Option<u32>,
     pub auto_pause_steps: Option<u32>,
+}
+
+impl ScopePolicy {
+    /// Whether both let the same traffic through, apart from testing hours.
+    pub fn same_reach(&self, other: &Self) -> bool {
+        self.allowed_targets == other.allowed_targets
+            && self.excluded_targets == other.excluded_targets
+            && self.passive_recon_allowlist == other.passive_recon_allowlist
+    }
 }
 
 impl Default for ScopePolicy {

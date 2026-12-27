@@ -15,7 +15,6 @@ import { Segmented } from "../../components/Segmented";
 import { ShortSecretHint } from "../../components/ShortSecretHint";
 import { TargetList } from "../../components/TargetList";
 import type {
-  AutonomyMode,
   CreateEngagementInput,
   NewEngagementDraft,
 } from "../../lib/types";
@@ -130,13 +129,13 @@ export function NewEngagementView({
         preset: draft.preset,
         focusGoals: draft.focusGoals.trim(),
         containerMode: draft.containerMode,
-        autonomyMode: draft.autonomyMode,
+        autonomyMode: "co_pilot",
         scope: {
           allowedTargets: finalAllowed,
           excludedTargets: finalExcluded,
           passiveReconAllowlist: [],
           maxRequestsPerSec: 15,
-          testingHours: { enabled: false, startHourUtc: 0, endHourUtc: 23 },
+          testingHours: { enabled: false, startMinuteUtc: 0, endMinuteUtc: 0 },
           discoveryPolicy: "auto_approved",
           activeScanPolicy: "ask_first",
           localAiOnly: draft.localAiOnly,
@@ -391,25 +390,6 @@ export function NewEngagementView({
                   aria-checked={draft.localAiOnly}
                   aria-label="Local AI only"
                   onClick={() => patch({ localAiOnly: !draft.localAiOnly })}
-                />
-              </div>
-            </div>
-
-            <div className="setting-row">
-              <div className="sr-info">
-                <div className="sr-name">Starting mode</div>
-                <div className="sr-desc">How much Rift explains, and how much it does by itself.</div>
-              </div>
-              <div className="sr-ctrl">
-                <Segmented<AutonomyMode>
-                  label="Starting mode"
-                  value={draft.autonomyMode}
-                  options={[
-                    { value: "learn", label: "Learn" },
-                    { value: "co_pilot", label: "Co-Pilot" },
-                    { value: "autonomous", label: "Autonomous" },
-                  ]}
-                  onChange={(autonomyMode) => patch({ autonomyMode })}
                 />
               </div>
             </div>

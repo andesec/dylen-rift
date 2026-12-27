@@ -41,15 +41,18 @@ interface WaitingMessage extends Draft {
 export type Phase =
   | { kind: "thinking" }
   | { kind: "waiting"; until: number; reason: string }
-  | { kind: "shortening" };
+  | { kind: "shortening" }
+  | { kind: "paused" };
 
 export interface ThreadState {
   /** `null` until loaded. */
   turns: ChatTurn[] | null;
   running: boolean;
   phase: Phase;
-  /** Sent one by one when the current answer is finished. */
+  /** Read by the running answer between two steps, or sent one by one when it is finished. */
   queue: WaitingMessage[];
+  /** The model of the running answer. */
+  model: ModelPick | null;
 }
 
 interface ChatState {
@@ -66,7 +69,7 @@ interface ChatState {
 
 const EMPTY_DRAFT: Draft = { text: "", mentions: [] };
 const THINKING: Phase = { kind: "thinking" };
-const NEW_THREAD: ThreadState = { turns: null, running: false, phase: THINKING, queue: [] };
+const NEW_THREAD: ThreadState = { turns: null, running: false, phase: THINKING, queue: [], model: null };
 
 let state: ChatState = {
   threads: {},
@@ -91,6 +94,16 @@ function subscribe(listener: () => void): () => void {
 
 export function useChat(): ChatState {
   return useSyncExternalStore(subscribe, () => state);
+}
+
+/** Whether any chat of this engagement is being answered. Changes far less often than the chats. */
+export function useAgentWorks(engagementId: string | null): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () =>
+      engagementId !== null &&
+      (state.lists[engagementId] ?? []).some((thread) => state.threads[thread.id]?.running),
+  );
 }
 
 /** Where a draft belongs. */
@@ -139,6 +152,8 @@ function apply(event: ChatEvent): void {
         running: true,
         phase: THINKING,
         turns: thread.turns && withTurn(thread.turns, event.turn),
+        // The running answer has read it.
+        queue: thread.queue.filter((message) => message.id !== event.turn.id),
       });
       return;
     case "text":
@@ -163,6 +178,12 @@ function apply(event: ChatEvent): void {
       return;
     case "shortening":
       patchThread(event.threadId, { running: true, phase: { kind: "shortening" } });
+      return;
+    case "paused":
+      patchThread(event.threadId, {
+        running: true,
+        phase: event.paused ? { kind: "paused" } : THINKING,
+      });
       return;
     case "ended":
       patchThread(event.threadId, { running: false, phase: THINKING });
@@ -274,7 +295,8 @@ export function sendDraft(
   if (threadId && thread && (thread.running || thread.queue.length > 0)) {
     set({ drafts: without(state.drafts, place) });
     patchThread(threadId, { queue: [...thread.queue, message] });
-    if (!thread.running) sendNext(engagementId, threadId, true);
+    if (thread.running) offerWaiting(threadId);
+    else sendNext(engagementId, threadId, true);
     return;
   }
   void deliver(engagementId, threadId, message, () => {
@@ -284,6 +306,26 @@ export function sendDraft(
       set({ drafts: without(state.drafts, place) });
     }
   });
+}
+
+/** Lets the running answer read what waits. A message meant for another model waits for its end. */
+function offerWaiting(threadId: string): void {
+  const thread = threadState(state, threadId);
+  const model = thread.model;
+  const other = thread.queue.findIndex(
+    (m) => m.model.connectionId !== model?.connectionId || m.model.modelId !== model?.modelId,
+  );
+  const messages = other === -1 ? thread.queue : thread.queue.slice(0, other);
+  api
+    .offerChatMessages(
+      threadId,
+      messages.map((m) => ({
+        messageId: m.id,
+        text: m.text,
+        mentions: m.mentions.map((mention) => mention.mention),
+      })),
+    )
+    .catch((err) => console.error("[Dylen Rift] waiting messages", err));
 }
 
 async function deliver(
@@ -297,7 +339,7 @@ async function deliver(
     sending: { ...state.sending, [place]: true },
     errors: { ...state.errors, [place]: null },
   });
-  if (threadId) patchThread(threadId, { running: true, phase: THINKING });
+  if (threadId) patchThread(threadId, { running: true, phase: THINKING, model: message.model });
   try {
     const { thread, turn } = await api.sendChatMessage({
       engagementId,
@@ -315,6 +357,7 @@ async function deliver(
       if (state.open[engagementId] === null || state.open[engagementId] === undefined) {
         set({ open: { ...state.open, [engagementId]: thread.id } });
       }
+      patchThread(thread.id, { model: message.model });
       // Parts of the answer can be here before this reply is. Loading picks them all up.
       await loadTurns(thread.id);
     } else {
@@ -342,7 +385,7 @@ export function sendNext(engagementId: string, threadId: string, evenAfterTroubl
   const [next, ...rest] = thread?.queue ?? [];
   if (!thread || !next || thread.running || state.sending[threadId]) return;
   const last = thread.turns?.[thread.turns.length - 1];
-  const fine = last?.role !== "assistant" || last.status === "complete";
+  const fine = last?.role !== "assistant" || (last.status === "complete" && !last.hasCalls);
   if (!fine && !evenAfterTrouble) return;
   void deliver(engagementId, threadId, next, () => patchThread(threadId, { queue: rest }));
 }
@@ -350,12 +393,13 @@ export function sendNext(engagementId: string, threadId: string, evenAfterTroubl
 export function removeWaiting(threadId: string, messageId: string): void {
   const thread = threadState(state, threadId);
   patchThread(threadId, { queue: thread.queue.filter((m) => m.id !== messageId) });
+  if (thread.running) offerWaiting(threadId);
 }
 
 export async function retryAnswer(threadId: string, model: ModelPick): Promise<void> {
   if (threadState(state, threadId).running) return;
   setError(threadId, null);
-  patchThread(threadId, { running: true, phase: THINKING });
+  patchThread(threadId, { running: true, phase: THINKING, model });
   try {
     await api.retryChatAnswer({ threadId, ...model });
     await loadTurns(threadId);
