@@ -1,0 +1,93 @@
+[
+  {
+    "name": "list_assets",
+    "description": "Lists what has been discovered or uploaded in this engagement: hosts, endpoints, services and files, each with the key facts Rift saved about it. Use it to see the attack surface or to find something by name. It only knows what tools and imports have saved, so an empty list means nothing was saved yet, not that nothing exists. Returns up to 100 entries at a time and says how to get the next ones.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["host", "endpoint", "service", "uploaded_file"],
+          "description": "Only this kind. Leave out for all of them."
+        },
+        "search": {
+          "type": "string",
+          "description": "Only entries whose name or facts contain this text."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Skip this many entries, to read on in a long list."
+        }
+      }
+    }
+  },
+  {
+    "name": "list_commands",
+    "description": "Lists the commands that were run in this engagement's terminal, newest first, with their IDs, result codes and times. Use it to see what was already tried, and to get the ID for read_command_output. Returns up to 50 at a time and says how to get older ones.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Skip this many commands, to read on in a long list."
+        }
+      }
+    }
+  },
+  {
+    "name": "read_command_output",
+    "description": "Reads the saved output of one command. Returns up to 200 lines at a time with the total, so read on only when the rest matters. Very long output was shortened when it was saved.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The command's ID from list_commands."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The first line to read. Starts at 1."
+        }
+      },
+      "required": ["id"]
+    }
+  },
+  {
+    "name": "read_file",
+    "description": "Reads a text file that was uploaded to this engagement, such as an API description or a list of accounts. Returns up to 200 lines at a time with the total. It can't read images, archives or other binary files, and it needs the engagement's container to be running.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The file's name from list_assets."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The first line to read. Starts at 1."
+        }
+      },
+      "required": ["name"]
+    }
+  },
+  {
+    "name": "read_plan",
+    "description": "Reads this engagement's plan: every step with its phase, state, tool and the person's notes. Use it to see what is done, what is open and what was given up on before suggesting what to do next.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "read_scope",
+    "description": "Reads the engagement's scope and rules as they are now: what may be tested, what is off limits, the speed limit and testing hours. You already know the scope from the start of the conversation and are told when it changes, so use this only when you need to be certain.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  }
+]

@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
+use core_ai::{HttpClients, RetryPolicy};
 use core_domain::{AuditEntry, AuditOutcome};
+use core_orchestrator::ChatEngine;
 use core_security::{
     BaseSecretScrubber, EncryptedVault, MasterKeyProvider, OsKeychainProvider, PermissionGate,
 };
@@ -15,6 +17,7 @@ use core_skills::SkillRegistry;
 use core_storage::Storage;
 use uuid::Uuid;
 
+use crate::commands::chat::{ChatRuns, ContainerFiles};
 use crate::commands::terminal::PtyManager;
 use crate::commands::tools::QueuedToolDispatch;
 use crate::runtime::LocalContainerBackend;
@@ -23,6 +26,9 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub storage: Arc<Storage>,
     pub vault: Arc<EncryptedVault>,
+    pub http: HttpClients,
+    pub chat: Arc<ChatEngine>,
+    pub chat_runs: Arc<ChatRuns>,
     pub permission_gate: Arc<PermissionGate>,
     pub runtime: Arc<LocalContainerBackend>,
     pub skills: Arc<SkillRegistry>,
@@ -57,10 +63,35 @@ impl AppState {
             }),
         );
 
+        // Nothing can be running yet, so whatever is still open was cut off when Rift last closed.
+        if let Err(err) = storage
+            .close_open_ai_calls()
+            .and_then(|_| storage.close_open_chat_turns())
+        {
+            tracing::error!("could not close answers left open: {err}");
+        }
+
+        let http =
+            HttpClients::new().map_err(|e| format!("could not prepare network access: {e}"))?;
+        let chat = Arc::new(ChatEngine {
+            storage: storage.clone(),
+            vault: vault.clone(),
+            clients: http.clone(),
+            files: Arc::new(ContainerFiles {
+                runtime: runtime.clone(),
+                storage: storage.clone(),
+            }),
+            policy: RetryPolicy::default(),
+            key_guard: Mutex::new(()),
+        });
+
         Ok(Self {
             data_dir,
             storage,
             vault,
+            http,
+            chat,
+            chat_runs: Arc::new(ChatRuns::default()),
             permission_gate: Arc::new(PermissionGate::new()),
             runtime,
             skills,
@@ -175,6 +206,24 @@ pub fn run() {
             commands::settings::save_settings,
             commands::settings::get_vault_status,
             commands::settings::discover_runtime,
+            commands::ai::list_ai_connections,
+            commands::ai::save_ai_connection,
+            commands::ai::reload_ai_models,
+            commands::ai::delete_ai_connection,
+            commands::ai::set_ai_model_chosen,
+            commands::ai::set_default_ai_model,
+            commands::ai::set_own_model_facts,
+            commands::ai::list_ai_calls,
+            commands::ai::get_ai_totals,
+            commands::chat::list_chat_threads,
+            commands::chat::get_chat_turns,
+            commands::chat::send_chat_message,
+            commands::chat::retry_chat_answer,
+            commands::chat::stop_chat_answer,
+            commands::chat::fork_chat_thread,
+            commands::chat::delete_chat_thread,
+            commands::chat::unlock_saved_logins,
+            commands::chat::open_link,
             commands::engagements::list_engagements,
             commands::engagements::create_engagement,
             commands::engagements::update_engagement_scope,

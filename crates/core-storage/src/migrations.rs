@@ -192,6 +192,117 @@ CREATE TABLE IF NOT EXISTS practice_labs (
 );
 "#;
 
+const SCHEMA_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS ai_connections (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    format TEXT,
+    runs_on TEXT NOT NULL,
+    has_key INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    models_loaded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_models (
+    connection_id TEXT NOT NULL REFERENCES ai_connections(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL,
+    reported_json TEXT NOT NULL,
+    sort_order INTEGER NOT NULL,
+    chosen INTEGER NOT NULL DEFAULT 0,
+    available INTEGER NOT NULL DEFAULT 1,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (connection_id, model_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_models_default
+    ON ai_models(is_default) WHERE is_default = 1;
+"#;
+
+const SCHEMA_V4: &str = r#"
+ALTER TABLE ai_models ADD COLUMN own_json TEXT NOT NULL DEFAULT '{}';
+
+-- Both were created early and never written to.
+DROP TABLE IF EXISTS turns;
+DROP TABLE IF EXISTS threads;
+
+CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    parent_thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    connection_id TEXT,
+    model_id TEXT,
+    cache_key TEXT NOT NULL,
+    context_text TEXT NOT NULL,
+    told_scope TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_threads_engagement ON threads(engagement_id, updated_at DESC);
+
+CREATE TABLE turns (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    status TEXT NOT NULL,
+    content TEXT NOT NULL,
+    parts_json TEXT NOT NULL,
+    mentions_json TEXT NOT NULL,
+    model TEXT,
+    notice TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (thread_id, seq)
+);
+
+CREATE TABLE thread_checkpoints (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    upto_seq INTEGER NOT NULL,
+    made_at_seq INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (thread_id, upto_seq)
+);
+
+-- Fingerprints only: a secret can't be read back from one.
+CREATE TABLE secret_numbers (
+    engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (engagement_id, fingerprint),
+    UNIQUE (engagement_id, number)
+);
+
+CREATE TABLE ai_calls (
+    id TEXT PRIMARY KEY,
+    engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    run_id TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    connection_name TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    host TEXT,
+    runs_on TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT,
+    input_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    output_tokens INTEGER,
+    thinking_tokens INTEGER,
+    reported_cost REAL,
+    calculated_cost REAL,
+    started_at TEXT NOT NULL,
+    first_output_ms INTEGER,
+    duration_ms INTEGER
+);
+
+CREATE INDEX idx_ai_calls_engagement ON ai_calls(engagement_id, started_at DESC);
+"#;
+
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -227,6 +338,22 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![2_i64, chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    if current_version < 3 {
+        tx.execute_batch(SCHEMA_V3)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![3_i64, chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    if current_version < 4 {
+        tx.execute_batch(SCHEMA_V4)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![4_i64, chrono::Utc::now().to_rfc3339()],
         )?;
     }
 

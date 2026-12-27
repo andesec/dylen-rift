@@ -3,6 +3,7 @@ import { CheckCircle, WarningCircle } from "@phosphor-icons/react";
 import { Segmented } from "../../components/Segmented";
 import { StateIcon } from "../../components/StateIcon";
 import { toUserError } from "../../lib/api";
+import { ConnectionsSection } from "./ConnectionsSection";
 import type {
   AppSettings,
   ContainerIsolationMode,
@@ -19,6 +20,7 @@ interface SettingsViewProps {
   checkingRuntime: boolean;
   onSave: (next: AppSettings) => Promise<void>;
   onCheckRuntime: (socketOverride?: string | null) => Promise<void>;
+  onRefreshVault: () => void;
 }
 
 const ORBIT_THEMES: { id: OrbitTheme; label: string }[] = [
@@ -38,6 +40,7 @@ export function SettingsView({
   checkingRuntime,
   onSave,
   onCheckRuntime,
+  onRefreshVault,
 }: SettingsViewProps) {
   const [socketDraft, setSocketDraft] = useState(
     settings.containerSocketOverride ?? "",
@@ -147,6 +150,8 @@ export function SettingsView({
           </div>
         </div>
 
+        <ConnectionsSection onKeySaved={onRefreshVault} />
+
         <div className="sec-block">
           <div className="sec-label">Runtime &amp; security</div>
           <div className="setting-row">
@@ -217,7 +222,7 @@ export function SettingsView({
           {vaultStatus && (
             <div className="setting-row">
               <div className="sr-info">
-                <div className="sr-name">Saved login protection</div>
+                <div className="sr-name">Login and key protection</div>
                 <div className={`sr-desc ${vaultStatus.usingFallback ? "warn" : ""}`}>
                   {vaultStatus.notice}
                 </div>

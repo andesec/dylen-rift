@@ -306,13 +306,15 @@ pub async fn open_terminal_session(
                                             .list_secret_values_for_scrubber(Some(&eng_id_bg))
                                             .unwrap_or_default();
                                         let scrubber = core_security::BaseSecretScrubber::new(&known);
-                                        let truncated = if raw_text.len() > MAX_STORED_BLOCK_BYTES {
+                                        // Before clipping: half a secret can't be recognized anymore.
+                                        let clean = scrubber.scrub(&raw_text);
+                                        let output_scrubbed = if clean.len() > MAX_STORED_BLOCK_BYTES {
                                             format!(
                                                 "{}\n[Output clipped for history preview]",
-                                                truncate_utf8(&raw_text, MAX_STORED_BLOCK_BYTES)
+                                                truncate_utf8(&clean, MAX_STORED_BLOCK_BYTES)
                                             )
                                         } else {
-                                            raw_text
+                                            clean
                                         };
                                         let block = TerminalCommandBlock {
                                             id: command_id.clone(),
@@ -328,7 +330,7 @@ pub async fn open_terminal_session(
                                                 .and_then(|d| d.tool_id.clone()),
                                             command: scrubber.scrub(&cmd_text),
                                             cwd,
-                                            output_scrubbed: scrubber.scrub(&truncated),
+                                            output_scrubbed,
                                             exit_code: Some(*exit_code),
                                             duration_ms: Some(*duration_ms),
                                             started_at,

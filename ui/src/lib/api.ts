@@ -1,5 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  AiCall,
+  AiConnection,
+  AiTotals,
   AppSettings,
   ApprovedDispatch,
   Asset,
@@ -7,11 +10,15 @@ import type {
   AssetKind,
   AuditEntry,
   CapabilityTier,
+  ChatThread,
+  ChatTurn,
   ContainerProvisionStatus,
   CreateEngagementInput,
   Engagement,
   FirewallSelfTestReport,
   LaunchLabResponse,
+  Mention,
+  OwnModelFacts,
   PendingApproval,
   PermissionDecision,
   PermissionGrant,
@@ -20,6 +27,7 @@ import type {
   PracticeLabRecord,
   PrepareToolRunResult,
   RuntimeDiscoveryStatus,
+  SaveAiConnectionInput,
   ScopeCheckResult,
   ScopePolicy,
   SecretKind,
@@ -81,6 +89,104 @@ export const api = {
     return invoke<RuntimeDiscoveryStatus>("discover_runtime", {
       socketOverride: socketOverride ?? null,
     });
+  },
+
+  /* --- AI connections --- */
+
+  listAiConnections(): Promise<AiConnection[]> {
+    return invoke<AiConnection[]>("list_ai_connections");
+  },
+
+  /** Loads the server's models first, and saves nothing when that fails. */
+  saveAiConnection(input: SaveAiConnectionInput): Promise<AiConnection[]> {
+    return invoke<AiConnection[]>("save_ai_connection", { input });
+  },
+
+  reloadAiModels(connectionId: string): Promise<AiConnection[]> {
+    return invoke<AiConnection[]>("reload_ai_models", { connectionId });
+  },
+
+  deleteAiConnection(connectionId: string): Promise<AiConnection[]> {
+    return invoke<AiConnection[]>("delete_ai_connection", { connectionId });
+  },
+
+  setAiModelChosen(
+    connectionId: string,
+    modelId: string,
+    chosen: boolean,
+  ): Promise<AiConnection[]> {
+    return invoke<AiConnection[]>("set_ai_model_chosen", { connectionId, modelId, chosen });
+  },
+
+  setDefaultAiModel(connectionId: string, modelId: string): Promise<AiConnection[]> {
+    return invoke<AiConnection[]>("set_default_ai_model", { connectionId, modelId });
+  },
+
+  setOwnModelFacts(
+    connectionId: string,
+    modelId: string,
+    own: OwnModelFacts,
+  ): Promise<AiConnection[]> {
+    return invoke<AiConnection[]>("set_own_model_facts", { connectionId, modelId, own });
+  },
+
+  /* --- Chat --- */
+
+  listChatThreads(engagementId: string): Promise<ChatThread[]> {
+    return invoke<ChatThread[]>("list_chat_threads", { engagementId });
+  },
+
+  getChatTurns(threadId: string): Promise<ChatTurn[]> {
+    return invoke<ChatTurn[]>("get_chat_turns", { threadId });
+  },
+
+  /** Adds a message and starts the answer, which arrives as `chat-event`s. */
+  sendChatMessage(input: {
+    engagementId: string;
+    threadId: string | null;
+    messageId: string;
+    text: string;
+    mentions: Mention[];
+    connectionId: string;
+    modelId: string;
+  }): Promise<{ thread: ChatThread; turn: ChatTurn }> {
+    return invoke("send_chat_message", { input });
+  },
+
+  retryChatAnswer(params: {
+    threadId: string;
+    connectionId: string;
+    modelId: string;
+  }): Promise<ChatTurn[]> {
+    return invoke<ChatTurn[]>("retry_chat_answer", params);
+  },
+
+  stopChatAnswer(threadId: string): Promise<void> {
+    return invoke<void>("stop_chat_answer", { threadId });
+  },
+
+  forkChatThread(threadId: string, turnId: string): Promise<ChatThread> {
+    return invoke<ChatThread>("fork_chat_thread", { threadId, turnId });
+  },
+
+  deleteChatThread(threadId: string): Promise<void> {
+    return invoke<void>("delete_chat_thread", { threadId });
+  },
+
+  unlockSavedLogins(engagementId: string): Promise<void> {
+    return invoke<void>("unlock_saved_logins", { engagementId });
+  },
+
+  openLink(url: string): Promise<void> {
+    return invoke<void>("open_link", { url });
+  },
+
+  listAiCalls(engagementId: string, limit: number): Promise<AiCall[]> {
+    return invoke<AiCall[]>("list_ai_calls", { engagementId, limit });
+  },
+
+  getAiTotals(engagementId: string): Promise<AiTotals> {
+    return invoke<AiTotals>("get_ai_totals", { engagementId });
   },
 
   listEngagements(): Promise<Engagement[]> {

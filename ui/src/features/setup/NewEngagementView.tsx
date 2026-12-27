@@ -12,6 +12,7 @@ import {
 } from "@phosphor-icons/react";
 import { IconButton } from "../../components/IconButton";
 import { Segmented } from "../../components/Segmented";
+import { ShortSecretHint } from "../../components/ShortSecretHint";
 import { TargetList } from "../../components/TargetList";
 import type {
   AutonomyMode,
@@ -348,6 +349,7 @@ export function NewEngagementView({
                 <Plus size={14} />
                 Add login
               </button>
+              <ShortSecretHint secret={loginSecret} />
             </div>
           </div>
 

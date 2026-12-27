@@ -237,20 +237,86 @@ pub struct EvidenceArtifact {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Thread {
+pub struct ChatThread {
     pub id: String,
     pub engagement_id: String,
+    /// The thread this one was forked from.
     pub parent_thread_id: Option<String>,
     pub title: String,
+    /// The model it uses. `None` until one is chosen, or when its connection was removed.
+    pub connection_id: Option<String>,
+    pub model_id: Option<String>,
+    /// Shared by a thread and its forks, so a provider can reuse what they have in common.
+    #[serde(skip)]
+    pub cache_key: String,
+    /// The engagement as it was described when the thread started. Never changes.
+    #[serde(skip)]
+    pub context_text: String,
+    /// The scope the model was last told about.
+    #[serde(skip)]
+    pub told_scope: String,
     pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnRole {
+    User,
+    Assistant,
+    /// Results of the lookups the assistant asked for.
+    Tool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+    /// Still arriving.
+    Streaming,
+    Complete,
+    /// The connection broke off partway, or Rift was closed.
+    CutOff,
+    /// The user pressed Stop.
+    Stopped,
+    /// The provider or model declined.
+    Refused,
+    /// Nothing arrived.
+    Failed,
+    /// The user asked for another try. Kept, but neither shown nor sent.
+    Replaced,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Turn {
+pub struct ChatTurn {
     pub id: String,
     pub thread_id: String,
-    pub role: String,
+    pub seq: i64,
+    pub role: TurnRole,
+    pub status: TurnStatus,
+    /// What the user reads.
     pub content: String,
+    /// What a model gets to read, as JSON.
+    #[serde(skip)]
+    pub parts_json: String,
+    /// What the user attached to this message, as shown.
+    pub mentions: Vec<String>,
+    /// The model that wrote it.
+    pub model: Option<String>,
+    /// Something the user should know about it, such as why it stopped.
+    pub notice: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A summary that stands in for the start of a long thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCheckpoint {
+    pub thread_id: String,
+    /// The last turn it covers.
+    pub upto_seq: i64,
+    /// The last turn there was when it was made.
+    pub made_at_seq: i64,
+    pub summary: String,
     pub created_at: DateTime<Utc>,
 }

@@ -14,6 +14,7 @@ import {
 } from "@phosphor-icons/react";
 import { IconButton } from "../../components/IconButton";
 import { Segmented } from "../../components/Segmented";
+import { ShortSecretHint } from "../../components/ShortSecretHint";
 import { useSlidingMark } from "../../lib/useSlidingMark";
 import { api, toUserError } from "../../lib/api";
 import type {
@@ -338,6 +339,7 @@ export function FilesLoginsView({
                   onChange={(e) => setNewSecret(e.target.value)}
                   aria-label="Password or token"
                 />
+                <ShortSecretHint secret={newSecret} />
                 <button
                   type="submit"
                   className="pbtn pbtn-primary"

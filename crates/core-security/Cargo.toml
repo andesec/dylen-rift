@@ -25,3 +25,5 @@ argon2.workspace = true
 rand_core.workspace = true
 keyring = { workspace = true, optional = true }
 hex.workspace = true
+hmac.workspace = true
+sha2.workspace = true

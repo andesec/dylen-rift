@@ -1,4 +1,6 @@
+pub mod ai;
 pub mod assets;
+pub mod chat;
 pub mod engagements;
 pub mod labs;
 pub mod plan;

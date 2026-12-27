@@ -64,7 +64,13 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | :--- | :--- |
 | **Product Skill** (`skills/`) | A modular, user-facing pentest tool or methodology playbook (`SKILL.md` + metadata/parser) loaded progressively on demand by Dylen Rift during an engagement. |
 | **Coding-Agent Skill** (local `.agents/skills/`, when present) | A local workflow guide for coding assistants developing Dylen Rift itself (`discuss-and-plan`, `investigate`, `dylen-rift-dev`, etc.). Never confuse with Product Skills. |
+| **AI connection** | A server Rift can use models from, with its address, key and request format: **Orbit**, **OpenRouter**, another cloud provider, or an **own server** such as Ollama. Managed in **Settings**. |
+| **Chosen model** | A model ticked in an AI connection, so it is offered in chats. One of them is the default that new chats start with. |
+| **Own device / Cloud** | Where a model does its work, whatever its address is. Unknown counts as cloud. **Local AI only** allows own-device models only. |
 | **Prefix Cache / Cache Hit Rate** | Reuse of the byte-immutable leading prompt tiers (core instructions, fixed tool schemas, sorted skill index, frozen engagement scope, append-only history) to keep latency and token cost low. |
+| **Lookup** | One read-only look by a model into what the engagement has saved. Shown as a line in the chat that opens to the exact text. |
+| **Stand-in** | What a model sees instead of a secret, such as `[TOKEN_1]`. The same secret keeps the same stand-in within an engagement. |
+| **AI activity** | The list of every AI call in an engagement: purpose, model, tokens, cost and result. Unknown costs stay unknown. |
 | **Milestone Compaction** | Discrete checkpoint summarization of older conversation turns once context reaches its budget threshold, avoiding per-turn sliding-window cache busting. |
 
 ## Naming & copy hygiene

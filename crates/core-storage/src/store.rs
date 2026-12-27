@@ -76,7 +76,7 @@ impl Storage {
         })
     }
 
-    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StorageError> {
+    pub(crate) fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StorageError> {
         self.conn.lock().map_err(|_| StorageError::LockPoisoned)
     }
 
@@ -844,6 +844,37 @@ impl Storage {
             }
         }
         Ok(out)
+    }
+
+    /// One page of the commands run in an engagement, newest first, and how many there are.
+    pub fn page_terminal_blocks(
+        &self,
+        engagement_id: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<TerminalCommandBlock>, usize), StorageError> {
+        let conn = self.lock_conn()?;
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM terminal_blocks WHERE engagement_id = ?1",
+            params![engagement_id],
+            |r| r.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, engagement_id, origin, tool_id, command, cwd, output_scrubbed, exit_code, duration_ms, started_at, finished_at
+             FROM terminal_blocks
+             WHERE engagement_id = ?1
+             ORDER BY started_at DESC, id
+             LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![engagement_id, limit as i64, offset as i64],
+            map_terminal_block_row,
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row??);
+        }
+        Ok((out, total.max(0) as usize))
     }
 
     pub fn get_terminal_block(

@@ -76,7 +76,7 @@ make run
 | `make dev` | Launches Dylen Rift with live UI hot reload (Vite + native desktop window) |
 | `make run` | Builds `ui/dist` and launches the native desktop binary directly |
 | `make check` | Runs TypeScript check, Rust workspace check, and UI/doc hygiene checks |
-| `make test` | Runs focused security, storage, skills, and runner unit tests |
+| `make test` | Runs focused AI, security, storage, skills, and runner tests |
 | `make build` | Builds the production UI bundle and release Rust workspace binaries |
 | `make bundle` | Packages native installers via `cargo-tauri` (`.app`/`.dmg`, `.deb`/`.AppImage`, `.msi`/`.exe`) |
 | `make toolbox-image` | Optionally pre-builds the local `dylen-rift-toolbox:phase1` container image (also built automatically on first engagement or lab start) |
@@ -117,6 +117,7 @@ Pull requests for bug fixes, improvements, and new features are welcome, provide
 
 Dylen Rift is in active early development.
 
+- **User guides:** [Chat](docs/guides/chat.md), [AI connections](docs/guides/ai-connections.md)
 - **Domain & UI vocabulary:** [`docs/vocabulary.md`](docs/vocabulary.md)
 - **Project index:** [`project-index.md`](project-index.md)
 - **System architecture:** [`docs/architecture.md`](docs/architecture.md)

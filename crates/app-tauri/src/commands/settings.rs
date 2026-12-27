@@ -26,22 +26,22 @@ pub fn get_vault_status(state: State<'_, AppState>) -> VaultBackendStatus {
         None => (
             "Nothing saved yet",
             false,
-            format!("When you save a login it is encrypted, with its key in your {KEY_STORE}."),
+            format!("When you save a login or an AI key it is encrypted, and your {KEY_STORE} keeps what unlocks it."),
         ),
         Some("OS Native Keychain") => (
             "Protected",
             false,
-            format!("Saved logins are encrypted, with their key in your {KEY_STORE}."),
+            format!("Saved logins and AI keys are encrypted, and your {KEY_STORE} keeps what unlocks them."),
         ),
         Some("Argon2id Encrypted Vault Fallback") => (
             "Protected by a passphrase",
             false,
-            "Saved logins are encrypted with the passphrase Rift was started with.".to_string(),
+            "Saved logins and AI keys are encrypted with the passphrase Rift was started with.".to_string(),
         ),
         Some(_) => (
             "Protected by a local file",
             true,
-            "This computer has no system keyring, so the key is in a file only your user can read. Anyone who can copy your files can open the logins."
+            "This computer has no system keyring, so the key is in a file only your user can read. Anyone who can copy your files can open saved logins and AI keys."
                 .to_string(),
         ),
     };

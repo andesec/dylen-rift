@@ -375,3 +375,174 @@ export interface UploadWorkspaceFileResult {
   openapiEndpointsImported: number;
   openapiMessage: string | null;
 }
+
+export type ConnectionKind = "orbit" | "open_router" | "cloud_provider" | "own_server";
+
+export type RequestFormat = "chat_completions" | "messages" | "responses";
+
+export type RunsOn = "cloud" | "own_device";
+
+/** What a server says about one of its models. `null` means it didn't say. */
+export interface ReportedModel {
+  id: string;
+  requestModel: string | null;
+  name: string | null;
+  format: RequestFormat | null;
+  context: number | null;
+  maxOutput: number | null;
+  tools: boolean | null;
+  thinks: boolean | null;
+  reads: string[] | null;
+  /** USD per million tokens. */
+  prices: {
+    input: number | null;
+    output: number | null;
+    cacheRead: number | null;
+    cacheWrite: number | null;
+  };
+  remote: boolean;
+}
+
+export interface AiModel {
+  connectionId: string;
+  reported: ReportedModel;
+  chosen: boolean;
+  available: boolean;
+  isDefault: boolean;
+  /** What the user filled in where the server said nothing. */
+  own: OwnModelFacts;
+  runsOn: RunsOn;
+  usable: boolean;
+}
+
+export interface OwnModelFacts {
+  /** Tokens. */
+  context: number | null;
+  tools: boolean | null;
+}
+
+export interface AiConnection {
+  id: string;
+  name: string;
+  kind: ConnectionKind;
+  baseUrl: string;
+  format: RequestFormat | null;
+  runsOn: RunsOn;
+  hasKey: boolean;
+  createdAt: string;
+  modelsLoadedAt: string;
+  models: AiModel[];
+}
+
+export interface SaveAiConnectionInput {
+  id: string | null;
+  kind: ConnectionKind;
+  baseUrl: string;
+  format: RequestFormat | null;
+  runsOn: RunsOn;
+  /** `null` keeps the saved key. */
+  key: string | null;
+}
+
+export interface ChatThread {
+  id: string;
+  engagementId: string;
+  parentThreadId: string | null;
+  title: string;
+  connectionId: string | null;
+  modelId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Its answer is being written right now. */
+  running: boolean;
+}
+
+export type TurnStatus =
+  | "streaming"
+  | "complete"
+  | "cut_off"
+  | "stopped"
+  | "refused"
+  | "failed"
+  | "replaced";
+
+export interface ChatLookup {
+  summary: string;
+  /** Exactly what the model got to read. */
+  content: string;
+  isError: boolean;
+}
+
+export interface ChatTurn {
+  id: string;
+  threadId: string;
+  seq: number;
+  /** `tool` holds the results of lookups the model asked for. */
+  role: "user" | "assistant" | "tool";
+  status: TurnStatus;
+  content: string;
+  mentions: string[];
+  model: string | null;
+  notice: string | null;
+  createdAt: string;
+  lookups: ChatLookup[];
+}
+
+/** Something from the engagement attached to a message. */
+export type Mention =
+  | { kind: "plan" }
+  | { kind: "command"; id: string }
+  | { kind: "asset"; name: string }
+  | { kind: "file"; name: string };
+
+export interface ChatError {
+  kind: "local_ai_only" | "logins_locked" | "no_model" | "other";
+  message: string;
+}
+
+export type ChatEvent = { threadId: string; engagementId: string } & (
+  | { type: "turn"; turn: ChatTurn }
+  | { type: "text"; turnId: string; text: string }
+  | { type: "thinking"; turnId: string }
+  | { type: "waiting"; turnId: string; seconds: number; reason: string }
+  | { type: "shortening" }
+  | { type: "ended" }
+);
+
+export interface AiUsage {
+  input: number | null;
+  cacheRead: number | null;
+  cacheWrite: number | null;
+  output: number | null;
+  thinking: number | null;
+  /** USD, when the provider names a cost. */
+  reportedCost: number | null;
+}
+
+export interface AiCall {
+  id: string;
+  threadId: string | null;
+  runId: string;
+  purpose: "chat" | "summary";
+  connectionName: string;
+  modelName: string;
+  host: string | null;
+  runsOn: RunsOn;
+  status: "pending" | "done" | "cut_off" | "stopped" | "refused" | "failed";
+  error: string | null;
+  usage: AiUsage;
+  /** USD by the prices at the time of the call. */
+  calculatedCost: number | null;
+  startedAt: string;
+  firstOutputMs: number | null;
+  durationMs: number | null;
+}
+
+export interface AiTotals {
+  calls: number;
+  failed: number;
+  cost: number;
+  unknownCosts: number;
+  input: number;
+  cacheRead: number;
+}

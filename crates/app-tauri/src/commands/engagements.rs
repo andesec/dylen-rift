@@ -133,6 +133,10 @@ pub async fn update_engagement_scope(
             "Could not update Scope & Rules.".to_string()
         })?;
 
+    if updated.scope.local_ai_only {
+        state.chat_runs.stop_cloud(&engagement_id);
+    }
+
     let socket_override = state
         .storage
         .get_settings()
@@ -173,6 +177,7 @@ pub async fn delete_engagement(
         "Could not find that engagement.".to_string()
     })?;
 
+    state.chat_runs.stop_all(&engagement_id);
     let _ = state.permission_gate.clear_for_engagement(&engagement_id);
     state.pty_manager.close_all_for_engagement(&engagement_id).await;
     if let Ok(mut queued) = state.queued_dispatches.lock() {

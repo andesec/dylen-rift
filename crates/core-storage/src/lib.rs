@@ -1,3 +1,5 @@
+mod ai;
+mod chat;
 pub mod migrations;
 pub mod store;
 

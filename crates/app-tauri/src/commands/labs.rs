@@ -251,20 +251,25 @@ pub fn open_lab_in_browser(url: String) -> Result<(), String> {
         return Err("Invalid localhost Practice Lab port.".into());
     }
 
+    open_in_system_browser(trimmed)
+}
+
+/// Hands a checked `http(s)` address to the system's browser, without a shell in between.
+pub(crate) fn open_in_system_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("open").arg(trimmed).status();
+    let status = std::process::Command::new("open").arg(url).status();
     #[cfg(target_os = "linux")]
-    let status = std::process::Command::new("xdg-open").arg(trimmed).status();
+    let status = std::process::Command::new("xdg-open").arg(url).status();
     #[cfg(target_os = "windows")]
     let status = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", trimmed])
+        .args(["url.dll,FileProtocolHandler", url])
         .status();
 
     match status {
         Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err("Could not open your default browser for the Practice Lab.".into()),
+        Ok(_) => Err("Could not open your default browser.".into()),
         Err(err) => {
-            tracing::error!("open_lab_in_browser error: {err}");
+            tracing::error!("opening the system browser failed: {err}");
             Err("Could not launch your system browser.".into())
         }
     }

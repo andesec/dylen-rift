@@ -5,7 +5,7 @@
 1. **Presentation Plane (`ui/`)** — React 19 + TypeScript + Vite desktop UI styled with solid-`rgb()` Dylen Orbit theme tokens and Phosphor icons. Holds zero direct host OS, credential, or target-network privileges; communicates exclusively through typed Tauri v2 IPC commands and raw binary channels (`Channel<InvokeResponseBody>` → JS `ArrayBuffer`).
 2. **Trusted Control Core (`crates/app-tauri`, `core-domain`, `core-storage`, `core-security`, `core-skills`)** — Enforces deterministic fail-closed Scope Policy, progressive Permission Gates (including the unbypassable Destructive-Action Ceiling), Keychain Vault secret sealing, Secret Scrubber redaction, SQLite transactional persistence, and skill/OpenAPI parsing.
 3. **Execution Runtime (`crates/rift-runner` inside local Docker / Podman / OrbStack / WSL2 containers)** — Runs tools, PTY shells, and Practice Labs strictly inside isolated containers backed by a Named Volume (`dylen-rift-workspaces`) so POSIX `0711`/`0700` per-engagement UID permissions hold across macOS, Linux, and Windows.
-4. **Hybrid AI Plane (upcoming)** — Planned local and cloud model integration layered on top of the same deterministic control and execution planes.
+4. **AI Plane (`crates/core-ai`, `crates/core-orchestrator`)** — Reaches the models in the user's **AI connections**. All model traffic leaves from the Rust core on the user's computer, never from the container or the WebView.
 
 ## Runtime & Transport Model
 
@@ -15,6 +15,26 @@
   - `0x02`: structured UTF-8 JSON `PtyEvent` (`ready`, `cwd_changed`, `block_started`, `block_output_chunk`, `block_finished`, `interactive_changed`, `paused_changed`, `snapshot`, `exited`).
 - **Shadow grid & command cards:** `rift-runner` maintains a headless `alacritty_terminal` 2D grid alongside an `OSC 133` / `OSC 7` scanner and interactive-mode detector (`alt_screen`, foreground process group changes, prompt return timeout). Every persisted command block passes through `BaseSecretScrubber` before SQLite insertion.
 
+## AI Connections & Model Calls
+
+- **Connections:** Orbit, OpenRouter, another cloud provider, or an own server such as Ollama. `core_ai::list_models` loads what a server offers; a connection is saved only once that worked. A value the server doesn't report (size, price, tools) stays unknown. Reloading keeps chosen models the server no longer lists and marks them unavailable.
+- **Where a model runs:** `AiConnection::runs_on_for` decides, never the address, because a server on `localhost` can pass requests to a cloud. Only an own server the user marked as their own device counts as local, and not for models it reports as remote (Ollama cloud models).
+- **Formats:** `chat_completions.rs`, `messages.rs` and `responses.rs` each build a request body and decode its stream into one shared `Reply`. Orbit names the format per model; elsewhere the connection's format applies, or the usual one for that provider. A provider's own thinking blocks go back unchanged, and only to the model and address that wrote them.
+- **Sending:** `core_ai::send` tries again by itself only for limits, lost connections and provider errors, only while nothing has arrived, and at most 3 times. An answer that broke off partway is kept and never asked for again without the user. Stop drops the request.
+- **Keys & addresses:** Keys live in the vault under `ai-connection:<id>` with no engagement, so the Secret Scrubber covers them everywhere. Redirects aren't followed, and servers on this computer are reached without the system proxy, so a key only goes to the address the user entered.
+- **Errors:** `AiError::message` is written for the user. `AiError::detail` holds the provider's own words, scrubbed and shortened, and goes only to the log.
+
+## Chat
+
+- **One way out:** `core_ai::send` is the only path to a model. `SendRules` refuses a cloud model when **Local AI only** is on or the saved logins are locked, then `OutboundScrubber` goes over the finished request body. Rules are read again before every try, and turning **Local AI only** on cancels running cloud answers.
+- **Stand-ins:** `HMAC(engagement key, secret)` is looked up in `secret_numbers`, so a secret keeps its number across restarts. The key lives in the vault under `ai-privacy:<engagement>` and is wiped with the engagement. Text is scrubbed before it is stored, so chats hold stand-ins only.
+- **Answer loop:** `ChatEngine::answer` stores every step before the next begins: the answer (saved about once a second while it arrives), then the results of its lookups. An answer left open by a crash is marked as cut off at the next start and never resent by itself. `ScopePolicy.auto_pause_steps` pauses a chat that keeps looking things up.
+- **Lookups:** Read-only over stored data. The engagement comes from the thread, never from the model. Secrets are hidden before anything is cut to size, because half a password isn't recognized as one. Results are paged and wrapped in a randomly named tag as untrusted data.
+- **Stable prefix:** Instructions and tools, then the engagement as it was when the thread started, then turns as first sent. Scope changes are appended as a note. Only a login saved later or a summary rewrites what was sent, and both drop the thinking blocks that depended on it. Claude requests carry cache marks; OpenAI and OpenRouter get a key per thread, shared with its forks.
+- **Summary:** At 75% of the model's context the older part is summarized into `thread_checkpoints`, keeping the last two messages word for word. The stored turns stay.
+- **Call records:** `ai_calls` gets one row per request, retries included, written before sending. It holds numbers and names, never content. Reported and calculated cost are kept apart.
+- **Window:** Running answers reach the UI as `chat-event`s, at most one text event per 16 ms. HTML in answers stays text, pictures are never loaded, and links open only on a click.
+
 ## Hard Security & Isolation Invariants
 
 - **Per-engagement isolation:**
@@ -23,11 +43,11 @@
   - **Practice Labs (OWASP Juice Shop):** Always run in a **Dedicated Container** attached only to an isolated per-lab Docker network (`rift-lab-juice-<slug>`), with preview bound strictly to `127.0.0.1:<ephemeral_port>`.
 - **Fail-closed DNS & egress firewall:** `nftables` (`table inet rift_scope_<slug>`) redirects engagement UDP/53 queries via `redirect to :<dns_port>` to `rift-runner`'s RFC 1035 forwarder. Domains must match **Scope & Rules**, resolved private/loopback/metadata IPs are rejected unless explicitly scoped (anti-DNS-rebinding), and port-pinned `IP:port` lab rules stay port-restricted in `nftables` instead of entering broad IP sets.
 - **Permission Gate & edited-command re-check:** Tier 2+ tools require explicit approval via the universal **Permission Gate Dock**; Tier 3 / destructive actions are locked strictly to **Allow once**. Any edited command is re-parsed and checked against `ScopeEnforcer` before dispatch.
-- **Secrets handling:** A single 32-byte master key in the OS key store (macOS Keychain, Windows Credential Manager, or the Linux Secret Service) seals a local ChaCha20-Poly1305 vault. Credentials are never placed in CLI arguments or SQLite plaintext; tool runs inject auth headers via an ephemeral `0600` `.tmp/auth_<id>.env` file sourced and unlinked before the command runs. Only Linux may fall back, to an Argon2id passphrase or a `0600` random keyfile, and **Settings** says so. The vault file records which key store sealed it, exists only while a login is saved, and is unlocked at most once per launch.
+- **Secrets handling:** A single 32-byte master key in the OS key store (macOS Keychain, Windows Credential Manager, or the Linux Secret Service) seals a local ChaCha20-Poly1305 vault. Credentials are never placed in CLI arguments or SQLite plaintext; tool runs inject auth headers via an ephemeral `0600` `.tmp/auth_<id>.env` file sourced and unlinked before the command runs. Only Linux may fall back, to an Argon2id passphrase or a `0600` random keyfile, and **Settings** says so. The vault file records which key store sealed it, exists only while a login or AI key is saved, and is unlocked at most once per launch.
 - **License boundary:** Commercial-compatible in-process Rust/JS dependencies only (`deny.toml`). Third-party copyleft/NPSL CLI tools (`nmap`, etc.) run strictly as unmodified external binaries inside the locally built container recipe.
 
 ## Data Storage & Idempotency
 
-- Local SQLite database (`app.dylen.rift/dylen-rift.sqlite3`) stores engagements, settings, grants, scrubbed audit entries, vault metadata, assets (`assets_fts` FTS5 index), checklist steps, terminal session/block history, and Practice Lab records.
+- Local SQLite database (`app.dylen.rift/dylen-rift.sqlite3`) stores engagements, settings, AI connections and their models (never keys), chat threads, AI call records, grants, scrubbed audit entries, vault metadata, assets (`assets_fts` FTS5 index), checklist steps, terminal session/block history, and Practice Lab records.
 - Large uploads land inside `/workspaces/eng_<slug>/uploads/` (`0600`) with SHA-256 digests recorded in `assets`.
 - Tool output parsers (`subfinder`, `httpx`, `dnsx`, `ffuf`, `nuclei`, `nmap`) and the OpenAPI 3.0/3.1 importer upsert `Asset` rows inside single atomic transactions keyed by `(engagement_id, kind, name)` so reruns remain idempotent and `Ctrl+C` truncation never corrupts stored state.

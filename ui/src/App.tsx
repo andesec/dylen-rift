@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ChatCircle,
   Cube,
   Flask,
   FolderOpen,
@@ -21,6 +22,9 @@ import { PracticeLabsView } from "./features/labs/PracticeLabsView";
 import { WelcomeView } from "./features/onboarding/WelcomeView";
 import { PlanChecklistView } from "./features/plan/PlanChecklistView";
 import { ScopeRulesView } from "./features/scope/ScopeRulesView";
+import { AiActivityView } from "./features/activity/AiActivityView";
+import { openThread, startChatEvents } from "./features/chat/chatStore";
+import { ChatView } from "./features/chat/ChatView";
 import { SettingsView } from "./features/settings/SettingsView";
 import { NewEngagementView } from "./features/setup/NewEngagementView";
 import { TerminalPane, type TerminalPaneHandle } from "./features/terminal/TerminalPane";
@@ -69,6 +73,8 @@ type ActiveScreen =
   | { kind: "new_engagement" }
   | { kind: "practice_labs" }
   | { kind: "engagement_plan"; engagementId: string }
+  | { kind: "engagement_chat"; engagementId: string }
+  | { kind: "engagement_activity"; engagementId: string }
   | { kind: "engagement_assets"; engagementId: string }
   | { kind: "engagement_scope"; engagementId: string }
   | { kind: "engagement_tools"; engagementId: string }
@@ -88,6 +94,8 @@ const PAGE_NAMES: Record<ActiveScreen["kind"], string> = {
   new_engagement: "New engagement",
   practice_labs: "Practice labs",
   engagement_plan: "Plan & checklist",
+  engagement_chat: "Chat",
+  engagement_activity: "AI activity",
   engagement_assets: "Files & logins",
   engagement_scope: "Scope & rules",
   engagement_tools: "Tools",
@@ -96,6 +104,7 @@ const PAGE_NAMES: Record<ActiveScreen["kind"], string> = {
 
 const ENGAGEMENT_PAGES = [
   { kind: "engagement_plan", Icon: ListChecks },
+  { kind: "engagement_chat", Icon: ChatCircle },
   { kind: "engagement_assets", Icon: FolderOpen },
   { kind: "engagement_scope", Icon: SlidersHorizontal },
   { kind: "engagement_tools", Icon: Wrench },
@@ -104,6 +113,8 @@ const ENGAGEMENT_PAGES = [
 function screenEngagementId(screen: ActiveScreen): string | null {
   switch (screen.kind) {
     case "engagement_plan":
+    case "engagement_chat":
+    case "engagement_activity":
     case "engagement_assets":
     case "engagement_scope":
     case "engagement_tools":
@@ -169,14 +180,24 @@ export function App() {
     document.body.setAttribute("data-mono", settings.monochrome ? "on" : "off");
   }, [settings.orbitTheme, settings.monochrome, resolvedMode]);
 
-  // Saving the first login changes how logins are protected, so Settings asks again.
-  useEffect(() => {
-    if (screen.kind !== "settings") return;
+  const refreshVault = useCallback(() => {
     api
       .getVaultStatus()
       .then(setVaultStatus)
       .catch((err) => console.error("[Dylen Rift] vault status error", err));
-  }, [screen.kind]);
+  }, []);
+
+  // Answers go on arriving on every screen, so this listens for as long as the app is open.
+  useEffect(() => {
+    const listening = startChatEvents();
+    listening.catch((err) => console.error("[Dylen Rift] chat events", err));
+    return () => void listening.then((stop) => stop());
+  }, []);
+
+  // Saving the first login changes how logins are protected, so Settings asks again.
+  useEffect(() => {
+    if (screen.kind === "settings") refreshVault();
+  }, [screen.kind, refreshVault]);
 
   // Crossing the width limit goes back to the automatic choice.
   useEffect(() => setRailChoice(null), [narrowWindow]);
@@ -720,22 +741,28 @@ export function App() {
 
                     {isSelected && (
                       <div className="sb-subs">
-                        {ENGAGEMENT_PAGES.map(({ kind, Icon }) => (
-                          <button
-                            key={kind}
-                            type="button"
-                            className={`sb-sub ${screen.kind === kind ? "active" : ""}`}
-                            aria-label={PAGE_NAMES[kind]}
-                            aria-current={screen.kind === kind ? "page" : undefined}
-                            data-tip={rail ? PAGE_NAMES[kind] : undefined}
-                            onClick={() => setScreen({ kind, engagementId: eng.id })}
-                          >
-                            <span className="sb-left">
-                              <Icon size={14} />
-                              <span className="sb-text">{PAGE_NAMES[kind]}</span>
-                            </span>
-                          </button>
-                        ))}
+                        {ENGAGEMENT_PAGES.map(({ kind, Icon }) => {
+                          // AI activity is opened from Chat and has no entry of its own.
+                          const isCurrent =
+                            screen.kind === kind ||
+                            (kind === "engagement_chat" && screen.kind === "engagement_activity");
+                          return (
+                            <button
+                              key={kind}
+                              type="button"
+                              className={`sb-sub ${isCurrent ? "active" : ""}`}
+                              aria-label={PAGE_NAMES[kind]}
+                              aria-current={isCurrent ? "page" : undefined}
+                              data-tip={rail ? PAGE_NAMES[kind] : undefined}
+                              onClick={() => setScreen({ kind, engagementId: eng.id })}
+                            >
+                              <span className="sb-left">
+                                <Icon size={14} />
+                                <span className="sb-text">{PAGE_NAMES[kind]}</span>
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -859,6 +886,32 @@ export function App() {
             />
           )}
 
+          {screen.kind === "engagement_chat" && activeEngagement && (
+            <ChatView
+              key={activeEngagement.id}
+              engagement={activeEngagement}
+              containerRunning={Boolean(activeContainer?.running)}
+              onOpenActivity={() =>
+                setScreen({ kind: "engagement_activity", engagementId: activeEngagement.id })
+              }
+              onOpenConnections={() => setScreen({ kind: "settings" })}
+              onOpenScope={() =>
+                setScreen({ kind: "engagement_scope", engagementId: activeEngagement.id })
+              }
+            />
+          )}
+
+          {screen.kind === "engagement_activity" && activeEngagement && (
+            <AiActivityView
+              key={activeEngagement.id}
+              engagement={activeEngagement}
+              onOpenChat={(threadId) => {
+                if (threadId) openThread(activeEngagement.id, threadId);
+                setScreen({ kind: "engagement_chat", engagementId: activeEngagement.id });
+              }}
+            />
+          )}
+
           {screen.kind === "engagement_assets" && activeEngagement && (
             <FilesLoginsView
               key={activeEngagement.id}
@@ -929,6 +982,7 @@ export function App() {
               checkingRuntime={checkingRuntime}
               onSave={handleSaveSettings}
               onCheckRuntime={checkRuntime}
+              onRefreshVault={refreshVault}
             />
           )}
         </main>

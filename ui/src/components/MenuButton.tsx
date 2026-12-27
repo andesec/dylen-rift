@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DotsThree } from "@phosphor-icons/react";
 import { placeNear } from "../lib/placeNear";
+import { useDismiss } from "../lib/useDismiss";
 import { IconButton } from "./IconButton";
 
 export interface MenuItem {
@@ -23,31 +24,8 @@ export function MenuButton({ label, items }: { label: string; items: MenuItem[] 
     menuRef.current.querySelector("button")?.focus();
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    const onPointer = (e: PointerEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) close();
-    };
-    const onScroll = (e: Event) => {
-      if (!menuRef.current?.contains(e.target as Node)) close();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      close();
-      wrapRef.current?.querySelector("button")?.focus();
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("scroll", onScroll, true);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("resize", close);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("scroll", onScroll, true);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", close);
-    };
-  }, [open]);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, wrapRef, menuRef, close);
 
   return (
     <span
