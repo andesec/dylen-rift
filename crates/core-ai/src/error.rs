@@ -17,6 +17,8 @@ pub enum ErrorKind {
     KeyRefused,
     /// The user has to change something outside Rift first, such as adding credit.
     NeedsAction,
+    /// The provider turned the request down, for what it says or for whose account it is.
+    Refused,
     /// Rift didn't send it: a rule of the engagement or a locked vault stands in the way.
     Blocked,
     /// Sending the same request again would fail the same way.

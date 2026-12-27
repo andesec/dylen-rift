@@ -303,6 +303,11 @@ CREATE TABLE ai_calls (
 CREATE INDEX idx_ai_calls_engagement ON ai_calls(engagement_id, started_at DESC);
 "#;
 
+const SCHEMA_V5: &str = r#"
+ALTER TABLE threads ADD COLUMN level TEXT;
+ALTER TABLE ai_calls ADD COLUMN level TEXT;
+"#;
+
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -354,6 +359,14 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![4_i64, chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    if current_version < 5 {
+        tx.execute_batch(SCHEMA_V5)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![5_i64, chrono::Utc::now().to_rfc3339()],
         )?;
     }
 

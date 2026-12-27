@@ -246,6 +246,8 @@ pub struct ChatThread {
     /// The model it uses. `None` until one is chosen, or when its connection was removed.
     pub connection_id: Option<String>,
     pub model_id: Option<String>,
+    /// The thinking level chosen here. `None` follows the model.
+    pub level: Option<crate::ThinkingLevel>,
     /// Shared by a thread and its forks, so a provider can reuse what they have in common.
     #[serde(skip)]
     pub cache_key: String,

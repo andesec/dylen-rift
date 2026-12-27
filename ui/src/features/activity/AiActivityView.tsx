@@ -10,7 +10,7 @@ import {
 } from "@phosphor-icons/react";
 import { IconButton } from "../../components/IconButton";
 import { StateIcon } from "../../components/StateIcon";
-import { callCost, formatShare, formatTokens, formatUsd } from "../../lib/aiFormat";
+import { callCost, formatShare, formatTokens, formatUsd, levelName } from "../../lib/aiFormat";
 import { api, toUserError } from "../../lib/api";
 import type { AiCall, AiTotals, Engagement } from "../../lib/types";
 
@@ -185,6 +185,7 @@ export function AiActivityView({ engagement, onOpenChat }: AiActivityViewProps) 
                     <span className="at-dim">
                       {call.modelName}
                       {call.host ? ` · ${call.host}` : ""}
+                      {call.level ? ` · Thinking ${levelName(call.level).toLowerCase()}` : ""}
                     </span>
                     <span className="num">{input === null ? "–" : formatTokens(input)}</span>
                     <span className="num">

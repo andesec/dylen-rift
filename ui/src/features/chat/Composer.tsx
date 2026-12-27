@@ -13,7 +13,7 @@ import {
 import { IconButton } from "../../components/IconButton";
 import { modelName } from "../../lib/aiFormat";
 import { api, toUserError } from "../../lib/api";
-import type { AiConnection, Engagement } from "../../lib/types";
+import type { AiConnection, Engagement, ThinkingLevel } from "../../lib/types";
 import {
   attachMention,
   draftOf,
@@ -29,7 +29,7 @@ import {
   useChat,
   type DraftMention,
 } from "./chatStore";
-import { ModelMenu, pickOf, type OfferedModel } from "./ModelMenu";
+import { ModelMenu, pickOf, ThinkingMenu, type OfferedModel } from "./ModelMenu";
 
 /** Longer pasted text is attached as a file, so it can be read in parts. */
 const LONG_PASTE = 20_000;
@@ -40,6 +40,8 @@ interface ComposerProps {
   threadId: string | null;
   offered: OfferedModel[];
   current: OfferedModel | null;
+  /** The thinking level chosen in this chat, if any. */
+  wantedLevel: ThinkingLevel | null;
   containerRunning: boolean;
   onConnectionsChanged: (next: AiConnection[]) => void;
   onOpenActivity: () => void;
@@ -88,6 +90,7 @@ export function Composer({
   threadId,
   offered,
   current,
+  wantedLevel,
   containerRunning,
   onConnectionsChanged,
   onOpenActivity,
@@ -188,7 +191,19 @@ export function Composer({
   };
 
   const submit = () => {
-    if (canSend && current) sendDraft(engagement.id, threadId, pickOf(current));
+    if (canSend && current) sendDraft(engagement.id, threadId, pickOf(current, wantedLevel));
+  };
+
+  const level = current ? pickOf(current, wantedLevel).level : null;
+
+  const handleLevel = (option: OfferedModel, next: ThinkingLevel) => {
+    pickModel(place, pickOf(option, next));
+    // Remembered for the model, so its next chat starts here too.
+    const { connection, model } = option;
+    api
+      .setOwnModelFacts(connection.id, model.reported.id, { ...model.own, level: next })
+      .then(onConnectionsChanged)
+      .catch((err) => console.error("[Dylen Rift] remember thinking level", err));
   };
 
   const handleKey = (e: React.KeyboardEvent) => {
@@ -418,6 +433,13 @@ export function Composer({
               onOpenActivity={onOpenActivity}
               onOpenConnections={onOpenConnections}
             />
+            {current && level && current.model.levels.length > 1 && (
+              <ThinkingMenu
+                model={current.model}
+                level={level}
+                onPick={(next) => handleLevel(current, next)}
+              />
+            )}
             {threadId && thread.running && (
               <IconButton label="Stop this answer" onClick={() => void stopAnswer(threadId)}>
                 <Stop size={15} weight="fill" />

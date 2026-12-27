@@ -13,6 +13,8 @@ Click **Load models**, then tick the models you want to use. Nothing is saved if
 
 If a server doesn't say how much a model can read or what it costs, Rift shows it as unknown.
 
+Some servers, such as OpenAI's, don't say what can be chosen about thinking. Set it yourself under the model with **Thinking**, and pick only what the model really has: a setting it doesn't know can make it refuse.
+
 ## Say where your own server's models run
 
 **Rift counts an own server as cloud until you say otherwise, even Ollama on this computer.** If its models really run on your own hardware, set **Models run** to **On my own device**.

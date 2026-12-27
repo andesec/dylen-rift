@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use core_domain::Usage;
+use core_domain::{Thinking, ThinkingLevel, ThinkingStyle, Usage};
 use serde_json::{json, Value};
 
 use crate::chat_completions::arguments_value;
@@ -10,7 +10,7 @@ use crate::http::error_in;
 use crate::model::{
     text_at, ChatRequest, Decoder, Finish, Part, Reply, Role, StreamError, StreamEvent,
 };
-use crate::send::ModelTarget;
+use crate::send::{ModelTarget, ThinkingSetting};
 
 /// This format has no "as long as needed": every request must name a limit. Used when neither the
 /// caller nor the server's list gives one.
@@ -80,10 +80,45 @@ pub(crate) fn body(target: &ModelTarget, request: &ChatRequest) -> Value {
             })
             .collect();
     }
-    if target.thinks == Some(true) {
-        body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+    if let Some(setting) = &target.thinking {
+        ask_for_thinking(setting, &mut body);
     }
     body
+}
+
+fn ask_for_thinking(setting: &ThinkingSetting, body: &mut Value) {
+    let Some(level) = setting.level else {
+        return;
+    };
+    if level == ThinkingLevel::Off {
+        body["thinking"] = json!({ "type": setting.off.as_deref().unwrap_or("disabled") });
+        return;
+    }
+    if setting.style == ThinkingStyle::Budget {
+        let wanted = match level {
+            ThinkingLevel::Off | ThinkingLevel::Minimal | ThinkingLevel::Low => 1_024,
+            ThinkingLevel::Medium => 4_096,
+            ThinkingLevel::High => 8_192,
+            ThinkingLevel::Xhigh => 12_288,
+            ThinkingLevel::Max => 16_384,
+        };
+        // The budget counts toward the limit of the answer, and at least 1,024 is asked for.
+        let room = body["max_tokens"].as_u64().unwrap_or(USUAL_MAX_OUTPUT) / 2;
+        if room >= 1_024 {
+            body["thinking"] = json!({ "type": "enabled", "budget_tokens": wanted.min(room) });
+        }
+        return;
+    }
+    let kind = if setting.style == ThinkingStyle::EnabledAndEffort {
+        "enabled"
+    } else {
+        "adaptive"
+    };
+    // Without "summarized" the thinking comes back empty.
+    body["thinking"] = json!({ "type": kind, "display": "summarized" });
+    if setting.kind != Thinking::OnOff {
+        body["output_config"] = json!({ "effort": setting.effort() });
+    }
 }
 
 fn block(part: &Part, model: &str) -> Option<Value> {

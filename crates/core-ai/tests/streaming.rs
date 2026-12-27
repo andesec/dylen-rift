@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use core_ai::{
     send, CallEnd, CallLog, ChatRequest, Endpoint, ErrorKind, Failure, Finish, HttpClients,
-    ModelTarget, Outgoing, Part, Reply, RetryPolicy, Role, SendRules, StreamEvent, Turn,
+    ModelTarget, Outgoing, Part, Reply, RetryPolicy, Role, SendRules, StreamEvent, ThinkingSetting,
+    Turn,
 };
-use core_domain::{ConnectionKind, RequestFormat, RunsOn};
+use core_domain::{
+    ConnectionKind, RequestFormat, RunsOn, Thinking, ThinkingLevel, ThinkingStyle,
+};
 use core_security::OutboundScrubber;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -146,7 +149,12 @@ fn target(server: &Server, format: RequestFormat) -> ModelTarget {
         runs_on: RunsOn::Cloud,
         model_id: "model-a".into(),
         request_model: "model-a".into(),
-        thinks: Some(true),
+        thinking: Some(ThinkingSetting {
+            kind: Thinking::Levels(vec![ThinkingLevel::Off, ThinkingLevel::Medium]),
+            level: Some(ThinkingLevel::Medium),
+            style: ThinkingStyle::Effort,
+            off: None,
+        }),
         max_output: None,
         purpose: "chat".into(),
     }
@@ -418,6 +426,25 @@ async fn a_refused_key_is_sent_once() {
 }
 
 #[tokio::test]
+async fn a_refusal_is_passed_on_in_the_providers_words_and_never_repeated() {
+    for format in FORMATS {
+        let said = "I'm sorry, I can't help with that request.";
+        let refusal = Answer {
+            body: json!({ "code": "no", "error": said }).to_string(),
+            ..Answer::error(403, "")
+        };
+        let server = Server::start(vec![refusal, full(format)]).await;
+        let mut target = target(&server, format);
+        target.endpoint.kind = ConnectionKind::Orbit;
+        let failure = run_with(&server, &target, &question(), &rules()).await.0.unwrap_err();
+        assert_eq!(failure.error.kind, ErrorKind::Refused, "{format:?}");
+        assert!(failure.error.message.contains(said), "{}", failure.error.message);
+        assert!(!failure.error.message.contains("Test"), "it isn't the connection's doing");
+        assert_eq!(server.count(), 1, "{format:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_limit_is_waited_out_but_not_forever() {
     for format in FORMATS {
         let limit = Answer::error(429, "retry-after: 0\r\n");
@@ -538,6 +565,61 @@ async fn a_login_saved_while_waiting_is_hidden_from_the_next_try() {
         let sent = server.requests.lock().unwrap();
         assert!(sent[0].to_string().contains("hunter2"), "{format:?}");
         assert!(!sent[1].to_string().contains("hunter2"), "{format:?}");
+    }
+}
+
+#[tokio::test]
+async fn thinking_is_asked_for_the_way_each_provider_wants() {
+    use RequestFormat::{ChatCompletions, Messages, Responses};
+    use ThinkingLevel::{High, Low, Max, Medium, Off};
+    use ThinkingStyle as Style;
+    let all = Thinking::Levels(vec![Off, Low, Medium, High, Max]);
+    let always = Thinking::Levels(vec![Low, High]);
+    let cases = [
+        (ChatCompletions, Style::Effort, &all, Off, json!({ "reasoning_effort": "none" })),
+        (ChatCompletions, Style::Effort, &Thinking::OnOff, Medium, json!({ "reasoning_effort": "medium" })),
+        (ChatCompletions, Style::OpenRouter, &all, High, json!({ "reasoning": { "effort": "high" } })),
+        (ChatCompletions, Style::OpenRouter, &all, Off, json!({ "reasoning": { "enabled": false } })),
+        (ChatCompletions, Style::OpenRouter, &Thinking::OnOff, Medium, json!({ "reasoning": { "enabled": true } })),
+        (ChatCompletions, Style::Switch, &all, High, json!({ "thinking": { "type": "enabled" } })),
+        (ChatCompletions, Style::SwitchAndEffort, &all, Off, json!({ "thinking": { "type": "disabled" } })),
+        (ChatCompletions, Style::SwitchAndEffort, &always, High, json!({ "reasoning_effort": "high" })),
+        (Responses, Style::Effort, &all, Max, json!({ "reasoning": { "effort": "max" } })),
+        (Responses, Style::EffortUpToXhigh, &all, Max, json!({ "reasoning": { "effort": "xhigh" } })),
+        (Responses, Style::Effort, &all, Off, json!({ "reasoning": { "effort": "none" } })),
+        (Messages, Style::Adaptive, &all, High, json!({ "output_config": { "effort": "high" },
+            "thinking": { "type": "adaptive", "display": "summarized" } })),
+        (Messages, Style::Adaptive, &all, Off, json!({ "thinking": { "type": "between_tools" } })),
+        (Messages, Style::Budget, &all, High, json!({ "thinking": { "type": "enabled", "budget_tokens": 8000 } })),
+    ];
+    for (format, style, kind, level, wanted) in cases {
+        let server = Server::start(vec![full(format)]).await;
+        let mut target = target(&server, format);
+        target.thinking = Some(ThinkingSetting {
+            kind: kind.clone(),
+            level: Some(level),
+            style,
+            off: Some("between_tools".into()),
+        });
+        run_with(&server, &target, &question(), &rules()).await.0.unwrap();
+        let sent = server.requests.lock().unwrap()[0].clone();
+        let mut said = serde_json::Map::new();
+        for key in ["reasoning_effort", "reasoning", "thinking", "output_config"] {
+            if let Some(value) = sent.get(key) {
+                said.insert(key.into(), value.clone());
+            }
+        }
+        assert_eq!(Value::Object(said), wanted, "{format:?} {style:?} {level:?}");
+    }
+
+    // Nothing is known, so nothing is said: a guess can be refused.
+    for format in FORMATS {
+        let server = Server::start(vec![full(format)]).await;
+        let mut target = target(&server, format);
+        target.thinking = None;
+        run_with(&server, &target, &question(), &rules()).await.0.unwrap();
+        let sent = server.requests.lock().unwrap()[0].to_string();
+        assert!(!sent.contains("reasoning") && !sent.contains("thinking"), "{format:?}: {sent}");
     }
 }
 

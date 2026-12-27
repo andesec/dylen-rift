@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use core_domain::Usage;
+use core_domain::{ConnectionKind, Thinking, ThinkingStyle, Usage};
 use serde_json::{json, Value};
 
 use crate::chat_completions::arguments_text;
@@ -56,9 +56,26 @@ pub(crate) fn body(target: &ModelTarget, request: &ChatRequest) -> Value {
     if let Some(key) = &request.cache_key {
         body["prompt_cache_key"] = json!(key);
     }
-    if target.thinks == Some(true) {
-        // Models that don't think refuse this, so it is only sent when the server says they do.
-        body["include"] = json!(["reasoning.encrypted_content"]);
+    if let Some(setting) = &target.thinking {
+        if setting.is_on() {
+            // Models that don't think refuse this, so it is only sent when they are known to.
+            body["include"] = json!(["reasoning.encrypted_content"]);
+        }
+        if setting.level.is_some() {
+            body["reasoning"] = if !setting.is_on() {
+                json!({ "effort": "none" })
+            } else if setting.kind == Thinking::OnOff && setting.style == ThinkingStyle::OpenRouter {
+                json!({ "enabled": true })
+            } else {
+                json!({ "effort": setting.effort() })
+            };
+            // OpenAI itself only gives summaries to verified organizations and refuses others.
+            let from_openai = target.endpoint.kind != ConnectionKind::Orbit
+                || target.model_id.starts_with("openai:");
+            if setting.is_on() && !from_openai {
+                body["reasoning"]["summary"] = json!("auto");
+            }
+        }
     }
     body
 }

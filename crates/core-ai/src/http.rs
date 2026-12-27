@@ -18,6 +18,7 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The version every provider and gateway of this format accepts. Rift uses nothing newer.
 const MESSAGES_VERSION: &str = "2023-06-01";
 const MAX_LOG_CHARS: usize = 500;
+const MAX_SHOWN_CHARS: usize = 200;
 
 #[derive(Clone)]
 pub struct HttpClients {
@@ -196,12 +197,17 @@ impl Endpoint {
     fn status_error(&self, status: StatusCode, headers: &HeaderMap, body: &Value) -> AiError {
         let none = Value::Null;
         let error = error_in(body).unwrap_or(&none);
+        // Some providers put the code beside a plain sentence instead of inside an object.
+        let code = match error_name(error) {
+            "" => error_name(body),
+            code => code,
+        };
         let retry_after = headers
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
         let from_orbit = headers.get("x-orbit-error").is_some_and(|v| v == "1");
-        self.describe(status.as_u16(), error, retry_after, from_orbit)
+        self.describe(status.as_u16(), code, error, retry_after, from_orbit)
     }
 
     /// An error sent inside an answer that had started normally.
@@ -215,19 +221,26 @@ impl Endpoint {
             (_, n) if n.contains("authentication") => 401,
             _ => 500,
         };
-        self.describe(status, error, None, self.kind == ConnectionKind::Orbit)
+        self.describe(status, name, error, None, self.kind == ConnectionKind::Orbit)
     }
 
     fn describe(
         &self,
         status: u16,
+        code: &str,
         error: &Value,
         retry_after: Option<Duration>,
         from_orbit: bool,
     ) -> AiError {
-        let name = &self.name;
-        let code = error_name(error);
-        let (kind, message) = match from_orbit.then(|| orbit_error(code)).flatten() {
+        let known = from_orbit.then(|| orbit_error(code)).flatten();
+        // Orbit marks its own errors. Any other comes from the provider behind it, and blaming
+        // Orbit would send the user to the wrong place.
+        let name = if self.kind == ConnectionKind::Orbit && known.is_none() {
+            "This model's provider"
+        } else {
+            &self.name
+        };
+        let (kind, message) = match known {
             Some(known) => known,
             None => match (status, code) {
                 (_, "context_length_exceeded") => (
@@ -236,7 +249,7 @@ impl Endpoint {
                 ),
                 (402, _) | (_, "insufficient_quota" | "billing_error") => (
                     ErrorKind::NeedsAction,
-                    format!("Your {name} account has no credit left for this. Add credit there, then try again."),
+                    format!("{name} says there is no credit left for this. Add credit there, then try again."),
                 ),
                 (300..=399, _) => (
                     ErrorKind::Fatal,
@@ -250,10 +263,19 @@ impl Endpoint {
                         format!("{name} needs a key. Add it in AI connections.")
                     },
                 ),
-                (403, _) => (
-                    ErrorKind::Fatal,
-                    format!("{name} didn't allow this. Your key may not have access to this model."),
-                ),
+                (403, _) => {
+                    // The words are the provider's answer to the user, like a model's own refusal.
+                    let words = self.clean_words(error, MAX_SHOWN_CHARS);
+                    let said = if words.is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!(": “{words}”")
+                    };
+                    (
+                        ErrorKind::Refused,
+                        format!("{name} turned this request down{said} It may not take security work, or your account may not have access to this model. Another model may answer."),
+                    )
+                }
                 (404 | 405, _) => (
                     ErrorKind::Fatal,
                     format!("{name} doesn't have this model or address."),
@@ -292,14 +314,18 @@ impl Endpoint {
     /// The provider's own words for the log. They can repeat the key or part of the chat, so they
     /// are cleaned and kept short.
     fn log_text(&self, status: u16, code: &str, error: &Value) -> String {
+        let words = self.clean_words(error, MAX_LOG_CHARS);
+        format!("status {status}, code {code:?}: {words}")
+    }
+
+    fn clean_words(&self, error: &Value, max_chars: usize) -> String {
         let words = error["message"].as_str().or(error.as_str()).unwrap_or("");
         let known: Vec<Zeroizing<String>> = self.key.iter().cloned().collect();
-        let clean: String = BaseSecretScrubber::new(&known)
-            .scrub(words)
+        BaseSecretScrubber::new(&known)
+            .scrub(words.trim())
             .chars()
-            .take(MAX_LOG_CHARS)
-            .collect();
-        format!("status {status}, code {code:?}: {clean}")
+            .take(max_chars)
+            .collect()
     }
 }
 

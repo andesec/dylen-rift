@@ -1,13 +1,13 @@
 //! OpenAI Chat Completions: the format most providers and own servers speak.
 
-use core_domain::{ConnectionKind, Usage};
+use core_domain::{ConnectionKind, Thinking, ThinkingStyle, Usage};
 use serde_json::{json, Map, Value};
 
 use crate::http::error_in;
 use crate::model::{
     push_text, text_at, ChatRequest, Decoder, Finish, Part, Reply, Role, StreamError, StreamEvent,
 };
-use crate::send::ModelTarget;
+use crate::send::{ModelTarget, ThinkingSetting};
 
 pub(crate) fn body(target: &ModelTarget, request: &ChatRequest) -> Value {
     let author = target.author();
@@ -44,6 +44,9 @@ pub(crate) fn body(target: &ModelTarget, request: &ChatRequest) -> Value {
     if let Some(max) = request.max_output {
         body["max_tokens"] = json!(max);
     }
+    if let Some(setting) = &target.thinking {
+        ask_for_thinking(setting, &mut body);
+    }
     if target.endpoint.kind == ConnectionKind::OpenRouter {
         // Keeps a thread at the company that has already read it, from the first answer on.
         if let Some(key) = &request.cache_key {
@@ -55,6 +58,32 @@ pub(crate) fn body(target: &ModelTarget, request: &ChatRequest) -> Value {
         }
     }
     body
+}
+
+fn ask_for_thinking(setting: &ThinkingSetting, body: &mut Value) {
+    if setting.level.is_none() {
+        return;
+    }
+    let on = setting.is_on();
+    let switch = json!({ "type": if on { "enabled" } else { "disabled" } });
+    match setting.style {
+        ThinkingStyle::OpenRouter if !on || setting.kind == Thinking::OnOff => {
+            body["reasoning"] = json!({ "enabled": on });
+        }
+        ThinkingStyle::OpenRouter => body["reasoning"] = json!({ "effort": setting.effort() }),
+        ThinkingStyle::Switch => body["thinking"] = switch,
+        // An effort would turn thinking back on, so it only goes along while it is on. A model that
+        // can't be turned off doesn't know the switch.
+        ThinkingStyle::SwitchAndEffort => {
+            if setting.kind.choices().contains(&core_domain::ThinkingLevel::Off) {
+                body["thinking"] = switch;
+            }
+            if on {
+                body["reasoning_effort"] = json!(setting.effort());
+            }
+        }
+        _ => body["reasoning_effort"] = json!(setting.effort()),
+    }
 }
 
 /// Tool results come first: they answer the calls in the message right before.

@@ -33,11 +33,12 @@ impl CallLog for RunLog {
             (None, Some(Finish::Refused { .. })) => AiCallStatus::Refused,
             (None, _) => AiCallStatus::Done,
             (Some(ErrorKind::Cancelled), _) => AiCallStatus::Stopped,
+            (Some(ErrorKind::Refused), _) => AiCallStatus::Refused,
             (Some(_), _) if end.first_output.is_some() => AiCallStatus::CutOff,
             (Some(_), _) => AiCallStatus::Failed,
         };
         // A request that was turned away before any work isn't charged for.
-        let turned_away = status == AiCallStatus::Failed
+        let turned_away = end.first_output.is_none()
             && matches!(
                 end.error.map(|e| &e.kind),
                 Some(
@@ -45,6 +46,7 @@ impl CallLog for RunLog {
                         | ErrorKind::Unreachable
                         | ErrorKind::KeyRefused
                         | ErrorKind::NeedsAction
+                        | ErrorKind::Refused
                         | ErrorKind::Fatal
                 )
             );

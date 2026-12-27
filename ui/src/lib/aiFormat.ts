@@ -1,7 +1,23 @@
-import type { AiCall, AiModel, AiTotals } from "./types";
+import type { AiCall, AiModel, AiTotals, ThinkingLevel } from "./types";
 
 export function modelName(model: AiModel): string {
   return model.reported.name ?? model.reported.id;
+}
+
+const LEVEL_NAMES: Record<ThinkingLevel, string> = {
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/** A model that can only think or not has no "Medium" to speak of. */
+export function levelName(level: ThinkingLevel, choices: readonly ThinkingLevel[] = []): string {
+  const isSwitch = choices.length === 2 && choices.includes("off") && level !== "off";
+  return isSwitch ? "On" : LEVEL_NAMES[level];
 }
 
 export function formatTokens(count: number): string {

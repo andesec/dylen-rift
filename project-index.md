@@ -44,6 +44,9 @@ Each folder contains `skill.toml` (tier, target kind, rate flag, structured outp
 ## Prompts (`prompts/`)
 - `system.md` (who the model is and what it can do), `lookups.json` (the lookups as the model sees them), `no_lookups.md` (added for models without tools), `summary.md` (shortening a long chat). Compiled into `core-orchestrator`.
 
+## Development scripts
+- `scripts/run-macos.sh` — Signs and starts development builds on macOS, so the Keychain asks once instead of after every rebuild. Used by Cargo through `.cargo/config.toml`.
+
 ## User guides (`docs/guides/`)
 - `chat.md` — Asking, attaching, what a cloud model sees, long chats, and cost.
 - `ai-connections.md` — Adding connections, where models run, waiting for limits, moved servers, and keys.

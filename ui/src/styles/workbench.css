@@ -2084,6 +2084,14 @@ summary:focus-visible,
   width: 290px;
 }
 
+.thinking-menu {
+  width: 190px;
+}
+
+.pop-hint {
+  padding: 4px 8px;
+}
+
 .model-menu-list {
   display: flex;
   flex-direction: column;

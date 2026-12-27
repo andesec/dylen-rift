@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -42,7 +43,8 @@ pub trait MasterKeyProvider: Send + Sync {
     /// a vault can't leave a stray key behind.
     fn load_master_key(&self, salt: &[u8; 16])
         -> Result<Option<Zeroizing<[u8; 32]>>, VaultError>;
-    fn load_or_create_master_key(&self, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError>;
+    /// The key for a new vault. Only called when no vault exists, so nothing depends on an older key.
+    fn new_master_key(&self, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError>;
     fn backend_label(&self) -> &'static str;
 }
 
@@ -80,13 +82,12 @@ impl MasterKeyProvider for OsKeychainProvider {
         }
     }
 
-    fn load_or_create_master_key(
+    fn new_master_key(
         &self,
-        salt: &[u8; 16],
+        _salt: &[u8; 16],
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        if let Some(key) = self.load_master_key(salt)? {
-            return Ok(key);
-        }
+        #[cfg(target_os = "macos")]
+        remove_left_over_key();
         let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_MASTER_USER)
             .map_err(|e| VaultError::KeychainUnavailable(e.to_string()))?;
         let mut key = Zeroizing::new([0u8; 32]);
@@ -100,6 +101,24 @@ impl MasterKeyProvider for OsKeychainProvider {
 
     fn backend_label(&self) -> &'static str {
         "OS Native Keychain"
+    }
+}
+
+/// Removes a key that no vault uses anymore. Reading or changing one that another build made has
+/// macOS ask the user. Removing it by reference doesn't.
+#[cfg(all(feature = "os-keychain", target_os = "macos"))]
+fn remove_left_over_key() {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
+    let found = ItemSearchOptions::new()
+        .class(ItemClass::generic_password())
+        .service(KEYRING_SERVICE)
+        .account(KEYRING_MASTER_USER)
+        .load_refs(true)
+        .search();
+    for item in found.into_iter().flatten() {
+        if let SearchResult::Ref(Reference::KeychainItem(item)) = item {
+            item.delete();
+        }
     }
 }
 
@@ -121,10 +140,10 @@ impl MasterKeyProvider for Argon2PassphraseProvider {
         &self,
         salt: &[u8; 16],
     ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-        self.load_or_create_master_key(salt).map(Some)
+        self.new_master_key(salt).map(Some)
     }
 
-    fn load_or_create_master_key(&self, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    fn new_master_key(&self, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
         let params = Params::new(19_456, 3, 1, Some(32))
             .map_err(|e| VaultError::KeyDerivation(e.to_string()))?;
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
@@ -171,7 +190,7 @@ impl MasterKeyProvider for FileFallbackKeyProvider {
         Ok(Some(key))
     }
 
-    fn load_or_create_master_key(
+    fn new_master_key(
         &self,
         salt: &[u8; 16],
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
@@ -217,7 +236,7 @@ impl MasterKeyProvider for InMemoryMasterKeyProvider {
         Ok(Some(self.key.clone()))
     }
 
-    fn load_or_create_master_key(
+    fn new_master_key(
         &self,
         _salt: &[u8; 16],
     ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
@@ -279,6 +298,9 @@ pub struct EncryptedVault {
     /// Kept in memory after the first unlock. Every log line needs the vault for scrubbing, and
     /// asking the OS each time can prompt the user each time. Wiped when the vault is dropped.
     unlocked: Mutex<Option<Unlocked>>,
+    /// The key store said no. Work in the background then stops asking, because every question can
+    /// be a prompt. Only something the user does clears it.
+    refused: AtomicBool,
 }
 
 impl EncryptedVault {
@@ -298,7 +320,14 @@ impl EncryptedVault {
             providers,
             guard: Mutex::new(()),
             unlocked: Mutex::new(None),
+            refused: AtomicBool::new(false),
         })
+    }
+
+    /// Lets the key store be asked again after a refusal. Call it for something the user just did,
+    /// never for work in the background.
+    pub fn ask_again(&self) {
+        self.refused.store(false, Ordering::Relaxed);
     }
 
     /// Where the key of the saved vault is kept, or `None` while nothing is saved.
@@ -316,7 +345,7 @@ impl EncryptedVault {
         OsRng.fill_bytes(&mut salt);
         let mut last_err = VaultError::KeychainUnavailable("no key store configured".into());
         for provider in &self.providers {
-            match provider.load_or_create_master_key(&salt) {
+            match provider.new_master_key(&salt) {
                 Ok(key) => {
                     return Ok(Unlocked {
                         salt,
@@ -336,6 +365,7 @@ impl EncryptedVault {
         engagement_id: Option<String>,
         secret_value: String,
     ) -> Result<(), VaultError> {
+        self.ask_again();
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
         let (unlocked, mut map) = self.read_map_locked()?;
         map.entries.insert(
@@ -362,6 +392,7 @@ impl EncryptedVault {
     }
 
     pub fn delete_secret(&self, secret_id: &str) -> Result<bool, VaultError> {
+        self.ask_again();
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
         let (unlocked, mut map) = self.read_map_locked()?;
         let removed = map.entries.remove(secret_id).is_some();
@@ -373,6 +404,7 @@ impl EncryptedVault {
 
     /// Atomically removes every stored credential owned by `engagement_id`.
     pub fn delete_engagement_secrets(&self, engagement_id: &str) -> Result<usize, VaultError> {
+        self.ask_again();
         let _lock = self.guard.lock().map_err(|_| VaultError::LockPoisoned)?;
         let (unlocked, mut map) = self.read_map_locked()?;
         let before = map.entries.len();
@@ -430,6 +462,9 @@ impl EncryptedVault {
             }
         }
 
+        if self.refused.load(Ordering::Relaxed) {
+            return Err(VaultError::KeychainUnavailable("refused earlier".into()));
+        }
         let mut last_err = VaultError::Crypto;
         for provider in &self.providers {
             let label = provider.backend_label();
@@ -457,6 +492,9 @@ impl EncryptedVault {
                 }
                 Err(err) => last_err = err,
             }
+        }
+        if matches!(last_err, VaultError::KeychainUnavailable(_)) {
+            self.refused.store(true, Ordering::Relaxed);
         }
         Err(last_err)
     }
@@ -628,7 +666,7 @@ mod tests {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(VaultError::KeychainUnavailable("none".into()))
         }
-        fn load_or_create_master_key(
+        fn new_master_key(
             &self,
             salt: &[u8; 16],
         ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
@@ -701,4 +739,33 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// A key store that says no, and counts how often it is asked.
+    #[test]
+    fn a_refusal_is_not_asked_about_again_until_the_user_acts() {
+        let dir = std::env::temp_dir().join(format!("rift-refused-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("vault.enc");
+        let readable = EncryptedVault::open(path.clone(), Box::new(InMemoryMasterKeyProvider::random()));
+        readable.unwrap().set_secret("a", None, "a saved login".into()).unwrap();
+
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let vault = EncryptedVault::open(path, Box::new(UnavailableProvider(asked.clone()))).unwrap();
+        // The file names another provider, which would be skipped without asking.
+        let file = fs::read_to_string(&vault.path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        file["sealed_by"] = "Unavailable".into();
+        fs::write(&vault.path, file.to_string()).unwrap();
+
+        let count = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..5 {
+            assert!(vault.list_secret_values_for_scrubber(None).is_err());
+            assert!(vault.get_secret("a").is_err());
+        }
+        assert_eq!(count(), 1);
+        vault.ask_again();
+        assert!(vault.get_secret("a").is_err());
+        assert_eq!(count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

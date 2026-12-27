@@ -34,6 +34,7 @@ import type {
   TerminalCommandBlock,
   TerminalEventPayload,
   TerminalSessionRecord,
+  ThinkingLevel,
   ToolInventoryItem,
   UploadWorkspaceFileResult,
   VaultBackendStatus,
@@ -149,6 +150,7 @@ export const api = {
     mentions: Mention[];
     connectionId: string;
     modelId: string;
+    level: ThinkingLevel | null;
   }): Promise<{ thread: ChatThread; turn: ChatTurn }> {
     return invoke("send_chat_message", { input });
   },
@@ -157,6 +159,7 @@ export const api = {
     threadId: string;
     connectionId: string;
     modelId: string;
+    level: ThinkingLevel | null;
   }): Promise<ChatTurn[]> {
     return invoke<ChatTurn[]>("retry_chat_answer", params);
   },

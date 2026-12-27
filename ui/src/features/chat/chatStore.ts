@@ -1,7 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, toUserError } from "../../lib/api";
-import type { ChatError, ChatEvent, ChatThread, ChatTurn, Mention } from "../../lib/types";
+import type {
+  ChatError,
+  ChatEvent,
+  ChatThread,
+  ChatTurn,
+  Mention,
+  ThinkingLevel,
+} from "../../lib/types";
 
 /**
  * Everything about chats that has to outlive the Chat screen: drafts, messages waiting to be sent,
@@ -21,6 +28,8 @@ export interface Draft {
 export interface ModelPick {
   connectionId: string;
   modelId: string;
+  /** `null` when the model gives no choice. */
+  level: ThinkingLevel | null;
 }
 
 interface WaitingMessage extends Draft {

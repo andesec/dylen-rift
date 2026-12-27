@@ -17,4 +17,6 @@ pub use error::{AiError, ErrorKind};
 pub use guard::SendRules;
 pub use http::{normalize_address, Endpoint, HttpClients};
 pub use model::{ChatRequest, Finish, Part, Reply, Role, StreamEvent, ToolDefinition, Turn};
-pub use send::{send, CallEnd, CallLog, Failure, ModelTarget, Outgoing, RetryPolicy};
+pub use send::{
+    send, CallEnd, CallLog, Failure, ModelTarget, Outgoing, RetryPolicy, ThinkingSetting,
+};

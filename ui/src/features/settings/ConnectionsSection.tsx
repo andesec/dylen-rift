@@ -20,6 +20,7 @@ import type {
   OwnModelFacts,
   RequestFormat,
   RunsOn,
+  Thinking,
 } from "../../lib/types";
 
 const KINDS: { id: ConnectionKind; label: string; address: string; keyHint: string }[] = [
@@ -586,6 +587,23 @@ function ModelPicker({ connection, onChoose, onOwnFacts }: ModelPickerProps) {
   );
 }
 
+/** What can be set by hand for a model whose server says nothing about thinking. */
+const OWN_THINKING: { key: string; label: string; value: Thinking | null }[] = [
+  { key: "unknown", label: "Set by the model", value: null },
+  { key: "on_off", label: "On or off", value: "on_off" },
+  { key: "low_high", label: "Low to high", value: { levels: ["low", "medium", "high"] } },
+  {
+    key: "off_xhigh",
+    label: "Off to extra high",
+    value: { levels: ["off", "low", "medium", "high", "xhigh"] },
+  },
+];
+
+function ownThinkingKey(thinking: Thinking | null): string {
+  const text = JSON.stringify(thinking);
+  return OWN_THINKING.find((t) => JSON.stringify(t.value) === text)?.key ?? "unknown";
+}
+
 /** Lets the user fill in what a model's server doesn't say. */
 function OwnFacts({
   model,
@@ -595,7 +613,8 @@ function OwnFacts({
   onSave: (own: OwnModelFacts) => void;
 }) {
   const [size, setSize] = useState(model.own.context?.toString() ?? "");
-  if (model.reported.context !== null && model.reported.tools !== null) return null;
+  const { context, tools, thinking } = model.reported;
+  if (context !== null && tools !== null && thinking !== null) return null;
 
   const saveSize = () => {
     const context = Number(size) > 0 ? Number(size) : null;
@@ -626,6 +645,28 @@ function OwnFacts({
             onChange={(e) => onSave({ ...model.own, tools: e.target.checked ? null : false })}
           />
           Can look things up in the engagement
+        </label>
+      )}
+      {model.reported.thinking === null && (
+        <label data-tip="Choose what this model really has. A setting it doesn't know can make it refuse">
+          Thinking
+          <select
+            className="field-select"
+            value={ownThinkingKey(model.own.thinking)}
+            onChange={(e) =>
+              onSave({
+                ...model.own,
+                thinking: OWN_THINKING.find((t) => t.key === e.target.value)?.value ?? null,
+                level: null,
+              })
+            }
+          >
+            {OWN_THINKING.map((t) => (
+              <option key={t.key} value={t.key}>
+                {t.label}
+              </option>
+            ))}
+          </select>
         </label>
       )}
     </div>

@@ -172,8 +172,8 @@ impl Storage {
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO ai_calls (id, engagement_id, thread_id, run_id, purpose, connection_name,
-                 model_name, runs_on, status, started_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 model_name, runs_on, status, started_at, level)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 call.id,
                 call.engagement_id,
@@ -185,6 +185,7 @@ impl Storage {
                 serde_json::to_string(&call.runs_on)?,
                 serde_json::to_string(&call.status)?,
                 call.started_at.to_rfc3339(),
+                call.level.map(|l| serde_json::to_string(&l)).transpose()?,
             ],
         )?;
         Ok(())
@@ -242,7 +243,7 @@ impl Storage {
             "SELECT id, engagement_id, thread_id, run_id, purpose, connection_name, model_name, host,
                  runs_on, status, error, input_tokens, cache_read_tokens, cache_write_tokens,
                  output_tokens, thinking_tokens, reported_cost, calculated_cost, started_at,
-                 first_output_ms, duration_ms
+                 first_output_ms, duration_ms, level
              FROM ai_calls WHERE engagement_id = ?1
              ORDER BY started_at DESC, rowid DESC LIMIT ?2",
         )?;
@@ -251,6 +252,7 @@ impl Storage {
             let runs_on: String = r.get(8)?;
             let status: String = r.get(9)?;
             let started_at: String = r.get(18)?;
+            let level: Option<String> = r.get(21)?;
             let count = |index: usize| -> rusqlite::Result<Option<u64>> {
                 Ok(r.get::<_, Option<i64>>(index)?.map(|n| n.max(0) as u64))
             };
@@ -284,6 +286,7 @@ impl Storage {
                     model_name,
                     host,
                     runs_on: serde_json::from_str(&runs_on)?,
+                    level: level.map(|l| serde_json::from_str(&l)).transpose()?,
                     status: serde_json::from_str(&status)?,
                     error,
                     usage,

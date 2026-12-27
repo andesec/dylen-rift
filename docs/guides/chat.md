@@ -13,7 +13,19 @@ The model can read what Rift has saved for this engagement: discovered hosts, en
 
 If a chat's model is no longer offered, choose another one in the model menu. Rift never switches by itself.
 
+### When a model declines
+
+Some providers don't take security work, whatever the question is, because Rift tells the model honestly that it is helping with a penetration test. Rift then shows what the provider said. It never hides what the work is about to get around that, and never switches models by itself. Choose another model and click **Try again**.
+
 Links in an answer show where they go and open only when you click them. Pictures are never loaded, because an address can carry data to whoever owns it.
+
+## Thinking
+
+Next to the model name you can choose how long the model thinks before it answers. More thinking helps with hard questions, but is slower and usually costs more.
+
+You only see the levels a model really has: some have Low to Max, some only Off and On. There is no menu when nothing can be chosen, because the model never thinks, always thinks the same way, or its server doesn't say. Rift remembers the level you last chose for each model and starts new chats with it there. Models from Ollama start with thinking off.
+
+With some models, changing the level in a long chat makes the next message cost more, because the provider has to read the chat again.
 
 ## What a cloud model gets to see
 

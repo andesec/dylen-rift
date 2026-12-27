@@ -391,7 +391,7 @@ export interface ReportedModel {
   context: number | null;
   maxOutput: number | null;
   tools: boolean | null;
-  thinks: boolean | null;
+  thinking: Thinking | null;
   reads: string[] | null;
   /** USD per million tokens. */
   prices: {
@@ -413,13 +413,25 @@ export interface AiModel {
   own: OwnModelFacts;
   runsOn: RunsOn;
   usable: boolean;
+  /** The thinking levels to choose from. Empty when there is no choice. */
+  levels: ThinkingLevel[];
+  /** Where a chat with it starts. */
+  startLevel: ThinkingLevel | null;
 }
 
 export interface OwnModelFacts {
   /** Tokens. */
   context: number | null;
   tools: boolean | null;
+  thinking: Thinking | null;
+  /** The level last chosen for this model. New chats with it start there. */
+  level: ThinkingLevel | null;
 }
+
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** What can be chosen about a model's thinking. */
+export type Thinking = "none" | "always_on" | "on_off" | { levels: ThinkingLevel[] };
 
 export interface AiConnection {
   id: string;
@@ -451,6 +463,8 @@ export interface ChatThread {
   title: string;
   connectionId: string | null;
   modelId: string | null;
+  /** The thinking level chosen here. */
+  level: ThinkingLevel | null;
   createdAt: string;
   updatedAt: string;
   /** Its answer is being written right now. */
@@ -528,6 +542,8 @@ export interface AiCall {
   modelName: string;
   host: string | null;
   runsOn: RunsOn;
+  /** The thinking level it was asked for. */
+  level: ThinkingLevel | null;
   status: "pending" | "done" | "cut_off" | "stopped" | "refused" | "failed";
   error: string | null;
   usage: AiUsage;

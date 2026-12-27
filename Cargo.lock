@@ -685,6 +685,7 @@ dependencies = [
  "keyring",
  "rand_core",
  "regex",
+ "security-framework 2.11.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",

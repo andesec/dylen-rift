@@ -9,7 +9,7 @@ use core_domain::{
     AiCallStatus, AiConnection, Asset, AssetKind, AutonomyMode, ChatThread, ChatTurn,
     ConnectionKind, ContainerIsolationMode, Engagement, EngagementPreset, ModelPrices,
     ReportedModel, RequestFormat, RunsOn, ScopePolicy, TerminalBlockOrigin, TerminalCommandBlock,
-    TerminalSessionRecord, TurnRole, TurnStatus,
+    TerminalSessionRecord, Thinking, ThinkingLevel, TurnRole, TurnStatus,
 };
 use core_orchestrator::lookups::Lookups;
 use core_orchestrator::{
@@ -154,7 +154,7 @@ impl MasterKeyProvider for Denies {
     fn load_master_key(&self, _: &[u8; 16]) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
         Err(VaultError::KeychainUnavailable("denied".into()))
     }
-    fn load_or_create_master_key(&self, _: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    fn new_master_key(&self, _: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
         Err(VaultError::KeychainUnavailable("denied".into()))
     }
     fn backend_label(&self) -> &'static str {
@@ -239,7 +239,7 @@ fn lab(server: Server, format: RequestFormat, model: ReportedModel, runs_on: Run
 fn model() -> ReportedModel {
     ReportedModel {
         id: "m".into(),
-        thinks: Some(true),
+        thinking: Some(Thinking::Levels(vec![ThinkingLevel::Low, ThinkingLevel::High])),
         ..ReportedModel::default()
     }
 }

@@ -69,6 +69,7 @@ export function ChatView({
   const wanted = pick ?? {
     connectionId: thread?.connectionId ?? null,
     modelId: thread?.modelId ?? null,
+    level: thread?.level ?? null,
   };
   const current =
     offered.find(
@@ -240,7 +241,7 @@ export function ChatView({
               <button
                 type="button"
                 className="pbtn"
-                onClick={() => void retryAnswer(threadId, pickOf(current))}
+                onClick={() => void retryAnswer(threadId, pickOf(current, wanted.level))}
               >
                 <ArrowClockwise size={14} />
                 Try again
@@ -255,6 +256,7 @@ export function ChatView({
         threadId={threadId}
         offered={offered}
         current={current}
+        wantedLevel={wanted.level}
         containerRunning={containerRunning}
         onConnectionsChanged={setConnections}
         onOpenActivity={onOpenActivity}

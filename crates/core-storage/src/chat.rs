@@ -7,7 +7,7 @@ use rusqlite::{params, OptionalExtension};
 use crate::{Storage, StorageError};
 
 const THREAD_COLUMNS: &str = "id, engagement_id, parent_thread_id, title, connection_id, model_id,
-    cache_key, context_text, told_scope, created_at, updated_at";
+    cache_key, context_text, told_scope, created_at, updated_at, level";
 const TURN_COLUMNS: &str = "id, thread_id, seq, role, status, content, parts_json, mentions_json,
     model, notice, created_at";
 
@@ -234,11 +234,12 @@ fn insert_thread(conn: &rusqlite::Connection, thread: &ChatThread) -> Result<(),
     conn.execute(
         &format!(
             "INSERT INTO threads ({THREAD_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
                title = excluded.title,
                connection_id = excluded.connection_id,
                model_id = excluded.model_id,
+               level = excluded.level,
                told_scope = excluded.told_scope,
                updated_at = excluded.updated_at"
         ),
@@ -254,6 +255,7 @@ fn insert_thread(conn: &rusqlite::Connection, thread: &ChatThread) -> Result<(),
             thread.told_scope,
             thread.created_at.to_rfc3339(),
             thread.updated_at.to_rfc3339(),
+            thread.level.map(|l| serde_json::to_string(&l)).transpose()?,
         ],
     )?;
     Ok(())
@@ -271,6 +273,7 @@ fn map_thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<ChatThread, 
     let told_scope = r.get(8)?;
     let created_at: String = r.get(9)?;
     let updated_at: String = r.get(10)?;
+    let level: Option<String> = r.get(11)?;
     Ok((|| -> Result<ChatThread, StorageError> {
         Ok(ChatThread {
             id,
@@ -279,6 +282,7 @@ fn map_thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<ChatThread, 
             title,
             connection_id,
             model_id,
+            level: level.map(|l| serde_json::from_str(&l)).transpose()?,
             cache_key,
             context_text,
             told_scope,

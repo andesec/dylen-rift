@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use core_domain::{ConnectionKind, RequestFormat, RunsOn, Usage};
+use core_domain::{
+    ConnectionKind, RequestFormat, RunsOn, Thinking, ThinkingLevel, ThinkingStyle, Usage,
+};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::Method;
 use serde_json::Value;
@@ -26,10 +28,39 @@ pub struct ModelTarget {
     pub model_id: String,
     /// The name that goes in the request body.
     pub request_model: String,
-    pub thinks: Option<bool>,
+    /// `None` when nothing is known about its thinking, so nothing is said about it.
+    pub thinking: Option<ThinkingSetting>,
     pub max_output: Option<u64>,
     /// What the call is for, such as `chat`. Orbit shows it in its own usage list.
     pub purpose: String,
+}
+
+/// What a request says about thinking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThinkingSetting {
+    pub kind: Thinking,
+    /// One of `kind`'s choices. `None` when it has none.
+    pub level: Option<ThinkingLevel>,
+    pub style: ThinkingStyle,
+    /// See `ReportedModel::thinking_off`.
+    pub off: Option<String>,
+}
+
+impl ThinkingSetting {
+    /// Whether the model will think.
+    pub(crate) fn is_on(&self) -> bool {
+        self.kind != Thinking::None && self.level != Some(ThinkingLevel::Off)
+    }
+
+    /// The effort to ask for. A plain switch has no levels, but some providers want one anyway.
+    pub(crate) fn effort(&self) -> &'static str {
+        match (self.level, self.style) {
+            (Some(ThinkingLevel::Off), _) => "none",
+            (Some(ThinkingLevel::Max), ThinkingStyle::EffortUpToXhigh) => "xhigh",
+            (Some(level), _) => level.name(),
+            (None, _) => "medium",
+        }
+    }
 }
 
 impl ModelTarget {

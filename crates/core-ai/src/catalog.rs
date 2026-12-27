@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use core_domain::{ConnectionKind, ModelPrices, ReportedModel, RequestFormat};
+use core_domain::{
+    ConnectionKind, ModelPrices, ReportedModel, RequestFormat, Thinking, ThinkingLevel, ThinkingStyle,
+};
 use futures_util::{stream, StreamExt};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -101,15 +103,6 @@ fn texts(value: &Value) -> Option<Vec<String>> {
 fn orbit_model(entry: &Value) -> Option<ReportedModel> {
     let orbit = &entry["orbit"];
     let format: Option<RequestFormat> = serde_json::from_value(orbit["format"].clone()).ok();
-    let has_levels = texts(&orbit["reasoning_levels"])
-        .is_some_and(|levels| levels.iter().any(|level| level != "off"));
-    // Other makers use the Messages format too, but only Claude has this thinking setting.
-    let takes_setting = match format {
-        Some(RequestFormat::Messages) => {
-            orbit["family"] == "claude" && orbit["budget_thinking"] != true
-        }
-        _ => true,
-    };
     let price = |key: &str| orbit["prices"][key].as_f64();
     Some(ReportedModel {
         id: text(&entry["id"])?,
@@ -119,7 +112,10 @@ fn orbit_model(entry: &Value) -> Option<ReportedModel> {
         context: orbit["context"].as_u64(),
         max_output: orbit["max_output_tokens"].as_u64(),
         tools: None,
-        thinks: Some(has_levels && takes_setting),
+        thinking: orbit_thinking(orbit),
+        default_level: level(&orbit["default_effort"]),
+        thinking_style: orbit_style(orbit, format),
+        thinking_off: text(&orbit["thinking_off"]),
         reads: texts(&orbit["reads"]),
         prices: ModelPrices {
             input: price("input"),
@@ -128,6 +124,91 @@ fn orbit_model(entry: &Value) -> Option<ReportedModel> {
             cache_write: price("cache_write"),
         },
         remote: true,
+    })
+}
+
+fn level(value: &Value) -> Option<ThinkingLevel> {
+    serde_json::from_value(value.clone()).ok()
+}
+
+/// The levels Rift knows in a list, from least to most.
+fn levels(value: &Value) -> Vec<ThinkingLevel> {
+    let mut known: Vec<ThinkingLevel> =
+        value.as_array().into_iter().flatten().filter_map(level).collect();
+    known.sort();
+    known.dedup();
+    known
+}
+
+fn orbit_thinking(orbit: &Value) -> Option<Thinking> {
+    let named = &orbit["thinking"];
+    let list = match named.as_str() {
+        Some("none") => return Some(Thinking::None),
+        Some("alwaysOn") => return Some(Thinking::AlwaysOn),
+        Some("onOff") => return Some(Thinking::OnOff),
+        Some(_) => return None,
+        None if named["levels"].is_array() => levels(&named["levels"]),
+        None => levels(&orbit["reasoning_levels"]),
+    };
+    match list.as_slice() {
+        [] => None,
+        [ThinkingLevel::Off] => Some(Thinking::None),
+        _ => Some(Thinking::Levels(list)),
+    }
+}
+
+/// Orbit passes a request on unchanged, so it has to be written the way the provider behind it
+/// wants. These are the rules Orbit follows for its own requests.
+fn orbit_style(orbit: &Value, format: Option<RequestFormat>) -> ThinkingStyle {
+    let provider = orbit["provider"].as_str().unwrap_or("");
+    let opencode = provider.starts_with("opencode");
+    match format {
+        Some(RequestFormat::Messages) => {
+            let model = orbit["model"].as_str().unwrap_or("");
+            if orbit["family"] == "claude" && orbit["budget_thinking"] != true {
+                ThinkingStyle::Adaptive
+            } else if model.contains("qwen4") {
+                ThinkingStyle::EnabledAndEffort
+            } else {
+                ThinkingStyle::Budget
+            }
+        }
+        _ if provider == "openrouter" => ThinkingStyle::OpenRouter,
+        Some(RequestFormat::Responses) if opencode => ThinkingStyle::EffortUpToXhigh,
+        // Models with only these two have a switch behind them, not levels.
+        Some(RequestFormat::ChatCompletions)
+            if opencode
+                && levels(&orbit["reasoning_levels"]) == [ThinkingLevel::Off, ThinkingLevel::High] =>
+        {
+            ThinkingStyle::Switch
+        }
+        Some(RequestFormat::ChatCompletions) if opencode => ThinkingStyle::SwitchAndEffort,
+        _ => ThinkingStyle::Effort,
+    }
+}
+
+/// OpenRouter's `reasoning` is an object, or only says yes or no. A list that is there but empty of
+/// value (`null`) means every level.
+fn openrouter_thinking(entry: &Value, supported: Option<bool>) -> Option<Thinking> {
+    let about = &entry["reasoning"];
+    if supported != Some(true) && !about.is_object() && about != true {
+        return supported.map(|_| Thinking::None);
+    }
+    let mandatory = about["mandatory"] == true;
+    let mut list = match about.get("supported_efforts") {
+        Some(Value::Null) => levels(&json!(["minimal", "low", "medium", "high", "xhigh", "max"])),
+        Some(efforts) => levels(efforts),
+        None => Vec::new(),
+    };
+    list.retain(|level| *level != ThinkingLevel::Off);
+    Some(match (list.is_empty(), mandatory) {
+        (true, true) => Thinking::AlwaysOn,
+        (true, false) => Thinking::OnOff,
+        (false, true) => Thinking::Levels(list),
+        (false, false) => {
+            list.insert(0, ThinkingLevel::Off);
+            Thinking::Levels(list)
+        }
     })
 }
 
@@ -155,7 +236,8 @@ fn openrouter_model(entry: &Value) -> Option<ReportedModel> {
         context: entry["context_length"].as_u64(),
         max_output: entry["top_provider"]["max_completion_tokens"].as_u64(),
         tools: supports("tools"),
-        thinks: supports("reasoning"),
+        thinking: openrouter_thinking(entry, supports("reasoning")),
+        thinking_style: ThinkingStyle::OpenRouter,
         reads: texts(&architecture["input_modalities"])
             .map(|kinds| kinds.into_iter().filter(|kind| kind != "text").collect()),
         prices: ModelPrices {
@@ -169,10 +251,52 @@ fn openrouter_model(entry: &Value) -> Option<ReportedModel> {
     })
 }
 
+/// What Anthropic's list says about a model's thinking: the choices, how to ask, and how to turn it
+/// off.
+fn anthropic_thinking(capabilities: &Value) -> (Option<Thinking>, ThinkingStyle, Option<String>) {
+    let yes = |value: &Value| value["supported"] == true;
+    let thinking = &capabilities["thinking"];
+    if !thinking.is_object() {
+        return (None, ThinkingStyle::Effort, None);
+    }
+    let types = &thinking["types"];
+    let effort = &capabilities["effort"];
+    let adaptive = yes(&types["adaptive"]) && yes(effort);
+    if !yes(thinking) || !(adaptive || yes(&types["enabled"])) {
+        return (Some(Thinking::None), ThinkingStyle::Adaptive, None);
+    }
+    let off = ["disabled", "between_tools"].into_iter().find(|name| yes(&types[*name]));
+    let mut list: Vec<ThinkingLevel> = if adaptive {
+        [
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+            ThinkingLevel::Max,
+        ]
+        .into_iter()
+        .filter(|level| yes(&effort[level.name()]))
+        .collect()
+    } else {
+        vec![ThinkingLevel::Low, ThinkingLevel::Medium, ThinkingLevel::High]
+    };
+    // A model that needs a budget doesn't think unless it is asked to.
+    if off.is_some() || !adaptive {
+        list.insert(0, ThinkingLevel::Off);
+    }
+    let style = if adaptive {
+        ThinkingStyle::Adaptive
+    } else {
+        ThinkingStyle::Budget
+    };
+    (Some(Thinking::Levels(list)), style, off.map(str::to_string))
+}
+
 /// OpenAI's list only has IDs. Anthropic and some servers add more under names of their own.
 fn plain_model(entry: &Value) -> Option<ReportedModel> {
     let supported = |value: &Value| value["supported"].as_bool();
     let capabilities = &entry["capabilities"];
+    let (thinking, thinking_style, thinking_off) = anthropic_thinking(capabilities);
     Some(ReportedModel {
         id: text(&entry["id"])?,
         name: text(&entry["display_name"]).or_else(|| text(&entry["name"])),
@@ -180,7 +304,9 @@ fn plain_model(entry: &Value) -> Option<ReportedModel> {
             .iter()
             .find_map(|key| entry[*key].as_u64()),
         max_output: entry["max_tokens"].as_u64(),
-        thinks: supported(&capabilities["thinking"]["types"]["adaptive"]),
+        thinking,
+        thinking_style,
+        thinking_off,
         reads: supported(&capabilities["image_input"])
             .map(|yes| if yes { vec!["image".to_string()] } else { Vec::new() }),
         ..Default::default()
@@ -251,6 +377,19 @@ fn ollama_model(id: String, entry: &Value, details: &Value) -> Option<ReportedMo
     if can("completion") == Some(false) {
         return None;
     }
+    // Newer versions name what can be set. Of the rest, only gpt-oss is known to have levels.
+    let named = levels(&details["thinking"]["values"]);
+    let thinking = if named.iter().any(|level| *level != ThinkingLevel::Off) {
+        Some(Thinking::Levels(named))
+    } else if can("thinking") == Some(true) && id.to_lowercase().contains("gpt-oss") {
+        Some(Thinking::Levels(vec![
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ]))
+    } else {
+        can("thinking").map(|yes| if yes { Thinking::OnOff } else { Thinking::None })
+    };
     let remote = [entry, details]
         .iter()
         .any(|source| text(&source["remote_host"]).is_some() || text(&source["remote_model"]).is_some());
@@ -268,10 +407,77 @@ fn ollama_model(id: String, entry: &Value, details: &Value) -> Option<ReportedMo
             })
         }),
         tools: can("tools"),
-        thinks: can("thinking"),
+        thinking,
+        // Thinking on the user's own computer can take minutes, so it waits to be turned on.
+        default_level: Some(ThinkingLevel::Off),
         reads: can("vision")
             .map(|yes| if yes { vec!["image".to_string()] } else { Vec::new() }),
         remote,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ThinkingLevel::*;
+
+    fn found(model: Option<ReportedModel>) -> (Option<Thinking>, ThinkingStyle, Option<String>) {
+        let model = model.expect("a model");
+        (model.thinking, model.thinking_style, model.thinking_off)
+    }
+
+    #[test]
+    fn orbit_models_keep_their_levels_and_their_providers_way_of_asking() {
+        let entry = |provider: &str, format: &str, family: &str, thinking: Value, more: Value| {
+            let mut orbit = json!({ "provider": provider, "format": format, "family": family,
+                "model": "m", "thinking": thinking, "thinking_off": "disabled" });
+            orbit.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            found(orbit_model(&json!({ "id": "m", "orbit": orbit })))
+        };
+        let some = json!({ "levels": ["low", "medium", "high"] });
+        let three = Some(Thinking::Levels(vec![Low, Medium, High]));
+        let cases = [
+            (entry("openrouter", "chat_completions", "grok", some.clone(), json!({})), &three, ThinkingStyle::OpenRouter),
+            (entry("grok", "responses", "grok", some.clone(), json!({})), &three, ThinkingStyle::Effort),
+            (entry("opencode-go", "responses", "luna", some.clone(), json!({})), &three, ThinkingStyle::EffortUpToXhigh),
+            (entry("opencode-go", "chat_completions", "glm", some.clone(), json!({})), &three, ThinkingStyle::SwitchAndEffort),
+            (entry("openrouter", "messages", "claude", some.clone(), json!({})), &three, ThinkingStyle::Adaptive),
+            (entry("anthropic", "messages", "claude", some, json!({ "budget_thinking": true })), &three, ThinkingStyle::Budget),
+            (entry("gemini", "chat_completions", "gemini", json!("alwaysOn"), json!({})), &Some(Thinking::AlwaysOn), ThinkingStyle::Effort),
+            (entry("opencode-go", "chat_completions", "mimo", json!({ "levels": ["off", "high"] }), json!({ "reasoning_levels": ["off", "high"] })),
+                &Some(Thinking::Levels(vec![Off, High])), ThinkingStyle::Switch),
+            (entry("self-hosted", "chat_completions", "other", json!("unknown"), json!({})), &None, ThinkingStyle::Effort),
+        ];
+        for (index, ((thinking, style, _), wanted, wanted_style)) in cases.iter().enumerate() {
+            assert_eq!((thinking, style), (*wanted, wanted_style), "case {index}");
+        }
+    }
+
+    #[test]
+    fn openrouter_and_anthropic_say_what_can_be_chosen() {
+        let openrouter = |reasoning: Value| {
+            found(openrouter_model(&json!({ "id": "m", "supported_parameters": ["reasoning"],
+                "reasoning": reasoning })))
+            .0
+        };
+        assert_eq!(openrouter(Value::Null), Some(Thinking::OnOff));
+        assert_eq!(openrouter(json!({ "mandatory": true })), Some(Thinking::AlwaysOn));
+        let list = json!({ "supported_efforts": ["high", "low", "new"] });
+        assert_eq!(openrouter(list), Some(Thinking::Levels(vec![Off, Low, High])));
+        let every = json!({ "supported_efforts": null, "mandatory": true });
+        assert_eq!(openrouter(every), Some(Thinking::Levels(vec![Minimal, Low, Medium, High, Xhigh, Max])));
+        let plain = json!({ "id": "m", "supported_parameters": ["tools"] });
+        assert_eq!(found(openrouter_model(&plain)).0, Some(Thinking::None));
+
+        let yes = json!({ "supported": true });
+        let claude = json!({ "id": "m", "capabilities": {
+            "thinking": { "supported": true, "types": { "adaptive": yes, "between_tools": yes } },
+            "effort": { "supported": true, "low": yes, "max": yes } } });
+        assert_eq!(
+            found(plain_model(&claude)),
+            (Some(Thinking::Levels(vec![Off, Low, Max])), ThinkingStyle::Adaptive, Some("between_tools".into()))
+        );
+        assert_eq!(found(plain_model(&json!({ "id": "gpt" }))).0, None);
+    }
 }

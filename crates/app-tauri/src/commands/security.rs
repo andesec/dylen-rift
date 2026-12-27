@@ -131,6 +131,7 @@ pub fn reveal_vault_secret(
         "That credential does not belong to the active engagement.".to_string()
     })?;
 
+    state.vault.ask_again();
     let secret = state.vault.get_secret(&secret_id).map_err(|err| {
         tracing::error!("reveal_vault_secret unlock error: {err}");
         "Could not unlock that credential from the encrypted vault.".to_string()

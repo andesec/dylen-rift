@@ -6,7 +6,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use core_ai::Part;
 use core_domain::{
-    ChatThread, ChatTurn, Engagement, RunnerRequest, RunnerResponse, RunsOn, TurnRole, TurnStatus,
+    ChatThread, ChatTurn, Engagement, RunnerRequest, RunnerResponse, RunsOn, ThinkingLevel, TurnRole,
+    TurnStatus,
 };
 use core_orchestrator::{ChatError, ChatObserver, Mention, NewMessage, WorkspaceFiles};
 use core_storage::Storage;
@@ -404,6 +405,7 @@ pub struct SendChatInput {
     mentions: Vec<Mention>,
     connection_id: String,
     model_id: String,
+    level: Option<ThinkingLevel>,
 }
 
 #[derive(Serialize)]
@@ -435,6 +437,10 @@ pub async fn send_chat_message(
                 .chat
                 .new_thread(&engagement, &input.connection_id, &input.model_id)
         }
+    };
+    let thread = ChatThread {
+        level: input.level,
+        ..thread
     };
     let cancel = take(&state, &thread)?;
     let message = NewMessage {
@@ -476,10 +482,12 @@ pub fn retry_chat_answer(
     thread_id: String,
     connection_id: String,
     model_id: String,
+    level: Option<ThinkingLevel>,
 ) -> Result<Vec<ChatTurnView>, ChatError> {
     let mut thread = state.storage.get_chat_thread(&thread_id).map_err(failed)?;
     thread.connection_id = Some(connection_id);
     thread.model_id = Some(model_id);
+    thread.level = level;
     let cancel = take(&state, &thread)?;
     let prepared = state
         .storage
@@ -528,6 +536,7 @@ pub async fn unlock_saved_logins(
 ) -> Result<(), String> {
     let chat = state.chat.clone();
     // The system's own prompt can stay open for a long time.
+    state.vault.ask_again();
     let unlocked = tauri::async_runtime::spawn_blocking(move || {
         chat.scrubber(&engagement_id).map(|_| ())
     })

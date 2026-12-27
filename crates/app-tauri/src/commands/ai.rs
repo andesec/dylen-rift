@@ -2,6 +2,7 @@ use chrono::Utc;
 use core_ai::{list_models, normalize_address, AiError, Endpoint, ModelList};
 use core_domain::{
     AiCall, AiConnection, AiModel, AiTotals, ConnectionKind, OwnModelFacts, RequestFormat, RunsOn,
+    ThinkingLevel,
 };
 use core_orchestrator::engine::connection_secret_id;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,10 @@ pub struct AiModelView {
     runs_on: RunsOn,
     /// False when the server names a request format this version doesn't know.
     usable: bool,
+    /// The thinking levels to choose from. Empty when there is no choice.
+    levels: Vec<ThinkingLevel>,
+    /// Where a chat with it starts.
+    start_level: Option<ThinkingLevel>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,6 +59,7 @@ pub async fn save_ai_connection(
     state: State<'_, AppState>,
     input: SaveAiConnectionInput,
 ) -> Result<Vec<AiConnectionView>, String> {
+    state.vault.ask_again();
     let known = state.storage.list_ai_connections().map_err(storage_error)?;
     let existing = match &input.id {
         Some(id) => Some(
@@ -153,6 +159,7 @@ pub async fn reload_ai_models(
         .storage
         .get_ai_connection(&connection_id)
         .map_err(storage_error)?;
+    state.vault.ask_again();
     let key = state.chat.connection_key(&connection)?;
     let list = load(&state, &connection, key).await?;
     connection.models_loaded_at = Utc::now();
@@ -273,6 +280,8 @@ fn connection_views(state: &AppState) -> Result<Vec<AiConnectionView>, String> {
                     .map(|model| AiModelView {
                         runs_on: connection.runs_on_for(&model.reported),
                         usable: connection.format_for(&model.reported).is_some(),
+                        levels: model.thinking().map(|t| t.choices()).unwrap_or_default(),
+                        start_level: model.level_for(None),
                         model,
                     })
                     .collect(),

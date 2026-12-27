@@ -66,6 +66,7 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Coding-Agent Skill** (local `.agents/skills/`, when present) | A local workflow guide for coding assistants developing Dylen Rift itself (`discuss-and-plan`, `investigate`, `dylen-rift-dev`, etc.). Never confuse with Product Skills. |
 | **AI connection** | A server Rift can use models from, with its address, key and request format: **Orbit**, **OpenRouter**, another cloud provider, or an **own server** such as Ollama. Managed in **Settings**. |
 | **Chosen model** | A model ticked in an AI connection, so it is offered in chats. One of them is the default that new chats start with. |
+| **Thinking level** | How long a model thinks before it answers, from **Off** to **Max**. Only the levels a model has are offered. Say "thinking", not "reasoning" or "effort". |
 | **Own device / Cloud** | Where a model does its work, whatever its address is. Unknown counts as cloud. **Local AI only** allows own-device models only. |
 | **Prefix Cache / Cache Hit Rate** | Reuse of the byte-immutable leading prompt tiers (core instructions, fixed tool schemas, sorted skill index, frozen engagement scope, append-only history) to keep latency and token cost low. |
 | **Lookup** | One read-only look by a model into what the engagement has saved. Shown as a line in the chat that opens to the exact text. |

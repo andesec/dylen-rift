@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use core_ai::{
     send, ChatRequest, Endpoint, ErrorKind, Failure, Finish, HttpClients, ModelTarget, Outgoing,
-    Part, Reply, RetryPolicy, SendRules, StreamEvent,
+    Part, Reply, RetryPolicy, SendRules, StreamEvent, ThinkingSetting,
 };
 use core_domain::{
     AiCall, AiCallPurpose, AiCallStatus, AiConnection, AiModel, ChatThread, ChatTurn, Engagement,
@@ -120,6 +120,7 @@ impl ChatEngine {
             title: String::new(),
             connection_id: Some(connection_id.to_string()),
             model_id: Some(model_id.to_string()),
+            level: None,
             context_text: describe_engagement(engagement),
             told_scope: describe_scope(&engagement.scope),
             created_at: now,
@@ -397,6 +398,7 @@ impl ChatEngine {
             Err(Failure { error, partial }) => {
                 let status = match (&error.kind, &partial) {
                     (ErrorKind::Cancelled, _) => TurnStatus::Stopped,
+                    (ErrorKind::Refused, None) => TurnStatus::Refused,
                     (_, Some(_)) => TurnStatus::CutOff,
                     (_, None) => TurnStatus::Failed,
                 };
@@ -605,6 +607,7 @@ impl ChatEngine {
                 model_name: step.model.name().to_string(),
                 host: None,
                 runs_on: step.target.runs_on,
+                level: step.target.thinking.as_ref().and_then(|t| t.level),
                 status: AiCallStatus::Pending,
                 error: None,
                 usage: Usage::default(),
@@ -676,7 +679,12 @@ impl ChatEngine {
             runs_on: connection.runs_on_for(reported),
             model_id: reported.id.clone(),
             request_model: reported.request_model.clone().unwrap_or_else(|| reported.id.clone()),
-            thinks: reported.thinks,
+            thinking: model.thinking().map(|kind| ThinkingSetting {
+                kind: kind.clone(),
+                level: model.level_for(thread.level),
+                style: reported.thinking_style,
+                off: reported.thinking_off.clone(),
+            }),
             max_output: reported.max_output,
             purpose: "chat".into(),
         };

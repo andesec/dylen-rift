@@ -70,13 +70,112 @@ pub struct ReportedModel {
     pub max_output: Option<u64>,
     /// Whether it can use tools.
     pub tools: Option<bool>,
-    /// Whether it thinks before answering and lets the request ask for that.
-    pub thinks: Option<bool>,
+    /// What can be chosen about its thinking.
+    pub thinking: Option<Thinking>,
+    /// Where a chat with it starts.
+    pub default_level: Option<ThinkingLevel>,
+    pub thinking_style: ThinkingStyle,
+    /// How Anthropic Messages turns this model's thinking off, when that isn't `disabled`.
+    pub thinking_off: Option<String>,
     /// What it takes besides text, such as `image`.
     pub reads: Option<Vec<String>>,
     pub prices: ModelPrices,
     /// The server says this model is passed on to a cloud, even if the rest run on the device.
     pub remote: bool,
+}
+
+/// How long a model thinks before it answers. In order, so levels can be compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl ThinkingLevel {
+    /// As providers write it. Turning it off differs too much between them to have one name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+/// What can be chosen about a model's thinking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Thinking {
+    None,
+    /// It thinks, and nothing can be set.
+    AlwaysOn,
+    OnOff,
+    /// From least to most. Has `Off` only when it can be turned off.
+    Levels(Vec<ThinkingLevel>),
+}
+
+impl Thinking {
+    /// What to offer. Empty when there is nothing to choose. On is `Medium` for a plain switch.
+    pub fn choices(&self) -> Vec<ThinkingLevel> {
+        match self {
+            Self::None | Self::AlwaysOn => Vec::new(),
+            Self::OnOff => vec![ThinkingLevel::Off, ThinkingLevel::Medium],
+            Self::Levels(levels) => levels.clone(),
+        }
+    }
+
+    /// The closest level this model has. Off becomes the lowest on a model that always thinks, and
+    /// anything else never becomes Off. Between two that are as close, the higher one.
+    pub fn nearest(&self, wanted: ThinkingLevel) -> Option<ThinkingLevel> {
+        let choices = self.choices();
+        if choices.contains(&wanted) {
+            return Some(wanted);
+        }
+        if wanted == ThinkingLevel::Off {
+            return choices.first().copied();
+        }
+        let distance = |level: ThinkingLevel| (level as i32 - wanted as i32).abs();
+        choices
+            .iter()
+            .copied()
+            .filter(|level| *level != ThinkingLevel::Off)
+            .min_by_key(|level| (distance(*level), std::cmp::Reverse(*level)))
+            .or(choices.first().copied())
+    }
+}
+
+/// How a provider wants to be told about thinking. The three request formats don't settle this:
+/// providers that share a format still differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingStyle {
+    /// An effort by name, `none` for off.
+    #[default]
+    Effort,
+    /// The same, for providers that have no `max`.
+    EffortUpToXhigh,
+    /// OpenRouter's `reasoning` object.
+    OpenRouter,
+    /// A `thinking` switch without levels.
+    Switch,
+    /// A `thinking` switch, and an effort while it is on.
+    SwitchAndEffort,
+    /// Claude decides how much to think, guided by an effort.
+    Adaptive,
+    /// Messages: thinking switched on, with an effort.
+    EnabledAndEffort,
+    /// Messages: a number of tokens to think with.
+    Budget,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,9 +200,26 @@ pub struct OwnModelFacts {
     /// Tokens.
     pub context: Option<u64>,
     pub tools: Option<bool>,
+    pub thinking: Option<Thinking>,
+    /// The level the user last chose for this model. New chats with it start there.
+    pub level: Option<ThinkingLevel>,
 }
 
 impl AiModel {
+    /// `None` when neither the server nor the user said anything.
+    pub fn thinking(&self) -> Option<&Thinking> {
+        self.reported.thinking.as_ref().or(self.own.thinking.as_ref())
+    }
+
+    /// The level to use for a wish, or where to start without one. `None` when there is no choice.
+    pub fn level_for(&self, wanted: Option<ThinkingLevel>) -> Option<ThinkingLevel> {
+        let start = wanted
+            .or(self.own.level)
+            .or(self.reported.default_level)
+            .unwrap_or(ThinkingLevel::Medium);
+        self.thinking()?.nearest(start)
+    }
+
     pub fn name(&self) -> &str {
         self.reported.name.as_deref().unwrap_or(&self.reported.id)
     }
@@ -189,6 +305,8 @@ pub struct AiCall {
     /// The company that answered, when an aggregator says so.
     pub host: Option<String>,
     pub runs_on: RunsOn,
+    /// The thinking level it was asked for.
+    pub level: Option<ThinkingLevel>,
     pub status: AiCallStatus,
     /// What went wrong, in words for the user.
     pub error: Option<String>,
