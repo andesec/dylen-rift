@@ -1,15 +1,19 @@
 pub mod ai;
 pub mod engagement;
+pub mod gateway;
 pub mod queue;
 pub mod runner_rpc;
 pub mod security;
 pub mod terminal_text;
+pub mod web;
 pub mod workbench;
 
 pub use ai::*;
 pub use engagement::*;
+pub use gateway::*;
 pub use queue::*;
 pub use runner_rpc::*;
 pub use security::*;
 pub use terminal_text::*;
+pub use web::*;
 pub use workbench::*;

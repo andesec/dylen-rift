@@ -1,4 +1,5 @@
 pub mod discovery;
+pub mod gateway;
 pub mod labs;
 pub mod local_container;
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ArrowsLeftRight,
   ChatCircle,
   Cube,
   Flask,
@@ -25,13 +26,26 @@ import { WelcomeView } from "./features/onboarding/WelcomeView";
 import { PlanChecklistView } from "./features/plan/PlanChecklistView";
 import { ScopeRulesView } from "./features/scope/ScopeRulesView";
 import { AiActivityView } from "./features/activity/AiActivityView";
-import { openThread, startChatEvents, useAgentWorks } from "./features/chat/chatStore";
+import {
+  openThread,
+  prepareMessage,
+  startChatEvents,
+  useAgentWorks,
+} from "./features/chat/chatStore";
 import { ChatView } from "./features/chat/ChatView";
+import {
+  forgetHttp,
+  showRequests,
+  startHttpEvents,
+  type PickedRun,
+} from "./features/http/httpStore";
+import { HttpView } from "./features/http/HttpView";
 import { HoursBanner } from "./features/queue/HoursBanner";
 import { QueueButton } from "./features/queue/QueueButton";
 import { forgetQueue, loadQueue, startQueueEvents, useQueues } from "./features/queue/queueStore";
 import { SettingsView } from "./features/settings/SettingsView";
 import { NewEngagementView } from "./features/setup/NewEngagementView";
+import { SidePane, type SideView } from "./features/side/SidePane";
 import { TerminalPane, type TerminalPaneHandle } from "./features/terminal/TerminalPane";
 import { ToolsView } from "./features/tools/ToolsView";
 import { api, toUserError } from "./lib/api";
@@ -132,7 +146,13 @@ export function App() {
   const narrowWindow = useNarrowWindow();
   const [railChoice, setRailChoice] = useState<boolean | null>(null);
   const rail = railChoice ?? narrowWindow;
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [sideOpen, setSideOpen] = useState(false);
+  const [sideView, setSideView] = useState<SideView>("terminal");
+  const [sideFull, setSideFull] = useState(false);
+  const openSide = useCallback((view: SideView) => {
+    setSideView(view);
+    setSideOpen(true);
+  }, []);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [labs, setLabs] = useState<PracticeLabRecord[]>([]);
@@ -164,6 +184,9 @@ export function App() {
   const [assetsRefreshToken, setAssetsRefreshToken] = useState(0);
   const terminalRef = useRef<TerminalPaneHandle | null>(null);
 
+  // Going to a page brings it back when the side pane had taken its place.
+  useEffect(() => setSideFull(false), [screen, sideOpen]);
+
   const systemMode = useSystemThemeMode();
   const resolvedMode =
     settings.themeMode === "system" ? systemMode : settings.themeMode;
@@ -185,7 +208,7 @@ export function App() {
 
   // Answers and runs go on on every screen, so this listens for as long as the app is open.
   useEffect(() => {
-    const listening = Promise.all([startChatEvents(), startQueueEvents()]);
+    const listening = Promise.all([startChatEvents(), startQueueEvents(), startHttpEvents()]);
     listening.catch((err) => console.error("[Dylen Rift] events", err));
     return () => void listening.then((stops) => stops.forEach((stop) => stop()));
   }, []);
@@ -405,7 +428,7 @@ export function App() {
       const st = await api.getContainerStatus(res.engagement.id);
       setContainerStatuses((prev) => ({ ...prev, [res.engagement.id]: st }));
       setScreen({ kind: "engagement_plan", engagementId: res.engagement.id });
-      setTerminalOpen(true);
+      openSide("terminal");
     } catch (err) {
       setLabError(toUserError(err, "Could not launch OWASP Juice Shop lab."));
       await refreshLabs();
@@ -450,9 +473,9 @@ export function App() {
   /** Shows a run the user started, unless it still has to be allowed. */
   const handleQueued = useCallback((item: QueueItem) => {
     if (item.state === "needs_approval") return;
-    setTerminalOpen(true);
+    openSide("terminal");
     terminalRef.current?.showRuns();
-  }, []);
+  }, [openSide]);
 
   const handleAnswerApproval = async (
     itemId: string,
@@ -478,10 +501,23 @@ export function App() {
   }, [activeQueue]);
 
   const handleJumpToBlock = (blockId: string) => {
-    setTerminalOpen(true);
+    openSide("terminal");
     requestAnimationFrame(() => {
       terminalRef.current?.showHistoryBlock(blockId);
     });
+  };
+
+  const handleShowRequests = (engagementId: string, what: PickedRun | string) => {
+    showRequests(engagementId, what);
+    openSide("http");
+  };
+
+  const handleAskInChat = (item: QueueItem) => {
+    void prepareMessage(
+      item.engagementId,
+      `The run “${item.title}” is on hold. ${item.note ?? "The target stopped answering."} What could be the cause, and what should I try?`,
+    );
+    setScreen({ kind: "engagement_chat", engagementId: item.engagementId });
   };
 
   const approvals = Object.values(queues)
@@ -511,6 +547,10 @@ export function App() {
     activeApproval && activeApproval.engagementId !== activeEngagementId
       ? engagements.find((e) => e.id === activeApproval.engagementId)?.name ?? null
       : null;
+
+  const paneOpen = sideOpen && activeEngagement !== null;
+  const terminalShown = paneOpen && sideView === "terminal";
+  const httpShown = paneOpen && sideView === "http";
 
   return (
     <div className="app-frame">
@@ -557,10 +597,14 @@ export function App() {
                   setScreen({ kind: "engagement_scope", engagementId: activeEngagement.id })
                 }
                 onWatch={() => {
-                  setTerminalOpen(true);
+                  openSide("terminal");
                   terminalRef.current?.showRuns();
                 }}
                 onShowOutput={handleJumpToBlock}
+                onShowRequests={({ engagementId, id, title }) =>
+                  handleShowRequests(engagementId, { id, title })
+                }
+                onAskInChat={handleAskInChat}
               />
               {(agentWorks || agentPaused) && (
                 <button
@@ -625,20 +669,30 @@ export function App() {
           )}
 
           {activeEngagement && (
-            <IconButton
-              label={terminalOpen ? "Hide Shared Terminal" : "Open Shared Terminal"}
-              active={terminalOpen}
-              aria-pressed={terminalOpen}
-              onClick={() => setTerminalOpen((v) => !v)}
-            >
-              <TerminalWindow size={17} />
-              {activeContainer?.running && <span className="live-dot" />}
-            </IconButton>
+            <>
+              <IconButton
+                label={httpShown ? "Hide HTTP" : "Open HTTP"}
+                active={httpShown}
+                aria-pressed={httpShown}
+                onClick={() => (httpShown ? setSideOpen(false) : openSide("http"))}
+              >
+                <ArrowsLeftRight size={17} />
+              </IconButton>
+              <IconButton
+                label={terminalShown ? "Hide Shared Terminal" : "Open Shared Terminal"}
+                active={terminalShown}
+                aria-pressed={terminalShown}
+                onClick={() => (terminalShown ? setSideOpen(false) : openSide("terminal"))}
+              >
+                <TerminalWindow size={17} />
+                {activeContainer?.running && <span className="live-dot" />}
+              </IconButton>
+            </>
           )}
         </div>
       </header>
 
-      <div className="body-row">
+      <div className={`body-row ${paneOpen && sideFull ? "pane-full" : ""}`}>
         <aside className={`sidebar ${rail ? "rail" : ""}`} aria-label="Navigation">
           <div className="sb-top">
             <button
@@ -852,7 +906,7 @@ export function App() {
               onResetLab={handleResetLab}
               onOpenLabEngagement={(engId) => {
                 setScreen({ kind: "engagement_plan", engagementId: engId });
-                setTerminalOpen(true);
+                openSide("terminal");
               }}
               onOpenBrowser={handleOpenLabBrowser}
               onOpenSettings={() => setScreen({ kind: "settings" })}
@@ -883,6 +937,9 @@ export function App() {
               startingContainer={provisioningId === activeEngagement.id}
               onStartContainer={() => void handleProvision(activeEngagement.id)}
               onShowOutput={handleJumpToBlock}
+              onShowRequests={(id, title) =>
+                handleShowRequests(activeEngagement.id, { id, title })
+              }
               onOpenActivity={() =>
                 setScreen({ kind: "engagement_activity", engagementId: activeEngagement.id })
               }
@@ -910,6 +967,7 @@ export function App() {
               engagement={activeEngagement}
               containerRunning={Boolean(activeContainer?.running)}
               refreshToken={assetsRefreshToken}
+              onShowRequests={(filter) => handleShowRequests(activeEngagement.id, filter)}
             />
           )}
 
@@ -956,10 +1014,11 @@ export function App() {
                     engagementId: remaining[0].id,
                   });
                 } else {
-                  setTerminalOpen(false);
+                  setSideOpen(false);
                   setScreen({ kind: "welcome" });
                 }
                 forgetQueue(deletedId);
+                forgetHttp(deletedId);
               }}
               onProvision={handleProvision}
               onRunSelfTest={handleRunSelfTest}
@@ -980,16 +1039,36 @@ export function App() {
         </main>
 
         {terminalEngagement && (
-          <TerminalPane
-            key={terminalEngagement.id}
-            ref={terminalRef}
-            engagementId={terminalEngagement.id}
-            containerRunning={Boolean(containerStatuses[terminalEngagement.id]?.running)}
-            isOpen={terminalOpen && activeEngagement !== null}
-            themeKey={`${settings.orbitTheme}-${resolvedMode}-${settings.monochrome}`}
-            queue={queues[terminalEngagement.id] ?? null}
-            onBlockFinished={() => setAssetsRefreshToken((n) => n + 1)}
-            onClose={() => setTerminalOpen(false)}
+          <SidePane
+            isOpen={paneOpen}
+            view={sideView}
+            full={paneOpen && sideFull}
+            onView={setSideView}
+            onFull={setSideFull}
+            onClose={() => setSideOpen(false)}
+            terminal={
+              <TerminalPane
+                key={terminalEngagement.id}
+                ref={terminalRef}
+                engagementId={terminalEngagement.id}
+                containerRunning={Boolean(containerStatuses[terminalEngagement.id]?.running)}
+                isOpen={terminalShown}
+                themeKey={`${settings.orbitTheme}-${resolvedMode}-${settings.monochrome}`}
+                queue={queues[terminalEngagement.id] ?? null}
+                onBlockFinished={() => setAssetsRefreshToken((n) => n + 1)}
+              />
+            }
+            http={
+              <HttpView
+                key={`http ${terminalEngagement.id}`}
+                engagementId={terminalEngagement.id}
+                queue={queues[terminalEngagement.id] ?? null}
+                containerRunning={Boolean(containerStatuses[terminalEngagement.id]?.running)}
+                startingContainer={provisioningId === terminalEngagement.id}
+                onStartContainer={() => void handleProvision(terminalEngagement.id)}
+                onOpenTerminal={() => setSideView("terminal")}
+              />
+            }
           />
         )}
       </div>

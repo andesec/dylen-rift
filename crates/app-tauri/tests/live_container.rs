@@ -4,13 +4,14 @@
 //! `cargo test -p app-tauri --test live_container -- --ignored --nocapture`
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{Timelike, Utc};
 use core_domain::{
-    AutonomyMode, ContainerIsolationMode, Engagement, EngagementPreset, PermissionDecision,
-    QueueItem, QueueState, RunJob, RunOutcome, ScopePolicy, SecretKind, TestingHours, VaultSecretMeta,
+    AutonomyMode, ContainerIsolationMode, Engagement, EngagementPreset, ExchangeOutcome,
+    PermissionDecision, QueueItem, QueueState, RunJob, RunOutcome, ScopePolicy, SecretKind,
+    TestingHours, Traffic, TrafficSource, VaultSecretMeta,
 };
 use core_orchestrator::{Ask, Queue, What};
 use core_security::{EncryptedVault, InMemoryMasterKeyProvider};
@@ -26,6 +27,8 @@ struct Live {
     storage: Arc<Storage>,
     vault: Arc<EncryptedVault>,
     queue: Arc<Queue>,
+    /// Everything that passed a Gateway.
+    passed: Arc<Mutex<Vec<Traffic>>>,
     dir: std::path::PathBuf,
 }
 
@@ -56,6 +59,9 @@ fn live() -> Live {
     let vault = Arc::new(EncryptedVault::open(dir.join("vault.enc"), key).unwrap());
     let storage = Arc::new(Storage::open_in_memory().unwrap());
     let runtime = Arc::new(LocalContainerBackend::new(root.clone()));
+    let passed: Arc<Mutex<Vec<Traffic>>> = Arc::default();
+    let heard = passed.clone();
+    runtime.on_traffic(move |traffic| heard.lock().unwrap().push(traffic));
     let runner = ContainerRunner {
         runtime: runtime.clone(),
         storage: storage.clone(),
@@ -75,6 +81,7 @@ fn live() -> Live {
         storage,
         vault,
         queue,
+        passed,
         dir,
     }
 }
@@ -232,12 +239,48 @@ async fn check_lab(live: Live, mut lab: Engagement) {
     let other_resolver = "r=1.1; s=@$r; dig +short +time=2 +tries=1 \"$s.$r\" juice-shop | head -c 4";
     assert!(!live.shell(&lab, other_resolver).await.is_empty(), "a tool's own resolver");
 
+    println!("gateway");
+    live.save_scope(&mut lab, |scope| scope.excluded_targets.push("/admin/delete/*".into()));
+    live.passed.lock().unwrap().clear();
+    // Written so that only the Gateway can tell which path it is.
+    for way in ["", "--noproxy '*'", "--http1.0", "--path-as-is"] {
+        for path in ["$p/7", "x/../$p/7", "%61dmi$n/delete/7"] {
+            let ask = format!(
+                "n=n; p=admi$n; p=$p/delete; curl -s -m 5 -o /dev/null -w '%{{http_code}}' {way} \
+                 http://juice-shop:3000/{path}; true"
+            );
+            assert_eq!(live.shell(&lab, &ask).await, "000", "{way} {path} got an answer");
+        }
+    }
+    let blocked = std::mem::take(&mut *live.passed.lock().unwrap());
+    let blocked = blocked.iter().filter(|traffic| {
+        traffic.origin.source == TrafficSource::You
+            && traffic.origin.run_id.is_some()
+            && matches!(traffic.exchange.outcome, ExchangeOutcome::Blocked { .. })
+    });
+    assert_eq!(blocked.count(), 12, "every one of them was stopped at the Gateway");
+    let foreign = "h=someone; curl -s -m 5 -o /dev/null -w '%{http_code}' -H \"Host: $h-else.org\" \
+                   http://juice-shop:3000/; true";
+    assert_eq!(live.shell(&lab, foreign).await, "000", "a foreign name");
+    let udp = "timeout 3 bash -c 'echo x > /dev/udp/juice-shop/3000' 2>/dev/null && echo sent || echo stopped";
+    assert_eq!(live.shell(&lab, udp).await, "stopped", "UDP");
+    assert_eq!(live.shell(&lab, web).await, "200", "everything else goes on");
+    let answered = live.passed.lock().unwrap().pop().unwrap().exchange;
+    assert_eq!(answered.outcome, ExchangeOutcome::Answered { status: Some(200) });
+    assert_eq!(answered.host, "juice-shop");
+    assert!(answered.answer_body.size > 0);
+    live.save_scope(&mut lab, |scope| scope.excluded_targets.clear());
+
     println!("tools");
     let outcome = |item: &QueueItem| item.result.as_ref().unwrap().outcome;
     let httpx = live.tool(&lab, "httpx", "juice-shop:3000", json!({})).await;
     assert_eq!(outcome(&httpx), RunOutcome::Found, "{httpx:?}");
     let nmap = live.tool(&lab, "nmap", "juice-shop:3000", json!({})).await;
     assert_eq!(outcome(&nmap), RunOutcome::Found, "{nmap:?}");
+    let ip = live.shell(&lab, "getent hosts juice-shop | cut -d' ' -f1").await;
+    let closed = format!("rift-runner find-ports --ports 3000 {ip} -- true; rift-runner find-ports --ports 3001 {ip} -- true");
+    let closed = live.shell(&lab, &closed).await;
+    assert!(closed.contains("port 3000") && !closed.contains("port 3001"), "{closed}");
     let dnsx = live.tool(&lab, "dnsx", "juice-shop:3000", json!({})).await;
     assert_eq!(outcome(&dnsx), RunOutcome::Found, "{dnsx:?}");
     let ffuf = live.tool(&lab, "ffuf", "juice-shop:3000", json!({ "wordlist": "quick" })).await;
@@ -264,6 +307,17 @@ async fn check_lab(live: Live, mut lab: Engagement) {
             created_at: Utc::now(),
         })
         .unwrap();
+    live.passed.lock().unwrap().clear();
+    let ask = Ask {
+        login: Some("User A".into()),
+        ..Ask::by_user(What::Command(
+            "curl -s -o /dev/null -H \"$RIFT_AUTH_HEADER\" http://juice-shop:3000/".into(),
+        ))
+    };
+    live.finish(&lab, ask).await;
+    let sent = live.passed.lock().unwrap().pop().unwrap().exchange.request_head.bytes;
+    let sent = String::from_utf8(sent).unwrap();
+    assert!(sent.contains("Authorization: Bearer [User A]"), "{sent}");
     let ask = Ask {
         login: Some("User A".into()),
         ..Ask::by_user(What::Command("echo ${#RIFT_AUTH_HEADER} $RIFT_AUTH_HEADER".into()))
@@ -289,6 +343,35 @@ async fn check_lab(live: Live, mut lab: Engagement) {
         assert_eq!(ended.state, QueueState::Stopped);
         assert_eq!(live.shell(&lab, PROCESSES).await, "", "{} left something", ended.title);
     }
+
+    println!("encryption");
+    live.save_scope(&mut lab, |scope| scope.allowed_targets.push("127.0.0.1:4443".into()));
+    let server = "openssl req -x509 -newkey rsa -nodes -subj /CN=old -days 2 -keyout key \
+                  -out crt 2>/dev/null; openssl s_server -accept 4443 -www -key key -cert crt";
+    let certificate = |old: &str| {
+        format!(
+            "({server} {old} >/dev/null 2>&1 &) ; sleep 2; \
+             curl -s -m 9 -o /dev/null -w '%{{http_code}}' https://127.0.0.1:4443/"
+        )
+    };
+    for (old, problem) in [("", "signed its certificate itself"), (
+        "-tls1 -cipher ALL:@SECLEVEL=0",
+        "TLS 1.0, which is outdated",
+    )] {
+        live.passed.lock().unwrap().clear();
+        assert_eq!(live.shell(&lab, &certificate(old)).await, "200", "a server with {old:?}");
+        let remark = live.passed.lock().unwrap().pop().unwrap().exchange.remark;
+        assert!(remark.as_ref().is_some_and(|remark| remark.contains(problem)), "{remark:?}");
+    }
+    let nmap = format!(
+        "({server} >/dev/null 2>&1 &) ; sleep 2; \
+         rift-runner find-ports --ports 4443 127.0.0.1 -- nmap -sT -sV -n -Pn"
+    );
+    let nmap = live.shell(&lab, &nmap).await;
+    assert!(nmap.contains("certificate for old"), "{nmap}");
+    live.save_scope(&mut lab, |scope| {
+        scope.allowed_targets.pop();
+    });
 
     println!("testing hours");
     let now = Utc::now();
@@ -346,6 +429,12 @@ async fn engagements_in_the_shared_container_keep_to_their_own_scope() {
             assert_eq!(live.shell(&one, &ask("example.com")).await, "200");
             assert_eq!(live.shell(&two, &ask("example.com")).await, "000", "the other's target");
             assert_eq!(live.shell(&two, &ask("example.org")).await, "200");
+            for way in ["", "--noproxy '*'"] {
+                let safely = format!(
+                    "curl -s {way} -m 8 -o /dev/null -w '%{{http_code}}' https://example.org; true"
+                );
+                assert_eq!(live.shell(&two, &safely).await, "200", "encrypted {way}");
+            }
             let home = format!("ls {} 2>&1 | tail -c 18", one.workspace_dir());
             assert_eq!(live.shell(&two, &home).await, "Permission denied");
 
@@ -356,6 +445,7 @@ async fn engagements_in_the_shared_container_keep_to_their_own_scope() {
                 engagement_slug: one.slug.clone(),
                 command: "sleep 400".into(),
                 env: Vec::new(),
+                slot: 0,
                 cols: 80,
                 rows: 24,
             };

@@ -6,8 +6,8 @@ use base64::Engine;
 use bollard::container::LogOutput;
 use chrono::{DateTime, Utc};
 use core_domain::{
-    PtyClientMsg, PtyEvent, TerminalBlockOrigin, TerminalCommandBlock, TerminalSessionRecord,
-    PTY_TAG_EVENT, PTY_TAG_RAW,
+    PtyClientMsg, PtyEvent, SlotUse, TerminalBlockOrigin, TerminalCommandBlock,
+    TerminalSessionRecord, TrafficOrigin, TrafficSource, PTY_TAG_EVENT, PTY_TAG_RAW,
 };
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -108,9 +108,23 @@ pub async fn open_terminal_session(
         .ok()
         .and_then(|s| s.container_socket_override);
 
+    let origin = TrafficOrigin {
+        source: TrafficSource::Shell,
+        run_id: None,
+        parent_id: None,
+        login_label: None,
+    };
+    let door = state
+        .runtime
+        .take_door(&engagement, origin, None, SlotUse::default(), None, socket_override.as_deref())
+        .await
+        .map_err(|err| {
+            tracing::error!("a terminal got no way out: {err}");
+            err.to_string()
+        })?;
     let (stdin_pipe, mut stdout_stream) = state
         .runtime
-        .open_pty_exec_stream(&engagement, cols, rows, socket_override.as_deref())
+        .open_pty_exec_stream(&engagement, door.slot, cols, rows, socket_override.as_deref())
         .await
         .map_err(|err| {
             tracing::error!("open_pty_exec_stream error: {err}");
@@ -152,6 +166,8 @@ pub async fn open_terminal_session(
     let pty_manager = Arc::clone(&state.pty_manager);
 
     tokio::spawn(async move {
+        // Its own until the shell ends.
+        let _door = door;
         let mut frames = Frames::default();
         let mut typed: HashMap<String, TypedCommand> = HashMap::new();
         'stream: while let Some(chunk) = stdout_stream.next().await {

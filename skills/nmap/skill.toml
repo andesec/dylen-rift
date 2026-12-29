@@ -9,13 +9,14 @@ target_kind = "host_or_cidr"
 summary = "Open ports and what runs on them"
 description = "Finds open TCP ports of a host or address range and which service and version answers there."
 supports_auth_env = false
-command_args = ["-sT", "-sV", "-n", "--max-rate", "{rate}", "--stats-every", "15s", "-oX", "$RIFT_OUT", "{target}"]
+# Which ports to look at, where, and where results go is added by `rift-runner find-ports`.
+command_args = ["-sT", "-sV", "-n", "-Pn", "--stats-every", "15s"]
 
 [[options]]
 name = "ports"
 help = "Ports to look at, such as 80,443,8000-8100. Without it, the 100 most common ones. Not for a target that names its port."
 kind = "ports"
-args = ["-p", "{value}"]
+args = ["--ports", "{value}"]
 otherwise = ["--top-ports", "100"]
 
 [[options]]
@@ -26,11 +27,11 @@ kind = "choice"
 [[options.choices]]
 value = "default"
 help = "The usual set, which gathers more detail."
-args = ["-sC"]
+args = ["--script", "'default and not ssl-*'"]
 tier = "tier2_active_scan"
 
 [[options.choices]]
 value = "vuln"
 help = "Checks for known weaknesses. Some of them attack the service, and it can crash."
-args = ["--script", "vuln"]
+args = ["--script", "'vuln and not ssl-*'"]
 tier = "tier3_high_impact"

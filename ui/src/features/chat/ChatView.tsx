@@ -24,6 +24,7 @@ interface ChatViewProps {
   startingContainer: boolean;
   onStartContainer: () => void;
   onShowOutput: (itemId: string) => void;
+  onShowRequests: (itemId: string, title: string) => void;
   onOpenActivity: () => void;
   onOpenConnections: () => void;
   onOpenScope: () => void;
@@ -39,6 +40,7 @@ export function ChatView({
   startingContainer,
   onStartContainer,
   onShowOutput,
+  onShowRequests,
   onOpenActivity,
   onOpenConnections,
   onOpenScope,
@@ -131,6 +133,12 @@ export function ChatView({
   showOutput.current = onShowOutput;
   // Stays the same between renders, so finished turns aren't drawn again.
   const handleShowOutput = useCallback((itemId: string) => showOutput.current(itemId), []);
+  const showRequests = useRef(onShowRequests);
+  showRequests.current = onShowRequests;
+  const handleShowRequests = useCallback(
+    (itemId: string, title: string) => showRequests.current(itemId, title),
+    [],
+  );
   const handleStopRun = (itemId: string) => {
     setRunError(null);
     api
@@ -263,6 +271,7 @@ export function ChatView({
               turn={turn}
               onFork={running ? null : handleFork}
               onShowOutput={handleShowOutput}
+              onShowRequests={handleShowRequests}
             />
           ))}
           {queue && threadId && (
@@ -272,6 +281,7 @@ export function ChatView({
               startingContainer={startingContainer}
               onStartContainer={onStartContainer}
               onStop={handleStopRun}
+              onShowRequests={handleShowRequests}
             />
           )}
           {runError && (

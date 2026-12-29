@@ -15,14 +15,18 @@ use bollard::volume::CreateVolumeOptions;
 use bollard::Docker;
 use bytes::Bytes;
 use core_domain::{
-    terminal_text, ContainerIsolationMode, Engagement, EngagementPreset, FirewallSelfTestReport,
+    terminal_text, ContainerIsolationMode, Engagement, EngagementPreset, ExactRequest, Exchange,
+    FirewallSelfTestReport, GatewayAddress, SlotUse, Traffic, TrafficOrigin,
     MAX_RPC_FRAME_BYTES, RpcEnvelope, RunnerRequest, RunnerResponse, ScopePolicy,
 };
+use core_orchestrator::News;
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
+use zeroize::Zeroizing;
 
+use crate::runtime::gateway::{Counts, Door, Doors, GatewayLink, Listener};
 use crate::runtime::discovery::{connect_local_runtime, TOOLBOX_IMAGE_REPO};
 use crate::runtime::{
     engine_error_detail, ContainerProvisionStatus, ExecutionBackend, RuntimeError,
@@ -53,6 +57,10 @@ pub struct LocalContainerBackend {
     /// What was checked, by engagement. Only `ensure_ready` adds to it.
     verified: Mutex<HashMap<String, Verified>>,
     sessions: Mutex<HashMap<String, Arc<Mutex<ActiveRpcSession>>>>,
+    /// The Gateway of each engagement that was opened.
+    gateways: Mutex<HashMap<String, GatewayLink>>,
+    doors: std::sync::Mutex<HashMap<String, Arc<Doors>>>,
+    listener: Arc<Listener>,
     next_rpc_id: AtomicU64,
 }
 
@@ -61,11 +69,12 @@ pub struct LocalContainerBackend {
 struct Verified {
     container: String,
     session: u64,
+    gateway: u64,
     scope: ScopePolicy,
     dedicated: bool,
 }
 
-type ExecPipes = (
+pub(super) type ExecPipes = (
     Pin<Box<dyn AsyncWrite + Send>>,
     Pin<Box<dyn futures_util::Stream<Item = Result<LogOutput, bollard::errors::Error>> + Send>>,
 );
@@ -81,8 +90,83 @@ impl LocalContainerBackend {
             image,
             verified: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            gateways: Mutex::new(HashMap::new()),
+            doors: std::sync::Mutex::default(),
+            listener: Arc::default(),
             next_rpc_id: AtomicU64::new(1),
         }
+    }
+
+    /// Calls `listener` with everything that passes a Gateway. Can be set once.
+    pub fn on_traffic(&self, listener: impl Fn(Traffic) + Send + Sync + 'static) {
+        self.listener.set(listener);
+    }
+
+    fn doors(&self, engagement_id: &str) -> Arc<Doors> {
+        let mut doors = self.doors.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        doors.entry(engagement_id.to_string()).or_default().clone()
+    }
+
+    /// Gives something that is about to send traffic its own door, so that its requests can be told
+    /// from others. `secret` is the login they carry, which isn't kept with them.
+    pub async fn take_door(
+        &self,
+        engagement: &Engagement,
+        origin: TrafficOrigin,
+        secret: Option<Zeroizing<String>>,
+        usage: SlotUse,
+        news: Option<mpsc::UnboundedSender<News>>,
+        socket_override: Option<&str>,
+    ) -> Result<Door, RuntimeError> {
+        self.ensure_ready(engagement, socket_override).await?;
+        let mut gateways = self.gateways.lock().await;
+        let link = gateways.get_mut(&engagement.id).ok_or(RuntimeError::NotRunning)?;
+        let doors = self.doors(&engagement.id);
+        let door = Door::take(&doors, link.number, origin, secret, usage, news);
+        if door.slot != 0 {
+            link.use_slot(door.slot, usage).await?;
+        }
+        Ok(door)
+    }
+
+    /// Waits until everything a door let through was heard, and returns its counts. Also says whether
+    /// the Gateway was there all the time: without it nothing gets out, and nothing is found.
+    pub async fn close_door(&self, engagement: &Engagement, door: Door) -> (Counts, bool) {
+        let mut gateways = self.gateways.lock().await;
+        let link = gateways.get_mut(&engagement.id).filter(|link| link.number == door.gateway);
+        let was_there = match link {
+            Some(link) if door.slot != 0 => {
+                link.use_slot(door.slot, SlotUse::default()).await.is_ok()
+            }
+            Some(link) => link.is_running(),
+            None => false,
+        };
+        (door.counts(), was_there)
+    }
+
+    /// Lets a run's requests go on although its target didn't answer.
+    pub async fn release_door(&self, engagement: &Engagement, slot: u8, dont_hold_again: bool) {
+        if let Some(link) = self.gateways.lock().await.get(&engagement.id) {
+            link.release(slot, dont_hold_again).await;
+        }
+    }
+
+    /// Sends one request exactly as it is, and returns what came of it. Dropping this cancels it.
+    pub async fn send_exactly(
+        &self,
+        engagement: &Engagement,
+        request: ExactRequest,
+        socket_override: Option<&str>,
+    ) -> Result<Exchange, RuntimeError> {
+        self.ensure_ready(engagement, socket_override).await?;
+        let id = self.next_rpc_id.fetch_add(1, Ordering::Relaxed);
+        let sent = {
+            let gateways = self.gateways.lock().await;
+            let link = gateways.get(&engagement.id).ok_or(RuntimeError::NotRunning)?;
+            link.send(id, request).await?
+        };
+        let gone = || RuntimeError::Rpc("the Gateway went away while sending".into());
+        sent.finish().await.ok_or_else(gone)
     }
 
     pub fn image(&self) -> &str {
@@ -307,14 +391,26 @@ impl LocalContainerBackend {
     pub async fn open_pty_exec_stream(
         &self,
         engagement: &Engagement,
+        slot: u8,
         cols: u16,
         rows: u16,
         socket_override: Option<&str>,
     ) -> Result<ExecPipes, RuntimeError> {
         let (cols, rows) = (cols.max(20).to_string(), rows.max(5).to_string());
+        let slot = slot.to_string();
         self.open_runner(
             engagement,
-            &["pty-session", "--slug", &engagement.slug, "--cols", &cols, "--rows", &rows],
+            &[
+                "pty-session",
+                "--slug",
+                &engagement.slug,
+                "--slot",
+                &slot,
+                "--cols",
+                &cols,
+                "--rows",
+                &rows,
+            ],
             socket_override,
         )
         .await
@@ -339,12 +435,20 @@ impl LocalContainerBackend {
     ) -> Result<ExecPipes, RuntimeError> {
         self.ensure_ready(engagement, socket_override).await?;
         let connected = connect_local_runtime(socket_override).await?;
+        Self::attach(&connected.docker, &Self::container_name_for(engagement), args).await
+    }
+
+    /// Starts the runner in a container and connects to it.
+    async fn attach(
+        docker: &Docker,
+        container_name: &str,
+        args: &[&str],
+    ) -> Result<ExecPipes, RuntimeError> {
         let mut cmd = vec!["/usr/local/bin/rift-runner"];
         cmd.extend(args);
-        let exec = connected
-            .docker
+        let exec = docker
             .create_exec(
-                &Self::container_name_for(engagement),
+                container_name,
                 CreateExecOptions {
                     attach_stdin: Some(true),
                     attach_stdout: Some(true),
@@ -356,8 +460,7 @@ impl LocalContainerBackend {
             )
             .await
             .map_err(|e| RuntimeError::Rpc(format!("create_exec failed: {e}")))?;
-        let started = connected
-            .docker
+        let started = docker
             .start_exec(&exec.id, None)
             .await
             .map_err(|e| RuntimeError::Rpc(format!("start_exec failed: {e}")))?;
@@ -391,15 +494,18 @@ impl LocalContainerBackend {
         if ping().await.is_err() {
             ping().await?;
         }
-        let wanted = |session| Verified {
+        let wanted = |session, gateway| Verified {
             container: container.clone(),
             session,
+            gateway,
             scope: engagement.scope.clone(),
             dedicated: engagement.container_mode == ContainerIsolationMode::Dedicated,
         };
         let session = self.session_number(docker, &container_name).await?;
-        if self.verified.lock().await.get(&engagement.id) == Some(&wanted(session)) {
-            return Ok(());
+        if let Some(gateway) = self.running_gateway(engagement, &container).await {
+            if self.verified.lock().await.get(&engagement.id) == Some(&wanted(session, gateway)) {
+                return Ok(());
+            }
         }
 
         let report = self.load_and_check(docker, &container_name, engagement).await?;
@@ -407,11 +513,65 @@ impl LocalContainerBackend {
             return Err(RuntimeError::Unsafe(report.diagnostic));
         }
         let session = self.session_number(docker, &container_name).await?;
+        let gateway = self.running_gateway(engagement, &container).await.ok_or_else(|| {
+            RuntimeError::Unsafe("The Gateway stopped, so nothing can run.".into())
+        })?;
         self.verified
             .lock()
             .await
-            .insert(engagement.id.clone(), wanted(session));
+            .insert(engagement.id.clone(), wanted(session, gateway));
         Ok(())
+    }
+
+    /// The number of the engagement's Gateway, if it runs in this start of the container.
+    async fn running_gateway(&self, engagement: &Engagement, container: &str) -> Option<u64> {
+        let gateways = self.gateways.lock().await;
+        let link = gateways.get(&engagement.id)?;
+        (link.is_running() && link.container == container).then_some(link.number)
+    }
+
+    /// Gives the engagement's Gateway the scope, starting it when it doesn't run.
+    async fn prepare_gateway(
+        &self,
+        docker: &Docker,
+        container_name: &str,
+        engagement: &Engagement,
+    ) -> Result<GatewayAddress, RuntimeError> {
+        let container =
+            running_container(docker, container_name).await.ok_or(RuntimeError::NotRunning)?;
+        // Held until it is ready, so that two callers can't start two.
+        let mut gateways = self.gateways.lock().await;
+        let fits = gateways
+            .get(&engagement.id)
+            .is_some_and(|link| link.is_running() && link.container == container);
+        if !fits {
+            gateways.remove(&engagement.id);
+            let pipes =
+                Self::attach(docker, container_name, &["gateway", "--slug", &engagement.slug])
+                    .await?;
+            let link = GatewayLink::new(
+                self.next_rpc_id.fetch_add(1, Ordering::Relaxed),
+                container,
+                engagement.id.clone(),
+                pipes,
+                self.doors(&engagement.id),
+                self.listener.clone(),
+            );
+            gateways.insert(engagement.id.clone(), link);
+        }
+        let Some(link) = gateways.get_mut(&engagement.id) else {
+            return Err(RuntimeError::NotRunning);
+        };
+        let mut ready = link.set_scope(&engagement.scope).await;
+        if !fits && ready.is_ok() {
+            if let Err(err) = link.introduce(&self.doors(&engagement.id)).await {
+                ready = Err(err);
+            }
+        }
+        if ready.is_err() {
+            gateways.remove(&engagement.id);
+        }
+        ready
     }
 
     async fn session_number(
@@ -434,21 +594,25 @@ impl LocalContainerBackend {
         self.verified.lock().await.remove(&engagement.id);
         let dedicated_container = engagement.container_mode == ContainerIsolationMode::Dedicated;
         let engagement_slug = engagement.slug.clone();
-        for request in [
-            RunnerRequest::EnsureWorkspace {
-                engagement_slug: engagement_slug.clone(),
-            },
-            RunnerRequest::ApplyScopePolicy {
-                engagement_slug: engagement_slug.clone(),
-                scope: engagement.scope.clone(),
-                dedicated_container,
-            },
-        ] {
-            let response = self.send_rpc_to_container(docker, container_name, request).await?;
-            if let RunnerResponse::Error { message, .. } = response {
-                return Err(RuntimeError::Unsafe(message));
+        let ask = |request| async move {
+            match self.send_rpc_to_container(docker, container_name, request).await? {
+                RunnerResponse::Error { message, .. } => Err(RuntimeError::Unsafe(message)),
+                _ => Ok(()),
             }
-        }
+        };
+        ask(RunnerRequest::EnsureWorkspace {
+            engagement_slug: engagement_slug.clone(),
+        })
+        .await?;
+        // First the Gateway, so the firewall never lets out what a stricter scope just excluded.
+        let gateway = self.prepare_gateway(docker, container_name, engagement).await?;
+        ask(RunnerRequest::ApplyScopePolicy {
+            engagement_slug: engagement_slug.clone(),
+            scope: engagement.scope.clone(),
+            dedicated_container,
+            gateway,
+        })
+        .await?;
         let request = RunnerRequest::RunFirewallSelfTest {
             engagement_slug,
             dedicated_container,
@@ -508,7 +672,7 @@ impl LocalContainerBackend {
                 dns_scope_enforced: true,
                 egress_drop_verified: true,
                 uid_match_supported: true,
-                diagnostic: "Traffic outside the scope is stopped, and names outside the scope aren't looked up.".into(),
+                diagnostic: "Everything leaves through the Gateway, traffic outside the scope is stopped, and names outside the scope aren't looked up.".into(),
             },
             Err(RuntimeError::Unsafe(diagnostic)) => FirewallSelfTestReport {
                 passed: false,
@@ -847,6 +1011,7 @@ impl ExecutionBackend for LocalContainerBackend {
         if !running {
             return Ok(());
         }
+        self.gateways.lock().await.remove(&engagement.id);
         let _ = self
             .send_rpc_to_container(
                 &connected.docker,
@@ -881,6 +1046,11 @@ impl ExecutionBackend for LocalContainerBackend {
             return Ok(());
         };
         let container_name = Self::container_name_for(engagement);
+        self.gateways.lock().await.remove(&engagement.id);
+        self.doors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&engagement.id);
         let _ = self
             .send_rpc_to_container(
                 &connected.docker,

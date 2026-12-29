@@ -1,5 +1,9 @@
 mod dns_scope;
+mod find_ports;
 mod firewall;
+// It only runs in the container. Elsewhere it is built for its tests.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod gateway;
 mod pty;
 mod run;
 mod workspace;
@@ -10,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use core_domain::{
-    MAX_RPC_FRAME_BYTES, RpcEnvelope, RunnerRequest, RunnerResponse, ScopePolicy,
+    GatewayAddress, MAX_RPC_FRAME_BYTES, RpcEnvelope, RunnerRequest, RunnerResponse, ScopePolicy,
     ToolVersionProbe, ToolVersionStatus,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,6 +27,8 @@ const HOURS_CHECK: Duration = Duration::from_secs(10);
 struct Scope {
     policy: Arc<RwLock<ScopePolicy>>,
     dns_addr: SocketAddr,
+    /// The only way out.
+    gateway: GatewayAddress,
     /// Addresses the scoped DNS service allowed under the current policy.
     looked_up: Arc<Mutex<Vec<IpAddr>>>,
     dedicated: bool,
@@ -32,7 +38,12 @@ struct Scope {
 }
 
 impl Scope {
-    async fn start(slug: &str, policy: ScopePolicy, dedicated: bool) -> std::io::Result<Self> {
+    async fn start(
+        slug: &str,
+        policy: ScopePolicy,
+        dedicated: bool,
+        gateway: GatewayAddress,
+    ) -> std::io::Result<Self> {
         let policy = Arc::new(RwLock::new(policy));
         let looked_up: Arc<Mutex<Vec<IpAddr>>> = Arc::default();
         let (slug, for_dns, seen) = (slug.to_string(), policy.clone(), looked_up.clone());
@@ -56,6 +67,7 @@ impl Scope {
         Ok(Self {
             policy,
             dns_addr,
+            gateway,
             looked_up,
             dedicated,
             open: false,
@@ -72,6 +84,7 @@ impl Scope {
             &policy,
             self.dedicated,
             self.dns_addr.port(),
+            &self.gateway,
             &looked_up,
         )?;
         self.open = open;
@@ -126,6 +139,34 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        "find-ports" => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            std::process::exit(match find_ports::run(&args) {
+                Ok(code) => code,
+                Err(reason) => {
+                    eprintln!("{reason}");
+                    1
+                }
+            });
+        }
+        #[cfg(target_os = "linux")]
+        "gateway" => {
+            let args: Vec<String> = std::env::args().collect();
+            let err = gateway::launch(&arg_value(&args, "--slug").unwrap_or_default());
+            eprintln!("rift-runner gateway couldn't start: {err}");
+            std::process::exit(1);
+        }
+        #[cfg(target_os = "linux")]
+        "gateway-worker" => {
+            let args: Vec<String> = std::env::args().collect();
+            let slug = arg_value(&args, "--slug").unwrap_or_default();
+            let ended = gateway::work(&slug).await;
+            if let Err(err) = &ended {
+                eprintln!("rift-runner gateway exited: {err}");
+            }
+            // Without waiting for connections that are still open: they end here.
+            std::process::exit(i32::from(ended.is_err()));
+        }
         "pty-session" => {
             let args: Vec<String> = std::env::args().collect();
             let slug = arg_value(&args, "--slug").unwrap_or_default();
@@ -135,7 +176,8 @@ async fn main() {
             let rows = arg_value(&args, "--rows")
                 .and_then(|s| s.parse::<u16>().ok())
                 .unwrap_or(30);
-            if let Err(err) = pty::run_pty_session(&slug, cols, rows).await {
+            let slot = arg_value(&args, "--slot").and_then(|s| s.parse().ok()).unwrap_or(0);
+            if let Err(err) = pty::run_pty_session(&slug, slot, cols, rows).await {
                 eprintln!("rift-runner pty-session exited: {err}");
                 std::process::exit(1);
             }
@@ -294,6 +336,7 @@ async fn handle_request(scopes: &Scopes, req: RunnerRequest) -> RunnerResponse {
             engagement_slug,
             scope,
             dedicated_container,
+            gateway,
         } => {
             if let Err(err) = workspace::validate_slug(&engagement_slug) {
                 return RunnerResponse::Error {
@@ -314,8 +357,9 @@ async fn handle_request(scopes: &Scopes, req: RunnerRequest) -> RunnerResponse {
                 *policy = scope;
                 drop(policy);
                 known.dedicated = dedicated_container;
+                known.gateway = gateway;
             } else {
-                match Scope::start(&engagement_slug, scope, dedicated_container).await {
+                match Scope::start(&engagement_slug, scope, dedicated_container, gateway).await {
                     Ok(started) => {
                         scopes.insert(engagement_slug.clone(), started);
                     }

@@ -7,6 +7,8 @@ pub mod plan;
 pub mod queue;
 pub mod runtime;
 pub mod security;
+pub mod send;
 pub mod settings;
 pub mod terminal;
 pub mod tools;
+pub mod web;

@@ -36,7 +36,7 @@
   },
   {
     "name": "run_command",
-    "description": "Runs a shell command in the engagement's container, such as a single curl request to look closely at one page, or jq on a result. The person has to allow every one, so prefer run_tool or a lookup where they do the job, and put steps that belong together into one command. Bash, curl, jq, dig, openssl and python3 are there, and it starts in the engagement's own folder. It can only reach what is in scope. It returns what the command printed.",
+    "description": "Runs a shell command in the engagement's container, such as a single curl request to look closely at one page, or jq on a result. The person has to allow every one, so prefer run_tool or a lookup where they do the job, and put steps that belong together into one command. Bash, curl, jq, dig, openssl and python3 are there, and it starts in the engagement's own folder. It can only reach what is in scope, and no path the scope excludes. Every port looks open to a command, so use the nmap tool to find ports. It returns what the command printed.",
     "parameters": {
       "type": "object",
       "properties": {

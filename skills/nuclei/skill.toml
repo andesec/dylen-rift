@@ -10,8 +10,9 @@ summary = "Known weaknesses and bad settings"
 description = "Compares a target with thousands of templates for known vulnerabilities, exposed files and bad settings."
 supports_auth_env = true
 auth_header_flag = "-H"
-picks_paths = true
-command_args = ["-u", "{target}", "-t", "/usr/share/rift/nuclei-templates", "-etags", "dos,intrusive,bruteforce", "-ni", "-duc", "-nc", "-stats", "-rl", "{rate}", "-jle", "$RIFT_OUT"]
+looks_at_certificates = true
+# Rift itself notices when a target stops answering, and says why. Hence no error limit here.
+command_args = ["-u", "{target}", "-p", "$RIFT_PROXY", "-timeout", "30", "-nmhe", "-t", "/usr/share/rift/nuclei-templates", "-etags", "dos,intrusive,bruteforce", "-ni", "-duc", "-nc", "-stats", "-rl", "{rate}", "-jle", "$RIFT_OUT"]
 
 [[options]]
 name = "severity"

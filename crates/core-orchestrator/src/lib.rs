@@ -10,4 +10,4 @@ mod records;
 
 pub use engine::{ChatEngine, ChatError, ChatErrorKind, ChatObserver, NewMessage};
 pub use lookups::{Mention, WorkspaceFiles};
-pub use queue::{Ask, Hold, Job, Queue, QueueView, Ran, Runner, Signal, What};
+pub use queue::{Ask, Hold, Job, News, Queue, QueueView, Ran, Runner, Signal, What};

@@ -260,6 +260,25 @@ fn parse_nmap_xml(engagement_id: &str, raw: &str) -> Vec<Asset> {
                     port.open = value("state") == "open";
                 }
             }
+            // Added by Rift after the results of a host, because Nmap doesn't see it.
+            b"certificate" => {
+                let ending = format!(":{}/tcp", value("portid"));
+                let service = out.iter_mut().rev().find(|asset| {
+                    asset.kind == AssetKind::Service && asset.name.ends_with(&ending)
+                });
+                let facts = service.and_then(|asset| {
+                    let facts = serde_json::from_str::<serde_json::Value>(&asset.metadata_json);
+                    Some((facts.ok()?, asset))
+                });
+                if let Some((mut facts, asset)) = facts {
+                    facts["encryption"] = value("version").into();
+                    facts["certificate_for"] = value("names").into();
+                    facts["certificate_from"] = value("issuer").into();
+                    facts["certificate_until"] = value("until").into();
+                    facts["encryption_problem"] = value("problem").into();
+                    asset.metadata_json = facts.to_string();
+                }
+            }
             b"service" => {
                 if let Some(port) = &mut port {
                     port.service = value("name");
@@ -303,8 +322,10 @@ mod tests {
               </port>
             </ports>
           </host>
-        </nmaprun>"#;
+        </nmaprun>
+        <certificate portid="3000" version="TLS 1.0" names="juice-shop" issuer="" until="" problem="old"/>"#;
         let assets = parse_tool_output("eng-1", SkillOutputFormat::NmapXml, xml);
+        assert!(assets.iter().any(|a| a.metadata_json.contains(r#""encryption_problem":"old""#)));
         assert!(assets.iter().any(|a| a.kind == AssetKind::Host && a.name == "juice-shop"));
         assert!(assets.iter().any(|a| a.kind == AssetKind::Service && a.name == "juice-shop:3000/tcp"));
     }

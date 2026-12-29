@@ -37,6 +37,8 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Chat Composer** | Primary conversational control surface supporting multi-thread engagements, **Fork Thread**, file/artifact uploads, `/` product skill invocation, `@` live workbench mentions (`@terminal`, `@browser`, `@http:<id>`, `@finding:<id>`), model/mode selectors, and the live **Cache Hit** indicator. |
 | **Shared Terminal** | Built-in visible multi-tab terminal shared between the user and the agent, with the **Runs** tab, the user's own shell tabs, and structured **Command Cards** (`Human`, `Agent` or a tool's name). |
 | **Queue** | What runs now and next in an engagement, whoever asked for it. One thing runs at a time, so the speed limit holds for all together. |
+| **Gateway** | The one way out of an engagement's container. Every connection of a tool, command or shell is led there by the firewall, checked against the scope, and recorded. Say "Gateway", not "proxy". |
+| **On hold (target)** | A run that was frozen because its target stopped answering three times in a row. Rift says why, and goes on by itself when the target is back. |
 | **Runs** | The tab of the Shared Terminal where the Queue runs tools and commands, live. Not a shell. |
 | **Pause agent** | The agent takes no new step; what runs goes on. **Stop** in Chat also ends what it is running. |
 | **On hold** | A scan that was frozen because testing hours ended. It goes on when the user says so. |
@@ -47,7 +49,11 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Flag Dissector** | Inline command and flag explainer showing what each CLI flag does, its noise/OPSEC impact, and stealthier alternatives. |
 | **Reasoning Card** | Structured "Why this step?" explanation linking an action to its observed signal, hypothesis, ruled-out dead ends, and framework references (OWASP WSTG, MITRE ATT&CK). |
 | **Live Browser Pane** | Embedded interactive Chromium view driven via Playwright/CDP for UI and client-side testing, with **Take Browser Control** / **Hand Back to Agent** for MFA or manual login. |
-| **HTTP Inspector & Repeater** | Embedded MITM HTTP/WebSocket traffic history, request editor, structural response diff viewer, and optional upstream proxy forwarding (e.g., to Burp Suite or Caido). |
+| **HTTP** | The view beside the Shared Terminal that lists every web request with its answer. One can be changed, sent again and compared. Formerly "HTTP Inspector & Repeater". |
+| **Request / Answer** | What was sent, and what came back. Say "answer", not "response". |
+| **Blocked by scope / Outside testing hours / Not sent / No answer** | How a request ended without an answer: stopped by the scope, stopped by the testing hours, not readable for certain and therefore not sent, or sent without anything coming back. Never shown as a made-up status code. |
+| **Compare** | Two answers side by side, with what differs marked. |
+| **Clear traffic** | Removes the saved requests of an engagement, or of one run. |
 | **Attack & Pivot Graph** | Live visual map of discovered hosts, endpoints, credentials, sessions, and active pivot routes that cross-filters the other workbench panes. |
 | **Guides** | Dedicated documentation and methodology reference screen kept separate from active testing surfaces to preserve low cognitive load. |
 

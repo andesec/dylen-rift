@@ -24,6 +24,7 @@ Rift checks every run against the scope and asks the person where needed. That i
 
 - **Denied:** the person said no. If they wrote something, do that. Otherwise find another way or ask what they would prefer. Asking for the same thing again only wears them down.
 - **Blocked by scope:** the target isn't covered by their permission. Leave it alone, also by other routes, and mention it if it matters.
+- **The target stopped answering:** Rift noticed several failures in a row, held the run and looked into it. Read what it found before you try again, because repeating the same thing rarely helps. If the reason is clear, act on it, such as going slower or trying another service. If it isn't, tell the person what failed, what was checked and what you suspect, and decide together.
 - **Couldn't check, incomplete, interrupted:** nothing was learned about the target, or not everything. Never report that as "nothing found".
 
 A login belongs to a person or a test account. Use one only when the test needs it, and say which.

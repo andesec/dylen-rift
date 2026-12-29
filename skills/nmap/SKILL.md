@@ -1,6 +1,6 @@
 # Nmap
 
-Finds open TCP ports on a host or address range, and asks each one what runs there.
+Finds open TCP ports on a host or address range, and asks each one what runs there. Rift tries the ports first, and Nmap then looks at the open ones.
 
 ## When it helps
 
@@ -12,11 +12,12 @@ Skip it when the scope names a single port, except to learn the service behind i
 
 - Without `ports` it tries the 100 most common ones, which takes a minute or two at a normal speed limit and finds most things.
 - `ports` for a wider look, such as `1-10000`, when the host matters and the short scan showed something unusual. Work out the time first: ports divided by the speed limit, several times over. All 65,535 ports at 15 per second is more than an hour.
-- `scripts: default` gathers names, certificates and settings from open ports. Useful on hosts that aren't websites. It asks first.
+- `scripts: default` gathers names and settings from open ports. For certificates and encryption use Nuclei. Useful on hosts that aren't websites. It asks first.
 - `scripts: vuln` attacks services to see whether they break. It asks every time, and it can crash old software. Only suggest it with a reason, and say what could happen.
 
 ## Reading the result
 
+- Always use this tool, not `nmap` in a command: to a command, every port looks open, because its connections go through Rift's Gateway.
 - **Open** means something accepted a connection. Only open ports are saved.
 - The service name is a guess from the port number unless a product is given with it. Port 8080 called "http-proxy" is often just a web application.
 - A host where everything seems open is usually a firewall that answers for everyone. Don't report that as a hundred services.

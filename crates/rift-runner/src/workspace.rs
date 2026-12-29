@@ -50,6 +50,14 @@ pub fn uid_for_slug(slug: &str) -> u32 {
     20_000 + (hash % 40_000)
 }
 
+/// The Gateway's own Linux user, created when it is missing. Apart from the engagement's user, so
+/// nothing that runs for the engagement can read its key or stop it.
+#[cfg(target_os = "linux")]
+pub fn ensure_gateway_user(slug: &str, home: &Path) -> Result<u32, WorkspaceError> {
+    validate_slug(slug)?;
+    resolve_or_create_user(&format!("gw_{slug}"), uid_for_slug(slug) + 40_000, home)
+}
+
 /// Returns the actual assigned Linux UID for `eng_<slug>` (handling any UID collision offset),
 /// failing closed if the user has not been created yet.
 #[cfg(target_os = "linux")]
@@ -213,7 +221,9 @@ pub fn remove_engagement_workspace(slug: &str) -> Result<(), WorkspaceError> {
     if ws_dir.exists() {
         std::fs::remove_dir_all(&ws_dir)?;
     }
-    let _ = Command::new("userdel").arg(&username).status();
+    for user in [username, format!("gw_{slug}")] {
+        let _ = Command::new("userdel").arg(&user).status();
+    }
     Ok(())
 }
 

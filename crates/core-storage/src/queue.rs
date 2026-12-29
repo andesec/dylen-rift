@@ -118,6 +118,7 @@ impl Storage {
             QueueState::Waiting,
             QueueState::Running,
             QueueState::HeldByHours,
+            QueueState::HeldByTarget,
         ]
         .iter()
         .map(|state| Ok(format!("'{}'", serde_json::to_string(state)?)))

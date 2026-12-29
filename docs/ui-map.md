@@ -19,7 +19,9 @@ Maps user-facing screen and surface names to their React components and canonica
 | **Files & logins** | `ui/src/features/assets/FilesLoginsView.tsx` | 3 tabs with live counts: **Logins** (password, token or cookie; local-only vault reveal, the one place saved logins are managed), **Files** (isolated `0600` workspace uploads + OpenAPI 3.0/3.1 import), and **Discovered** (hosts, endpoints, services). |
 | **Scope & rules** | `ui/src/features/scope/ScopeRulesView.tsx` | Container and firewall check, editable allowed/excluded targets, **Try a target**, speed limit, **Testing hours**, when the agent pauses, tier defaults, active grants revocation, container isolation, **Public lookup sites**, `Local AI only`, **Security log**, and **Delete engagement**. |
 | **Tools** | `ui/src/features/tools/ToolsView.tsx` | Per-tool rows (`Subfinder`, `httpx`, `dnsx`, `ffuf`, `Nuclei`, `Nmap`) with an icon for what will happen (runs automatically, asks first, asks every time, including tools already allowed), container version, optional saved login, **Run**, and slide-over **Playbook** drawer. |
-| **Shared Terminal** | `ui/src/features/terminal/TerminalPane.tsx` | Collapsible multi-tab right pane (`@xterm/xterm` + pooled active-tab WebGL) in the active theme's colors, normal or wide. First the **Runs** tab, where tools run one after the other, with **Stop**; then the user's own shells, who owns them, and secret-scrubbed **Command Card** history. |
+| **Side pane** | `ui/src/features/side/SidePane.tsx` | Right of every page of an engagement, with a switch **Terminal** / **HTTP**. Normal, wider or full width. Terminals keep running while HTTP is shown. |
+| **HTTP** | `ui/src/features/http/HttpView.tsx` | Every request with its answer. Filter and run picker (`HttpList.tsx`), request and answer as **Readable** or **As it was** (`HttpDetail.tsx`), **Edit and send**, **Follow** (`Editor.tsx`), **Compare** (`Compare.tsx`), **Clear traffic**. State in `httpStore.ts`. |
+| **Shared Terminal** | `ui/src/features/terminal/TerminalPane.tsx` | Multi-tab view in the side pane (`@xterm/xterm` + pooled active-tab WebGL) in the active theme's colors. First the **Runs** tab, where tools run one after the other, with **Stop**; then the user's own shells, who owns them, and secret-scrubbed **Command Card** history. |
 | **Settings** | `ui/src/features/settings/SettingsView.tsx` | 7 Dylen Orbit themes × **Follow system** (default) / Dark / Light, **Monochrome** on top of any theme (off by default), **AI connections**, default container mode, container engine status and socket override, vault protection status, **Desktop alerts**, and Linux graphics fallback. |
 | **AI connections** | `ui/src/features/settings/ConnectionsSection.tsx` | In **Settings**. Add, edit and remove connections (Orbit, OpenRouter, other cloud provider, own server), tick the models to offer with their size, price and where they run, load models again, and choose what **New chats start with**. |
 
@@ -35,6 +37,7 @@ Maps user-facing screen and surface names to their React components and canonica
 | Popover button | `ui/src/components/PopoverButton.tsx` | Quiet text button that shows a choice and opens a list to change it, such as the model and thinking menus. |
 | Dismiss | `ui/src/lib/useDismiss.ts` | Closes a menu on a click elsewhere, Escape, scroll or resize. |
 | Row menu | `ui/src/components/MenuButton.tsx` | ⋯ with less common actions for a row, each with its icon. |
+| Visible text | `ui/src/features/http/VisibleText.tsx` | Text from a target: hidden and direction-changing characters are marked, very long text is shown in steps. |
 | Target list | `ui/src/components/TargetList.tsx` | Allowed and excluded targets. |
 
 ## Motion

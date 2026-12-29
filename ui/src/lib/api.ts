@@ -14,6 +14,12 @@ import type {
   CreateEngagementInput,
   Engagement,
   FirewallSelfTestReport,
+  HttpComparison,
+  HttpDraft,
+  HttpKeeping,
+  HttpMessage,
+  HttpPage,
+  HttpRow,
   LaunchLabResponse,
   Mention,
   OwnModelFacts,
@@ -75,6 +81,49 @@ export function createBinaryChannel(
 let nextRunsView = 1;
 
 export const api = {
+  // HTTP
+  /** Newest first. `beforeId` reads on in a long list; `filter` is what the user typed. */
+  async listHttpMessages(
+    engagementId: string,
+    filter: string,
+    beforeId: number | null,
+    limit: number,
+  ): Promise<HttpPage> {
+    return invoke("list_http_messages", { engagementId, filter, beforeId, limit });
+  },
+  async readHttpMessage(engagementId: string, id: number): Promise<HttpMessage> {
+    return invoke("read_http_message", { engagementId, id });
+  },
+  async compareHttpMessages(
+    engagementId: string,
+    leftId: number,
+    rightId: number,
+  ): Promise<HttpComparison> {
+    return invoke("compare_http_messages", { engagementId, leftId, rightId });
+  },
+  /** Everything, or only what belongs to one run. */
+  async clearHttpMessages(engagementId: string, runId: string | null): Promise<void> {
+    return invoke("clear_http_messages", { engagementId, runId });
+  },
+  async getHttpKeeping(engagementId: string): Promise<HttpKeeping> {
+    return invoke("get_http_keeping", { engagementId });
+  },
+  /** Asks the key store again after it refused. */
+  async unlockHttpMessages(engagementId: string): Promise<HttpKeeping> {
+    return invoke("unlock_http_messages", { engagementId });
+  },
+  /** Resolves with the new row once there is an answer, or none. `sendId` is for cancelling. */
+  async sendHttpRequest(
+    engagementId: string,
+    sendId: string,
+    draft: HttpDraft,
+  ): Promise<HttpRow> {
+    return invoke("send_http_request", { engagementId, sendId, draft });
+  },
+  async cancelHttpRequest(sendId: string): Promise<void> {
+    return invoke("cancel_http_request", { sendId });
+  },
+
   getSettings(): Promise<AppSettings> {
     return invoke<AppSettings>("get_settings");
   },
@@ -327,6 +376,11 @@ export const api = {
 
   resumeHeldRun(engagementId: string): Promise<void> {
     return invoke<void>("resume_held_run", { engagementId });
+  },
+
+  /** Lets a run go on that is on hold because its target stopped answering. */
+  resumeHeldByTarget(itemId: string, dontHoldAgain: boolean): Promise<void> {
+    return invoke<void>("resume_held_by_target", { itemId, dontHoldAgain });
   },
 
   /** Shows an engagement's runs, starting with the latest ones. Returns how to end that. */

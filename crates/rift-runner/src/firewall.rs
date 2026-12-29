@@ -1,6 +1,8 @@
 use std::net::IpAddr;
 
-use core_domain::{FirewallSelfTestReport, ScopePolicy};
+use core_domain::{FirewallSelfTestReport, GatewayAddress, ScopePolicy};
+#[cfg(target_os = "linux")]
+use core_domain::GATEWAY_GROUPS;
 #[cfg(target_os = "linux")]
 use core_security::ScopeEnforcer;
 use ipnet::IpNet;
@@ -103,6 +105,7 @@ pub fn apply_container_firewall(
     policy: &ScopePolicy,
     dedicated_container: bool,
     dns_port: u16,
+    gateway: &GatewayAddress,
     looked_up: &[IpAddr],
 ) -> Result<usize, FirewallError> {
     use std::io::Write;
@@ -132,46 +135,73 @@ pub fn apply_container_firewall(
         format!("elements = {{ {} }}", v6_nets.join(", "))
     };
 
-    let owner_guard = if dedicated_container {
-        // Dedicated container: filter all non-root outbound sockets in this container netns.
+    let gateway_uid = gateway.uid;
+    // Whose traffic the rules are about. In a container of its own that is everyone's.
+    let anyone = if dedicated_container {
         "meta skuid != 0".to_string()
     } else {
-        // Shared container: scope rules specifically to this engagement's real Linux UID.
-        format!("meta skuid {uid}")
+        format!("meta skuid {{ {uid}, {gateway_uid} }}")
+    };
+    let Some(first_port) = gateway.ports.first() else {
+        return Err(FirewallError::CommandFailed("the Gateway has no port".into()));
     };
 
-    let mut pinned_rules = String::new();
-    for (ip, port) in &pinned_ports {
-        let family = match ip {
-            IpAddr::V4(_) => "ip",
-            IpAddr::V6(_) => "ip6",
-        };
-        pinned_rules.push_str(&format!(
-            "        {owner_guard} {family} daddr {ip} tcp dport {port} accept\n"
-        ));
-        pinned_rules.push_str(&format!(
-            "        {owner_guard} {family} daddr {ip} udp dport {port} accept\n"
-        ));
+    // Where the scope allows connections to. The engagement's own user never gets there itself: its
+    // connections are led to the Gateway, which makes them once it has checked them.
+    let mut reachable: Vec<String> = pinned_ports
+        .iter()
+        .map(|(ip, port)| match ip {
+            IpAddr::V4(_) => format!("ip daddr {ip} tcp dport {port}"),
+            IpAddr::V6(_) => format!("ip6 daddr {ip} tcp dport {port}"),
+        })
+        .collect();
+    reachable.push("ip daddr @allowed_v4 meta l4proto tcp".into());
+    reachable.push("ip6 daddr @allowed_v6 meta l4proto tcp".into());
+
+    let mut caught = format!("        meta skuid {uid} {SELF_TEST_RULE} jump to_gateway\n");
+    let mut let_out = String::new();
+    for place in &reachable {
+        caught.push_str(&format!("        meta skuid {uid} {place} jump to_gateway\n"));
+        if open {
+            let_out.push_str(&format!("        meta skuid {gateway_uid} {place} accept\n"));
+        }
     }
+    // Each run has its own group, so the port it arrives at says which run it was.
+    // It can't use the port of another one either, not even by going there directly.
+    let mut slots = String::new();
+    let mut doors = String::new();
+    let mut door = |group: String, port: u16| {
+        for here in ["ip daddr 127.0.0.1", "ip6 daddr ::1"] {
+            doors.push_str(&format!(
+                "        meta skuid {uid} meta skgid {group} {here} tcp dport {port} accept\n"
+            ));
+        }
+    };
+    for (slot, port) in (0u32..).zip(&gateway.ports).skip(1) {
+        let group = GATEWAY_GROUPS + slot;
+        slots.push_str(&format!(
+            "        meta skgid {group} meta l4proto tcp redirect to :{port}\n"
+        ));
+        door(group.to_string(), *port);
+    }
+    let last = GATEWAY_GROUPS + gateway.ports.len() as u32;
+    door(format!("!= {}-{last}", GATEWAY_GROUPS + 1), *first_port);
 
     // A lookup is recognized by where the redirect sent it. Its interface is still the one toward
     // the resolver the tool had chosen.
-    let allow_rules = if open {
+    let open_rules = if open {
         format!(
-            r#"        ct state established,related accept
-        {owner_guard} ip daddr 127.0.0.1 udp dport {dns_port} accept
-{pinned_rules}        {owner_guard} ip daddr @allowed_v4 accept
-        {owner_guard} ip6 daddr @allowed_v6 accept
-"#
+            "        ct state established,related accept\n        \
+             {anyone} ip daddr 127.0.0.1 udp dport {dns_port} accept\n{let_out}"
         )
     } else {
         String::new()
     };
 
     // `priority dstnat` is only a valid name in prerouting chains, so the number is used.
-    // Transparently redirect engagement UDP/53 DNS to rift-runner's scoped DNS forwarder
-    // via native `redirect to :PORT` (works cleanly without altering route_localnet)
-    // and drop all non-allowed egress (including unscoped Docker DNS 127.0.0.11).
+    // `redirect to :PORT` works without altering route_localnet. Lookups go to the scoped DNS
+    // service, connections to the Gateway, and everything else is dropped, other UDP included:
+    // nothing could check it.
     let nft_script = format!(
         r#"
 table inet {table_name}
@@ -192,13 +222,17 @@ table inet {table_name} {{
     counter rift_dropped {{
         packets 0 bytes 0
     }}
+    chain to_gateway {{
+{slots}        meta l4proto tcp redirect to :{first_port}
+    }}
     chain nat_output {{
         type nat hook output priority -100; policy accept;
-        {owner_guard} udp dport 53 redirect to :{dns_port}
-    }}
+        {anyone} udp dport 53 redirect to :{dns_port}
+{caught}    }}
     chain output {{
         type filter hook output priority 0; policy accept;
-{allow_rules}        {owner_guard} counter name rift_dropped drop
+{doors}        meta skuid {gateway_uid} oifname "lo" ct state established accept
+{open_rules}        {anyone} counter name rift_dropped drop
     }}
 }}
 "#
@@ -258,6 +292,7 @@ pub fn apply_container_firewall(
     _policy: &ScopePolicy,
     _dedicated_container: bool,
     _dns_port: u16,
+    _gateway: &GatewayAddress,
     _looked_up: &[IpAddr],
 ) -> Result<usize, FirewallError> {
     Err(FirewallError::UnsupportedPlatform)
@@ -269,6 +304,46 @@ pub fn add_dynamic_allowed_ip(_slug: &str, _ip: IpAddr) {}
 /// Addresses reserved for documentation, so nothing real ever has one.
 #[cfg(target_os = "linux")]
 const NOBODY: [&str; 3] = ["192.0.2.1", "198.51.100.1", "203.0.113.1"];
+
+/// An address reserved for measurements, so nothing real has it. The Gateway answers for it, which
+/// shows that connections really are led there and that it can tell where they were going.
+#[cfg(target_os = "linux")]
+const SELF_TEST_RULE: &str = "ip daddr 198.18.255.254 tcp dport 9";
+#[cfg(target_os = "linux")]
+const SELF_TEST_PLACE: &str = "198.18.255.254/9";
+
+/// Runs a line of shell as the engagement's user and returns what it printed.
+#[cfg(target_os = "linux")]
+fn as_engagement(uid: u32, script: &str) -> String {
+    std::process::Command::new("/usr/bin/setpriv")
+        .args([
+            &format!("--reuid={uid}"),
+            &format!("--regid={uid}"),
+            "--clear-groups",
+            "--",
+            "/bin/bash",
+            "-c",
+            script,
+        ])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Opens a connection as the engagement's user, without telling anything about a proxy, and checks
+/// that it ends at the Gateway.
+#[cfg(target_os = "linux")]
+fn leads_to_gateway(uid: u32) -> Result<(), String> {
+    let script = format!(
+        "timeout 5 bash -c 'exec 3<>/dev/tcp/{SELF_TEST_PLACE} && head -n 1 <&3'"
+    );
+    if as_engagement(uid, &script) == crate::gateway::SELF_TEST_ANSWER {
+        Ok(())
+    } else {
+        Err("a connection could get around the Gateway, or the Gateway didn't answer".into())
+    }
+}
 
 /// Sends a packet as the engagement's user to an address outside the scope, and checks that the
 /// firewall caught it.
@@ -296,18 +371,7 @@ fn drops_out_of_scope(slug: &str, policy: &ScopePolicy, uid: u32) -> Result<(), 
     };
     let before = dropped()?;
     // The send itself fails when the packet is dropped, which is what should happen.
-    let _ = Command::new("/usr/bin/setpriv")
-        .args([
-            &format!("--reuid={uid}"),
-            &format!("--regid={uid}"),
-            "--clear-groups",
-            "--",
-            "/bin/bash",
-            "-c",
-            &format!("echo rift > /dev/udp/{target}/9"),
-        ])
-        .stderr(std::process::Stdio::null())
-        .status();
+    as_engagement(uid, &format!("echo rift > /dev/udp/{target}/9"));
     if dropped()? > before {
         Ok(())
     } else {
@@ -318,7 +382,8 @@ fn drops_out_of_scope(slug: &str, policy: &ScopePolicy, uid: u32) -> Result<(), 
 /// Checks, before anything may run, that:
 /// 1) scoped DNS refuses out-of-scope domains and cloud metadata IPs (`169.254.169.254`),
 /// 2) the kernel accepts the kinds of rules the scope needs,
-/// 3) the rules that are loaded really stop a packet that leaves the scope.
+/// 3) the rules that are loaded really stop a packet that leaves the scope, and
+/// 4) a connection that knows nothing of the Gateway ends there all the same.
 #[cfg(target_os = "linux")]
 pub fn run_fail_closed_self_test(
     slug: &str,
@@ -361,6 +426,7 @@ table inet {probe_table} {{
     chain selftest_nat {{
         type nat hook output priority -100; policy accept;
         ip daddr 198.18.255.254 {skuid_line} udp dport 53 redirect to :53535
+        ip daddr 198.18.255.254 {skuid_line} meta skgid {GATEWAY_GROUPS} meta l4proto tcp redirect to :53535
     }}
     chain selftest_filter {{
         type filter hook output priority 10; policy accept;
@@ -387,7 +453,8 @@ delete table inet {probe_table}
 
     match probe {
         Ok(out) if out.status.success() => {
-            let stopped = drops_out_of_scope(slug, policy, uid);
+            let stopped =
+                drops_out_of_scope(slug, policy, uid).and_then(|()| leads_to_gateway(uid));
             FirewallSelfTestReport {
                 passed: dns_ok && stopped.is_ok(),
                 backend: "nftables (inet)".into(),
@@ -395,7 +462,7 @@ delete table inet {probe_table}
                 egress_drop_verified: stopped.is_ok(),
                 uid_match_supported: true,
                 diagnostic: match (dns_ok, stopped) {
-                    (true, Ok(())) => "Traffic outside the scope is stopped, and names outside the scope aren't looked up.".into(),
+                    (true, Ok(())) => "Everything leaves through the Gateway, traffic outside the scope is stopped, and names outside the scope aren't looked up.".into(),
                     (false, _) => "Names outside the scope or cloud metadata addresses were not refused.".into(),
                     (true, Err(reason)) => format!("The firewall check failed: {reason}."),
                 },

@@ -1,5 +1,6 @@
 import { memo, useDeferredValue, useState } from "react";
 import {
+  ArrowsLeftRight,
   At,
   CaretRight,
   CircleNotch,
@@ -25,9 +26,11 @@ import { Markdown } from "./Markdown";
 function LookupLine({
   lookup,
   onShowOutput,
+  onShowRequests,
 }: {
   lookup: ChatLookup;
   onShowOutput: (itemId: string) => void;
+  onShowRequests: (itemId: string, title: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -53,13 +56,22 @@ function LookupLine({
         <>
           <pre className="tl-content">{lookup.content}</pre>
           {lookup.run && (
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => lookup.run && onShowOutput(lookup.run)}
-            >
-              Show the whole output
-            </button>
+            <>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => lookup.run && onShowOutput(lookup.run)}
+              >
+                Show the whole output
+              </button>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => lookup.run && onShowRequests(lookup.run, lookup.summary)}
+              >
+                Show requests
+              </button>
+            </>
           )}
         </>
       )}
@@ -74,12 +86,14 @@ export function OpenRuns({
   startingContainer,
   onStartContainer,
   onStop,
+  onShowRequests,
 }: {
   queue: QueueView;
   threadId: string;
   startingContainer: boolean;
   onStartContainer: () => void;
   onStop: (itemId: string) => void;
+  onShowRequests: (itemId: string, title: string) => void;
 }) {
   const items = queue.open.filter((item) => item.threadId === threadId);
   const now = useNow(items.some(isActive));
@@ -97,8 +111,18 @@ export function OpenRuns({
               ? elapsed(item.startedAt ?? item.createdAt, now)
               : item.state === "held_by_hours"
                 ? "On hold until testing hours start"
-                : whyWaiting(item, queue)}
+                : item.state === "held_by_target"
+                  ? "On hold"
+                  : whyWaiting(item, queue)}
           </span>
+          {isActive(item) && (
+            <IconButton
+              label="Show requests"
+              onClick={() => onShowRequests(item.id, item.title)}
+            >
+              <ArrowsLeftRight size={13} />
+            </IconButton>
+          )}
           <IconButton
             label={isActive(item) ? "Stop" : "Take out of the queue"}
             onClick={() => onStop(item.id)}
@@ -107,6 +131,13 @@ export function OpenRuns({
           </IconButton>
         </div>
       ))}
+      {items
+        .filter((item) => item.state === "held_by_target")
+        .map((item) => (
+          <div key={item.id} className="turn-notice warn">
+            {item.note ?? "The target stopped answering."} Resume it in the Queue.
+          </div>
+        ))}
       {containerOff && (
         <div>
           <button
@@ -146,6 +177,7 @@ function RunIcon({ item }: { item: QueueItem }) {
         </span>
       );
     case "held_by_hours":
+    case "held_by_target":
       return <Pause size={14} />;
     default:
       return <Circle size={14} />;
@@ -157,12 +189,14 @@ interface TurnProps {
   /** Only between answers: a fork needs a finished place to start from. */
   onFork: ((turnId: string) => void) | null;
   onShowOutput: (itemId: string) => void;
+  onShowRequests: (itemId: string, title: string) => void;
 }
 
 export const ChatTurnView = memo(function ChatTurnView({
   turn,
   onFork,
   onShowOutput,
+  onShowRequests,
 }: TurnProps) {
   // Rendering Markdown for a long answer can take longer than the next piece needs to arrive.
   const content = useDeferredValue(turn.content);
@@ -171,7 +205,12 @@ export const ChatTurnView = memo(function ChatTurnView({
     return (
       <div className="turn">
         {turn.lookups.map((lookup, index) => (
-          <LookupLine key={index} lookup={lookup} onShowOutput={onShowOutput} />
+          <LookupLine
+            key={index}
+            lookup={lookup}
+            onShowOutput={onShowOutput}
+            onShowRequests={onShowRequests}
+          />
         ))}
       </div>
     );

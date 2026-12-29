@@ -26,7 +26,7 @@ Dylen Rift is built as an efficiency-first cross-platform desktop application ta
 - **Shared Terminal:** Visible built-in multi-tab terminal with raw binary streaming, structured Command Cards (secret-scrubbed in saved history), interactive stream detection, and instant takeover via `Ctrl+C` or **Pause**.
 - **Plan & Checklist, Files & Logins, Scope & Rules, Tools & Practice Labs:** Live engagement checklist with real derived progress, isolated `0600` workspace uploads with OpenAPI 3.0/3.1 import, individual tool playbooks and parsers (`subfinder`, `httpx`, `dnsx`, `ffuf`, `nuclei`, `nmap`), and dedicated isolated **OWASP Juice Shop** Practice Lab launching.
 - **Live Browser Pane:** Containerized Playwright/Chromium live view with seamless **Take Browser Control / Hand Back** for MFA and complex login flows.
-- **HTTP Inspector & Repeater:** Embedded MITM HTTP/WebSocket proxy with per-engagement ephemeral CA, request editing/diffing, and optional upstream forwarding to Burp Suite or Caido.
+- **HTTP:** Every web request with its answer, encrypted on your computer. Change one, send it again and compare the answers. Everything leaves through one Gateway that checks each request against your scope.
 - **Attack & Pivot Graph:** Interactive map of discovered hosts, endpoints, credentials, sessions, and active pivot routes (`ligolo-ng` / `chisel`).
 
 ---

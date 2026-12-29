@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::ScopePolicy;
+use crate::{GatewayAddress, ScopePolicy};
 
 /// Maximum binary RPC frame payload (16 MiB) preventing unbounded memory allocation.
 pub const MAX_RPC_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -19,6 +19,8 @@ pub enum RunnerRequest {
         engagement_slug: String,
         scope: ScopePolicy,
         dedicated_container: bool,
+        /// Everything that leaves goes there.
+        gateway: GatewayAddress,
     },
     RemoveScopePolicy {
         engagement_slug: String,
@@ -198,6 +200,8 @@ pub const MAX_RESULT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Where a tool writes the results Rift reads. Set by the runner for every run.
 pub const RESULT_FILE_VAR: &str = "RIFT_OUT";
+/// The Gateway's address, for tools that are told about their proxy in the command.
+pub const PROXY_VAR: &str = "RIFT_PROXY";
 /// The header of the login a run uses, such as `Authorization: Bearer …`.
 pub const LOGIN_HEADER_VAR: &str = "RIFT_AUTH_HEADER";
 
@@ -207,6 +211,9 @@ pub struct RunJob {
     pub engagement_slug: String,
     pub command: String,
     pub env: Vec<(String, String)>,
+    /// Which door of the Gateway its traffic goes through. 0 when it has none of its own.
+    #[serde(default)]
+    pub slot: u8,
     pub cols: u16,
     pub rows: u16,
 }

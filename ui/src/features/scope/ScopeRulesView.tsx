@@ -416,7 +416,7 @@ export function ScopeRulesView({
             <div className="sr-info">
               <div className="sr-name">Speed limit</div>
               <div className="sr-desc">
-                Requests per second for the whole engagement, because tools run one at a time. Commands you type yourself stay in scope but aren’t slowed down.
+                Requests per second for the whole engagement, because tools run one at a time. Everything leaves through Rift’s Gateway, so commands you type stay in scope and off excluded paths too, but they aren’t slowed down. What is inside SSH and similar connections can’t be checked.
               </div>
             </div>
             <div className="sr-ctrl">

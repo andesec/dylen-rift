@@ -120,6 +120,8 @@ export type QueueState =
   | "waiting"
   | "running"
   | "held_by_hours"
+  /** The target stopped answering. `note` says why. */
+  | "held_by_target"
   | "finished"
   | "failed"
   | "stopped"
@@ -154,6 +156,8 @@ export interface QueueItem {
   approved: boolean;
   state: QueueState;
   note: string | null;
+  /** How many requests it has sent so far. `null` when that isn't known. */
+  requests: number | null;
   result: {
     outcome: "found" | "nothing_found" | "couldnt_check" | "incomplete" | "done";
     summary: string;
@@ -606,4 +610,98 @@ export interface AiTotals {
   unknownCosts: number;
   input: number;
   cacheRead: number;
+}
+
+export type TrafficSource = "you" | "agent" | "shell" | "editor" | "rift";
+
+export type Kept =
+  | { kind: "whole" | "shortened" | "left_out" }
+  | { kind: "same_as" | "like"; id: number };
+
+/** One line in HTTP. Holds nothing secret. */
+export interface HttpRow {
+  /** Shown as #1204. */
+  id: number;
+  at: string;
+  source: TrafficSource;
+  runId: string | null;
+  /** The message this one was made from in the editor. */
+  parentId: number | null;
+  loginLabel: string | null;
+  encrypted: boolean;
+  host: string;
+  port: number;
+  /** Null for a connection that isn't web traffic. */
+  method: string | null;
+  path: string;
+  hasQuery: boolean;
+  /** Blocked by the scope, stopped by the testing hours, or not sent because Rift can't read it. */
+  outcome: "answered" | "blocked" | "outside_hours" | "not_sent" | "no_answer";
+  status: number | null;
+  /** Why it was blocked or got no answer. */
+  note: string | null;
+  contentType: string | null;
+  size: number;
+  tookMs: number;
+  answerKept: Kept;
+}
+
+export interface HttpPage {
+  /** Newest first. */
+  rows: HttpRow[];
+  matching: number;
+  total: number;
+}
+
+export interface HttpText {
+  head: string;
+  body: string;
+  /** Unpacked, and indented for JSON. */
+  readable: string;
+  kind: "empty" | "json" | "html" | "text" | "binary";
+  size: number;
+  shortened: boolean;
+}
+
+export interface HttpMessage {
+  row: HttpRow;
+  url: string;
+  remark: string | null;
+  request: HttpText;
+  answer: HttpText | null;
+}
+
+export interface ComparedPart {
+  text: string;
+  differs: boolean;
+}
+
+export interface HttpComparison {
+  left: HttpRow;
+  right: HttpRow;
+  lines: { left: ComparedPart[] | null; right: ComparedPart[] | null }[];
+  same: boolean;
+  onlySizes: boolean;
+}
+
+export interface HttpKeeping {
+  state: "on" | "locked" | "failing";
+  bytes: number;
+  messages: number;
+}
+
+export interface HttpDraft {
+  encrypted: boolean;
+  host: string;
+  port: number;
+  text: string;
+  parentId: number | null;
+  loginId: string | null;
+}
+
+/** Arrives as "http-event", at most four times a second for each engagement. */
+export interface HttpEvent {
+  engagementId: string;
+  newestId: number;
+  total: number;
 }

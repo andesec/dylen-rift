@@ -331,6 +331,69 @@ CREATE TABLE queue_switches (
 );
 "#;
 
+const SCHEMA_V7: &str = r#"
+-- Holds only what the list shows. Everything else of a message is sealed, in the two tables below.
+CREATE TABLE http_messages (
+    engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    id INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    run_id TEXT,
+    parent_id INTEGER,
+    login_label TEXT,
+    encrypted INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    method TEXT,
+    path TEXT NOT NULL,
+    has_query INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    status INTEGER,
+    note TEXT,
+    content_type TEXT,
+    size INTEGER NOT NULL,
+    took_ms INTEGER NOT NULL,
+    kept TEXT NOT NULL,
+    kept_id INTEGER,
+    request_body TEXT,
+    answer_body TEXT,
+    PRIMARY KEY (engagement_id, id)
+) WITHOUT ROWID;
+
+CREATE INDEX idx_http_messages_run ON http_messages(engagement_id, run_id, id);
+CREATE INDEX idx_http_messages_request_body ON http_messages(engagement_id, request_body)
+    WHERE request_body IS NOT NULL;
+CREATE INDEX idx_http_messages_answer_body ON http_messages(engagement_id, answer_body, id)
+    WHERE answer_body IS NOT NULL;
+
+-- Apart from the list, so that going through many rows doesn't have to read these.
+CREATE TABLE http_details (
+    engagement_id TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    sealed BLOB NOT NULL,
+    PRIMARY KEY (engagement_id, id),
+    FOREIGN KEY (engagement_id, id) REFERENCES http_messages(engagement_id, id) ON DELETE CASCADE
+);
+
+-- One for each different content. The name is a keyed hash of it. Without `sealed` it is in a file
+-- of that name.
+CREATE TABLE http_bodies (
+    engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    sealed BLOB,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY (engagement_id, name)
+);
+
+-- last_id stays when traffic is cleared, so that no number is given out twice.
+CREATE TABLE http_totals (
+    engagement_id TEXT PRIMARY KEY REFERENCES engagements(id) ON DELETE CASCADE,
+    last_id INTEGER NOT NULL,
+    messages INTEGER NOT NULL,
+    bytes INTEGER NOT NULL
+);
+"#;
+
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -398,6 +461,14 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![6_i64, chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    if current_version < 7 {
+        tx.execute_batch(SCHEMA_V7)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![7_i64, chrono::Utc::now().to_rfc3339()],
         )?;
     }
 

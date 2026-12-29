@@ -13,9 +13,9 @@ You need a model that can use tools. The model menu says **Chat only** for one t
 | Run an active scan, such as ffuf or Nuclei | It asks, unless you allowed that tool before. |
 | Use one of your saved logins | It asks, unless you allowed that tool before. |
 | Run any other command, such as `curl` | It always asks. |
-| Run something that could reach a path you excluded | It always asks, and says which path. |
 | Run something high-impact, such as Nmap's `vuln` scripts | It always asks. |
 | Reach something outside your scope | It can't. The line says **Blocked by scope**. |
+| Request a path you excluded | It can't, however the path is written. **HTTP** shows the attempt as **Blocked by scope**. |
 
 The bar at the top shows the exact command and why the agent wants it. **Allow once** covers that command only. You can **Edit** it first. If you'd rather have something else, write it into the last field: that means no, and the agent reads what you wrote.
 
@@ -25,7 +25,7 @@ Everything that runs goes through one **Queue** per engagement, also what you st
 
 Tools run one at a time, so together they never go faster than your speed limit. Something that waits for your approval doesn't hold up the rest.
 
-Commands you type into a shell tab don't go through the Queue. They can't leave your scope, but they aren't slowed down.
+Commands you type into a shell tab don't go through the Queue. They can't leave your scope or reach a path you excluded, but they aren't slowed down.
 
 ## Watching
 
@@ -41,6 +41,16 @@ The **Runs** tab of the Shared Terminal shows every run live. If a program asks 
 
 Closing Rift stops whatever is running. The next time you open the chat, **Continue** picks up from there. Nothing runs twice without the agent being told it may have run before. Whatever was still waiting stays in the Queue until you resume it.
 
+## When a target stops answering
+
+After three failed requests in a row to the same place, Rift stops sending and finds out why: does the name still have an address, does the target accept connections, does encryption work, does its start page answer?
+
+- **The target is fine:** the run goes on. If the next three fail as well, it is put on hold, because something in front of the target may be blocking it.
+- **The target is gone:** the run is put on hold, and the Queue says for example "shop.example:443 refuses connections since 14:02". Rift looks again every 30 seconds for five minutes and goes on by itself when the target is back.
+- **Nothing explains it:** the run is put on hold, and you get what failed, what Rift checked and what you could try. **Ask in Chat** puts that into the message box, so you can work it out together with the agent.
+
+**Resume** goes on anyway, and can leave this run alone from then on. If the agent started the run and the target doesn't come back, the run ends and the agent hears why. This doesn't apply to your own shell tabs.
+
 ## Testing hours
 
 Turn on **Testing hours** in **Scope & rules** if you may only test at certain times. You enter them in your own time. Rift keeps them in UTC, so they shift by an hour when your clocks change.
@@ -51,7 +61,7 @@ Outside these hours nothing leaves the container, not even commands you type. Ru
 
 - **Nothing found:** the tool looked and found nothing. That covers what it tried, no more.
 - **Couldn't check:** the target didn't answer, or the tool couldn't do its job. This says nothing about the target.
-- **Incomplete:** it was stopped, or your scope changed while it ran.
+- **Incomplete:** it was stopped, your scope changed while it ran, the target stopped answering for a while, or the Gateway stopped.
 
 Something the agent calls a finding is what the agent believes. Look at the output behind it before you report it: click the line in the chat, then **Show the whole output**.
 

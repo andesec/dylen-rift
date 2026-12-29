@@ -3,6 +3,7 @@ pub mod commands;
 pub mod ipc_stream;
 pub mod runs;
 pub mod runtime;
+pub mod web;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -20,10 +21,12 @@ use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
 use crate::commands::chat::{ChatRuns, ContainerFiles};
+use crate::commands::send::Sending;
 use crate::commands::terminal::PtyManager;
 use crate::alerts::Alerts;
 use crate::runs::{ContainerRunner, RunScreens};
 use crate::runtime::LocalContainerBackend;
+use crate::web::WebTraffic;
 
 pub struct AppState {
     pub data_dir: PathBuf,
@@ -38,6 +41,8 @@ pub struct AppState {
     pub runtime: Arc<LocalContainerBackend>,
     pub skills: Arc<SkillRegistry>,
     pub pty_manager: Arc<PtyManager>,
+    pub web: Arc<WebTraffic>,
+    pub sending: Sending,
 }
 
 impl AppState {
@@ -74,6 +79,10 @@ impl AppState {
         {
             tracing::error!("could not close answers left open: {err}");
         }
+
+        let web = WebTraffic::new(storage.clone(), vault.clone(), data_dir.clone());
+        let recorder = web.clone();
+        runtime.on_traffic(move |traffic| recorder.record(traffic));
 
         let http =
             HttpClients::new().map_err(|e| format!("could not prepare network access: {e}"))?;
@@ -121,6 +130,8 @@ impl AppState {
             runtime,
             skills,
             pty_manager: Arc::new(PtyManager::new()),
+            web,
+            sending: Sending::default(),
         })
     }
 
@@ -241,6 +252,12 @@ pub fn run() {
                 }
             });
             state.queue.watch_the_clock();
+            let handle = app.handle().clone();
+            state.web.on_change(move |event| {
+                if let Err(err) = handle.emit("http-event", &event) {
+                    tracing::warn!("could not send an HTTP event: {err}");
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -274,11 +291,20 @@ pub fn run() {
             commands::queue::pause_queue,
             commands::queue::pause_agent,
             commands::queue::resume_held_run,
+            commands::queue::resume_held_by_target,
             commands::queue::attach_runs,
             commands::queue::detach_runs,
             commands::queue::send_run_input,
             commands::queue::resize_runs,
             commands::queue::interrupt_run,
+            commands::web::list_http_messages,
+            commands::web::read_http_message,
+            commands::web::compare_http_messages,
+            commands::web::clear_http_messages,
+            commands::web::get_http_keeping,
+            commands::web::unlock_http_messages,
+            commands::send::send_http_request,
+            commands::send::cancel_http_request,
             commands::engagements::list_engagements,
             commands::engagements::create_engagement,
             commands::engagements::update_engagement_scope,

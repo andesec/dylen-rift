@@ -8,17 +8,18 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use bollard::container::LogOutput;
 use core_domain::{
-    Engagement, QueueItem, RunControl, RunEvent, RunJob, MAX_RESULT_BYTES, PTY_TAG_EVENT,
-    PTY_TAG_RAW, RUN_TAG_RESULT,
+    AskedBy, Engagement, QueueItem, RunControl, RunEvent, RunJob, TrafficOrigin, TrafficSource,
+    LOGIN_HEADER_VAR, MAX_RESULT_BYTES, PTY_TAG_EVENT, PTY_TAG_RAW, RUN_TAG_RESULT,
 };
-use core_orchestrator::{Hold, Job, Ran, Runner, Signal};
+use core_orchestrator::{Hold, Job, News, Ran, Runner, Signal};
 use core_storage::Storage;
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
+use zeroize::Zeroizing;
 
 use crate::ipc_stream::send_raw_bytes;
 use crate::runtime::{LocalContainerBackend, RuntimeError};
@@ -207,12 +208,51 @@ impl ContainerRunner {
     async fn run_job(
         &self,
         engagement: &Engagement,
+        item: &QueueItem,
         job: Job,
         signal: watch::Receiver<Signal>,
+        news: mpsc::UnboundedSender<News>,
     ) -> Ran {
         let mut ran = Ran::default();
         let mut printed = Printed::default();
-        if let Err(reason) = self.follow(engagement, job, signal, &mut ran, &mut printed).await {
+        let origin = TrafficOrigin {
+            source: match item.asked_by {
+                AskedBy::User => TrafficSource::You,
+                AskedBy::Agent => TrafficSource::Agent,
+            },
+            run_id: Some(item.id.clone()),
+            parent_id: None,
+            login_label: item.login_label.clone(),
+        };
+        // `Authorization: Bearer …` or `Cookie: …`
+        let secret = job.env.iter().find(|(name, _)| name == LOGIN_HEADER_VAR).map(|(_, header)| {
+            let value = header.split_once(": ").map_or(header.as_str(), |(_, value)| value);
+            Zeroizing::new(value.trim_start_matches("Bearer ").to_string())
+        });
+        let (socket, news_of_door) = (self.socket(), Some(news.clone()));
+        let door = self
+            .runtime
+            .take_door(engagement, origin, secret, job.usage, news_of_door, socket.as_deref())
+            .await;
+        let ended = match door {
+            Ok(door) => {
+                let ended = self
+                    .follow(engagement, job, door.slot, signal, &mut ran, &mut printed)
+                    .await;
+                let (counts, was_there) = self.runtime.close_door(engagement, door).await;
+                ran.answered = counts.answered;
+                ran.unanswered = counts.unanswered;
+                ran.unreadable = counts.unreadable;
+                let _ = news.send(News::Requests(ran.answered + ran.unanswered));
+                if ended.is_ok() && !was_there {
+                    let reason = "The Gateway stopped while it ran, so its requests didn't get out.";
+                    ran.broke_off = Some(reason.into());
+                }
+                ended
+            }
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(reason) = ended {
             tracing::warn!("a run broke off: {reason}");
             ran.broke_off = Some("The container stopped or lost its connection.".into());
         }
@@ -225,6 +265,7 @@ impl ContainerRunner {
         &self,
         engagement: &Engagement,
         job: Job,
+        slot: u8,
         mut signal: watch::Receiver<Signal>,
         ran: &mut Ran,
         printed: &mut Printed,
@@ -240,6 +281,7 @@ impl ContainerRunner {
             engagement_slug: engagement.slug.clone(),
             command: job.command,
             env: job.env,
+            slot,
             cols,
             rows,
         };
@@ -254,8 +296,14 @@ impl ContainerRunner {
                         follows = false;
                         continue;
                     }
-                    let message = match *signal.borrow_and_update() {
-                        Signal::Run => RunControl::Continue,
+                    let signal = *signal.borrow_and_update();
+                    if matches!(signal, Signal::Run | Signal::RunAnyway) {
+                        // First its requests, then the program that waits for them.
+                        let anyway = signal == Signal::RunAnyway;
+                        self.runtime.release_door(engagement, slot, anyway).await;
+                    }
+                    let message = match signal {
+                        Signal::Run | Signal::RunAnyway => RunControl::Continue,
                         Signal::Hold => RunControl::Hold,
                         Signal::Stop => RunControl::Stop,
                     };
@@ -324,15 +372,16 @@ impl Runner for ContainerRunner {
     fn run<'a>(
         &'a self,
         engagement: &'a Engagement,
-        _item: &'a QueueItem,
+        item: &'a QueueItem,
         job: Job,
         signal: watch::Receiver<Signal>,
+        news: mpsc::UnboundedSender<News>,
     ) -> BoxFuture<'a, Ran> {
         async move {
             let command = job.command.replace('\n', "\r\n");
             self.screens
                 .show(&engagement.id, format!("\x1b[1;36m$ {command}\x1b[0m\r\n").into_bytes());
-            let ran = self.run_job(engagement, job, signal).await;
+            let ran = self.run_job(engagement, item, job, signal, news).await;
             let ending = match (&ran.broke_off, ran.exit_code) {
                 (Some(reason), _) => reason.clone(),
                 (None, Some(code)) => format!("exit code {code}"),

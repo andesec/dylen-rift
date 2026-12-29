@@ -1,6 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  ArrowsLeftRight,
+  ChatCircle,
   CheckCircle,
   Circle,
   CircleNotch,
@@ -21,6 +23,7 @@ import { placeNear } from "../../lib/placeNear";
 import type { QueueItem, QueueView } from "../../lib/types";
 import { useDismiss } from "../../lib/useDismiss";
 import { useNow } from "../../lib/useNow";
+import { requestCount } from "../../lib/webFormat";
 import { elapsed, isActive, whyWaiting } from "./queueStore";
 
 interface QueueButtonProps {
@@ -31,6 +34,9 @@ interface QueueButtonProps {
   onOpenScope: () => void;
   onWatch: () => void;
   onShowOutput: (itemId: string) => void;
+  onShowRequests: (item: QueueItem) => void;
+  /** Prepares a message about a run that is on hold. */
+  onAskInChat: (item: QueueItem) => void;
 }
 
 function endingOf(item: QueueItem): { label: string; tone: StateTone; icon: React.ReactNode } {
@@ -63,6 +69,8 @@ export function QueueButton({
   onOpenScope,
   onWatch,
   onShowOutput,
+  onShowRequests,
+  onAskInChat,
 }: QueueButtonProps) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,8 +91,11 @@ export function QueueButton({
   }, [open]);
 
   const running = queue.open.filter(isActive);
+  const onHold = running.filter((item) => item.state !== "running").length;
   const waiting = queue.open.filter((item) => !isActive(item));
-  const asking = waiting.some((item) => item.state === "needs_approval");
+  const asking = queue.open.some(
+    (item) => item.state === "needs_approval" || item.state === "held_by_target",
+  );
   const paused = queue.switches.queuePaused;
   const now = useNow(open && running.length > 0);
 
@@ -94,7 +105,8 @@ export function QueueButton({
   };
   const counts = [
     paused ? "Paused" : null,
-    running.length > 0 ? `${running.length} running` : null,
+    running.length > onHold ? `${running.length - onHold} running` : null,
+    onHold > 0 ? `${onHold} on hold` : null,
     waiting.length > 0 ? `${waiting.length} waiting` : null,
   ].filter(Boolean);
   const text = counts.length > 0 ? counts.join(" · ") : "Queue";
@@ -109,7 +121,13 @@ export function QueueButton({
         data-tip={open ? undefined : "What runs now and next"}
         onClick={() => setOpen((v) => !v)}
       >
-        {running.length > 0 ? <CircleNotch size={14} className="spin" /> : <QueueIcon size={14} />}
+        {running.length > onHold ? (
+          <CircleNotch size={14} className="spin" />
+        ) : onHold > 0 ? (
+          <Pause size={14} />
+        ) : (
+          <QueueIcon size={14} />
+        )}
         <span className="tb-btn-text">{text}</span>
       </button>
       {open && (
@@ -168,15 +186,32 @@ export function QueueButton({
               <QueueRow
                 key={item.id}
                 item={item}
-                detail={
+                detail={[
+                  item.requests === null ? null : requestCount(item.requests),
                   item.state === "held_by_hours"
                     ? "On hold until testing hours start"
-                    : elapsed(item.startedAt ?? item.createdAt, now)
+                    : item.state === "held_by_target"
+                      ? "On hold"
+                      : elapsed(item.startedAt ?? item.createdAt, now),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                below={
+                  item.state === "held_by_target" && (
+                    <HeldByTarget
+                      item={item}
+                      onAct={act}
+                      onAskInChat={() => {
+                        close();
+                        onAskInChat(item);
+                      }}
+                    />
+                  )
                 }
                 icon={
                   <StateIcon
                     label={item.state === "running" ? "Running" : "On hold"}
-                    tone="accent"
+                    tone={item.state === "held_by_target" ? "warn" : "accent"}
                   >
                     {item.state === "running" ? (
                       <CircleNotch size={16} className="spin" />
@@ -187,6 +222,15 @@ export function QueueButton({
                 }
               >
                 <IconButton
+                  label="Show requests"
+                  onClick={() => {
+                    close();
+                    onShowRequests(item);
+                  }}
+                >
+                  <ArrowsLeftRight size={15} />
+                </IconButton>
+                <IconButton
                   label="Watch in Runs"
                   onClick={() => {
                     close();
@@ -195,9 +239,11 @@ export function QueueButton({
                 >
                   <TerminalWindow size={15} />
                 </IconButton>
-                <IconButton label="Stop" onClick={() => act(api.stopQueueItem(item.id))}>
-                  <Stop size={15} />
-                </IconButton>
+                {item.state !== "held_by_target" && (
+                  <IconButton label="Stop" onClick={() => act(api.stopQueueItem(item.id))}>
+                    <Stop size={15} />
+                  </IconButton>
+                )}
               </QueueRow>
             ))}
 
@@ -250,6 +296,17 @@ export function QueueButton({
                     </StateIcon>
                   }
                 >
+                  {item.startedAt && (
+                    <IconButton
+                      label="Show requests"
+                      onClick={() => {
+                        close();
+                        onShowRequests(item);
+                      }}
+                    >
+                      <ArrowsLeftRight size={15} />
+                    </IconButton>
+                  )}
                   {item.result && (
                     <IconButton
                       label="Show its output"
@@ -275,29 +332,89 @@ export function QueueButton({
   );
 }
 
+/** Why a run was put on hold, and what the user can do about it. */
+function HeldByTarget({
+  item,
+  onAct,
+  onAskInChat,
+}: {
+  item: QueueItem;
+  onAct: (action: Promise<void>) => void;
+  onAskInChat: () => void;
+}) {
+  const [dontHoldAgain, setDontHoldAgain] = useState(false);
+  return (
+    <div className="queue-held">
+      <div>{item.note ?? "The target stopped answering."}</div>
+      <div className="btn-group">
+        <button
+          type="button"
+          className="pbtn pbtn-primary"
+          onClick={() => onAct(api.resumeHeldByTarget(item.id, dontHoldAgain))}
+        >
+          <Play size={13} />
+          Resume
+        </button>
+        <label className="queue-check">
+          <input
+            type="checkbox"
+            checked={dontHoldAgain}
+            onChange={(e) => setDontHoldAgain(e.target.checked)}
+          />
+          and don’t hold this run again
+        </label>
+      </div>
+      <div className="btn-group">
+        <button
+          type="button"
+          className="pbtn"
+          onClick={() => onAct(api.stopQueueItem(item.id))}
+        >
+          <Stop size={13} />
+          Stop
+        </button>
+        <button
+          type="button"
+          className="pbtn"
+          data-tip="Prepares a message. You send it yourself."
+          onClick={onAskInChat}
+        >
+          <ChatCircle size={13} />
+          Ask in Chat
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function QueueRow({
   item,
   detail,
   icon,
+  below,
   children,
 }: {
   item: QueueItem;
   detail: string;
   icon: React.ReactNode;
+  below?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <div className="queue-row">
-      {icon}
-      <div className="drow-main">
-        <div className="queue-title" data-tip={item.command || undefined}>
-          {item.title}
+    <>
+      <div className="queue-row">
+        {icon}
+        <div className="drow-main">
+          <div className="queue-title" data-tip={item.command || undefined}>
+            {item.title}
+          </div>
+          <div className="queue-detail">
+            {item.askedBy === "agent" ? "Agent" : "You"} · {detail}
+          </div>
         </div>
-        <div className="queue-detail">
-          {item.askedBy === "agent" ? "Agent" : "You"} · {detail}
-        </div>
+        <div className="row-acts">{children}</div>
       </div>
-      <div className="row-acts">{children}</div>
-    </div>
+      {below}
+    </>
   );
 }

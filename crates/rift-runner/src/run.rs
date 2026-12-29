@@ -16,6 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::gateway::{environment, group_of};
 use crate::workspace::{ensure_engagement_workspace, validate_slug};
 
 /// How long a program gets to react to each stronger way of asking it to end.
@@ -62,7 +63,7 @@ async fn run(
     let mut command = CommandBuilder::new("/usr/bin/setpriv");
     command.args([
         &format!("--reuid={}", workspace.uid),
-        &format!("--regid={}", workspace.uid),
+        &format!("--regid={}", group_of(job.slot, workspace.uid)),
         "--clear-groups",
         "--no-new-privs",
         "--",
@@ -80,6 +81,9 @@ async fn run(
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     );
     command.env(RESULT_FILE_VAR, &result.0);
+    for (name, value) in environment(&job.engagement_slug, job.slot) {
+        command.env(name, value);
+    }
     for (name, value) in &job.env {
         command.env(name, value);
     }

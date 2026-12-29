@@ -31,6 +31,12 @@ impl Alerts {
                     &format!("held {}", item.id),
                     "Testing hours have ended. A scan is on hold.",
                 ),
+                QueueState::HeldByTarget => self.once(
+                    app,
+                    &view.engagement_id,
+                    &format!("target {} {}", item.id, item.troubles.len()),
+                    "A target stopped answering. A scan is on hold.",
+                ),
                 _ => {}
             }
         }

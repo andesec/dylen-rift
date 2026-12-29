@@ -212,6 +212,7 @@ pub async fn delete_engagement(
     state.chat_runs.stop_all(&engagement_id);
     state.queue.stop_all(&engagement_id);
     state.run_screens.forget(&engagement_id);
+    state.web.forget(&engagement_id);
     state.pty_manager.close_all_for_engagement(&engagement_id).await;
     if let Err(err) = state.vault.delete_engagement_secrets(&engagement_id) {
         tracing::error!("failed wiping vault secrets for deleted engagement: {err}");

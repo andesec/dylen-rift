@@ -47,6 +47,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       iproute2 \
       iptables \
       jq \
+      libssl3 \
       nftables \
       nmap \
       procps \

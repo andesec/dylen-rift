@@ -41,8 +41,11 @@ export function forgetQueue(engagementId: string): void {
   for (const listener of listeners) listener();
 }
 
+/** It has started and isn't over: it runs or is on hold. */
 export function isActive(item: QueueItem): boolean {
-  return item.state === "running" || item.state === "held_by_hours";
+  return (
+    item.state === "running" || item.state === "held_by_hours" || item.state === "held_by_target"
+  );
 }
 
 /** Why an item that waits hasn't started, in the user's words. */

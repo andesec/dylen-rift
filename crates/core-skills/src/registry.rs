@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use core_domain::{CapabilityTier, ScopePolicy, LOGIN_HEADER_VAR};
-use core_security::{could_reach_excluded_path, ScopeEnforcer};
+use core_security::ScopeEnforcer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -66,9 +66,9 @@ pub struct SkillManifest {
     /// It asks public websites, so it is useless until the user allows those.
     #[serde(default)]
     pub asks_public_sites: bool,
-    /// It chooses the paths it requests by itself.
+    /// Some of its checks are about the target's own certificate, so the Gateway shows it that one.
     #[serde(default)]
-    pub picks_paths: bool,
+    pub looks_at_certificates: bool,
     /// Arguments of every run, with `{target}` and `{rate}`. `$RIFT_OUT` is where results go.
     pub command_args: Vec<String>,
     #[serde(default)]
@@ -156,8 +156,6 @@ pub struct BuiltToolCommand {
     /// The target as the tool gets it.
     pub target: String,
     pub command: String,
-    /// Paths it could request although the scope excludes them.
-    pub excluded_path: Option<String>,
 }
 
 pub struct SkillRegistry {
@@ -309,15 +307,9 @@ impl SkillRegistry {
 
         let mut tier = manifest.default_risk_tier;
         let mut parts = vec![manifest.binary.clone()];
-        // The target comes last for Nmap, after every option.
-        let (last, fixed): (Vec<&String>, Vec<&String>) =
-            manifest.command_args.iter().partition(|arg| *arg == "{target}" && is_nmap);
-        parts.extend(fixed.into_iter().map(|arg| quoted(arg)));
-        if is_nmap && host.parse::<ipnet::IpNet>().is_err() {
-            // Its own check for a live host uses ports the scope may not include, and a host that
-            // doesn't answer there would be skipped.
-            parts.push("-Pn".into());
-        }
+        parts.extend(manifest.command_args.iter().map(|arg| quoted(arg)));
+        // Nmap only gets ports that are open. The Gateway finds them, because only it can tell.
+        let mut finder = vec!["rift-runner".to_string(), "find-ports".to_string()];
         for option in &manifest.options {
             let given = options.get(&option.name).filter(|value| !value.is_null());
             if let (OptionKind::Ports, Some((_, port))) = (option.kind, &pinned) {
@@ -326,23 +318,27 @@ impl SkillRegistry {
                         "The target already names port {port}, so ports can't be given too."
                     )));
                 }
-                parts.extend(["-p".to_string(), port.to_string()]);
+                finder.extend(["--ports".to_string(), port.to_string()]);
                 continue;
             }
             let value = match given {
                 Some(value) => Some(plain(option, value)?),
                 None => option.default.clone(),
             };
+            let list = if option.kind == OptionKind::Ports { &mut finder } else { &mut parts };
             match value {
                 Some(value) => {
                     let (args, raised) = option_args(option, &value, scope, &target)?;
                     tier = raised.map_or(tier, |raised| tier.max(raised));
-                    parts.extend(args.iter().map(|arg| quoted(arg)));
+                    list.extend(args.iter().map(|arg| quoted(arg)));
                 }
-                None => parts.extend(option.otherwise.iter().map(|arg| quoted(arg))),
+                None => list.extend(option.otherwise.iter().map(|arg| quoted(arg))),
             }
         }
-        parts.extend(last.into_iter().map(|arg| quoted(arg)));
+        if is_nmap {
+            finder.extend([posix_single_quote(host), "--".into()]);
+            parts.splice(0..0, finder);
+        }
         if let (true, Some(flag)) = (with_login, &manifest.auth_header_flag) {
             parts.push(flag.clone());
             parts.push(format!("\"${LOGIN_HEADER_VAR}\""));
@@ -352,20 +348,12 @@ impl SkillRegistry {
             command = format!("echo {} | {command}", posix_single_quote(&target));
         }
 
-        let excluded_path = manifest
-            .picks_paths
-            .then(|| {
-                let start = target.split("FUZZ").next().unwrap_or(&target);
-                could_reach_excluded_path(scope, start)
-            })
-            .flatten();
         Ok(BuiltToolCommand {
             tool_id: manifest.id.clone(),
             tier,
             target_display: shown,
             target,
             command,
-            excluded_path,
         })
     }
 }
@@ -716,9 +704,8 @@ mod tests {
     #[test]
     fn nmap_scans_exactly_the_port_a_target_names() {
         let built = build("nmap", "http://juice-shop:3000/", json!({})).unwrap();
-        assert!(built.command.contains("-p 3000"));
+        assert!(built.command.contains("find-ports --ports 3000 'juice-shop' -- nmap "));
         assert!(!built.command.contains("--top-ports"));
-        assert!(built.command.ends_with("'juice-shop'"));
         assert!(matches!(
             build("nmap", "juice-shop:8080", json!({})),
             Err(SkillError::ScopeDenied(_))
@@ -766,13 +753,10 @@ mod tests {
     }
 
     #[test]
-    fn riskier_choices_and_excluded_paths_are_noticed() {
+    fn riskier_choices_are_noticed() {
         let host = "www.shop.example";
         let vuln = build("nmap", host, json!({ "scripts": "vuln" })).unwrap();
         assert_eq!(vuln.tier, CapabilityTier::Tier3HighImpact);
-        assert!(build("ffuf", host, json!({})).unwrap().excluded_path.is_some());
-        let elsewhere = build("ffuf", "www.shop.example/img/FUZZ", json!({})).unwrap();
-        assert!(elsewhere.excluded_path.is_none());
     }
 
     #[test]

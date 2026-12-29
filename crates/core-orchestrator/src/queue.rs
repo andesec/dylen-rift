@@ -14,8 +14,8 @@ use chrono::{DateTime, Utc};
 use core_domain::{
     terminal_text, AskedBy, Asset, AuditEntry, AuditOutcome, CapabilityTier, Engagement,
     PermissionDecision, PlanCheckStatus, QueueItem, QueueState, QueueSwitches, RunOutcome,
-    RunResult, SecretKind, TerminalBlockOrigin, TerminalCommandBlock, TerminalSessionRecord,
-    TierPolicyDefault, VaultSecretMeta, LOGIN_HEADER_VAR,
+    RunResult, SecretKind, SlotUse, TerminalBlockOrigin, TerminalCommandBlock,
+    TerminalSessionRecord, TierPolicyDefault, Trouble, VaultSecretMeta, LOGIN_HEADER_VAR,
 };
 use core_security::{
     BaseSecretScrubber, EncryptedVault, GateEvaluation, PermissionGate, ScopeEnforcer,
@@ -26,7 +26,7 @@ use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::lookups::{asset_facts, kind_name, one_line, page_of, plural, wrap};
@@ -37,6 +37,8 @@ const NEW_THINGS_TOLD: usize = 40;
 const PAST_SHOWN: usize = 20;
 /// How often waiting for the container or the testing hours is looked at again.
 const TICK: Duration = Duration::from_secs(5);
+/// How long a target may take to answer a tool. The tools themselves give up after 30 seconds.
+const TOOL_PATIENCE_SECS: u32 = 25;
 /// The terminal session that saved runs belong to.
 const RUNS_TITLE: &str = "Runs";
 
@@ -53,6 +55,8 @@ pub enum Hold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     Run,
+    /// Go on, and don't hold it again because of its target.
+    RunAnyway,
     /// Freeze it.
     Hold,
     Stop,
@@ -62,6 +66,20 @@ pub enum Signal {
 pub struct Job {
     pub command: String,
     pub env: Vec<(String, String)>,
+    pub usage: SlotUse,
+}
+
+/// What happens to a run while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    /// How many requests it has sent.
+    Requests(u64),
+    /// Its target stopped answering. It should be frozen until that is over.
+    Trouble(Trouble),
+    /// The target answers again.
+    Back,
+    /// Nobody looks anymore whether the target is back.
+    GaveUp,
 }
 
 /// How a run ended.
@@ -74,6 +92,11 @@ pub struct Ran {
     /// What the tool wrote for Rift.
     pub results: Vec<u8>,
     pub results_complete: bool,
+    /// Requests that got an answer, and that got none.
+    pub answered: u64,
+    pub unanswered: u64,
+    /// Requests Rift didn't send, because it couldn't read them for certain.
+    pub unreadable: u64,
     /// The container or the connection to it went away.
     pub broke_off: Option<String>,
 }
@@ -82,13 +105,14 @@ pub struct Ran {
 pub trait Runner: Send + Sync {
     /// Checks that the container runs and its firewall holds the scope.
     fn ready<'a>(&'a self, engagement: &'a Engagement) -> BoxFuture<'a, Result<(), Hold>>;
-    /// Runs to the end, following `signal`.
+    /// Runs to the end, following `signal` and telling `news`.
     fn run<'a>(
         &'a self,
         engagement: &'a Engagement,
         item: &'a QueueItem,
         job: Job,
         signal: watch::Receiver<Signal>,
+        news: mpsc::UnboundedSender<News>,
     ) -> BoxFuture<'a, Ran>;
 }
 
@@ -158,6 +182,26 @@ struct Running {
     scope_changed: bool,
     held: bool,
     resume_when_open: bool,
+    /// Its target stopped answering.
+    waits_for_target: bool,
+    /// The user said to go on whatever the target does.
+    anyway: bool,
+}
+
+impl Running {
+    /// Tells the program what the reasons to hold it add up to, and returns the state that shows.
+    fn follow(&self) -> QueueState {
+        let (signal, state) = match (self.held, self.waits_for_target, self.anyway) {
+            (true, _, _) => (Signal::Hold, QueueState::HeldByHours),
+            (_, true, _) => (Signal::Hold, QueueState::HeldByTarget),
+            (_, _, true) => (Signal::RunAnyway, QueueState::Running),
+            _ => (Signal::Run, QueueState::Running),
+        };
+        if !self.stop_requested {
+            let _ = self.signal.send(signal);
+        }
+        state
+    }
 }
 
 pub struct Queue {
@@ -285,6 +329,8 @@ impl Queue {
             state: QueueState::Waiting,
             note: None,
             result: None,
+            requests: None,
+            troubles: Vec::new(),
             created_at: (self.clock)(),
             started_at: None,
             finished_at: None,
@@ -315,11 +361,7 @@ impl Queue {
                         item.target = Some(built.target_display);
                         item.command = built.command;
                         item.tier = built.tier;
-                        item.warning = built.excluded_path.map(|path| {
-                            format!("{name} picks its own paths and may request {path}, which your scope excludes.")
-                        });
-                        item.once_only =
-                            item.tier == CapabilityTier::Tier3HighImpact || item.warning.is_some();
+                        item.once_only = item.tier == CapabilityTier::Tier3HighImpact;
                     }
                     Err(SkillError::ScopeDenied(reason)) => refused = Some(reason),
                     Err(err) => return Err(err.to_string()),
@@ -334,6 +376,7 @@ impl Queue {
                 item.title = one_line(&command, TITLE_CHARS);
                 plainly_written(&command)?;
                 refused = refused_target(&engagement, &command);
+                item.warning = tries_ports(&command).then(|| FALSE_PORTS.to_string());
                 item.command = command;
             }
         }
@@ -807,6 +850,8 @@ impl Queue {
                     scope_changed: false,
                     held: false,
                     resume_when_open: false,
+                    waits_for_target: false,
+                    anyway: false,
                 });
             let started = (self.clock)();
             let claimed =
@@ -833,27 +878,111 @@ impl Queue {
         }
     }
 
+    /// Lets a run go on although its target didn't answer.
+    pub fn resume_held_by_target(
+        self: &Arc<Self>,
+        item_id: &str,
+        dont_hold_again: bool,
+    ) -> Result<(), String> {
+        let item = self.storage.get_queue_item(item_id).map_err(failed)?;
+        self.with_running(&item, |running| {
+            running.waits_for_target = false;
+            running.anyway |= dont_hold_again;
+        });
+        Ok(())
+    }
+
+    /// Changes what holds a run, and shows the state it gets by that.
+    fn with_running(&self, item: &QueueItem, change: impl FnOnce(&mut Running)) {
+        let state = {
+            let mut slots = locked(&self.slots);
+            let running = slots
+                .get_mut(&item.engagement_id)
+                .and_then(|slot| slot.running.as_mut())
+                .filter(|running| running.item_id == item.id);
+            let Some(running) = running else { return };
+            change(running);
+            running.follow()
+        };
+        self.change_active(&item.id, |item| {
+            item.state = state;
+            if state == QueueState::Running {
+                item.note = None;
+            }
+        });
+        self.changed(&item.engagement_id);
+    }
+
+    fn change_active(&self, item_id: &str, change: impl FnOnce(&mut QueueItem)) {
+        if let Err(err) = self.storage.change_queue_item(item_id, &QueueState::ACTIVE, change) {
+            tracing::error!("could not save what a run is doing: {err}");
+        }
+    }
+
+    /// Follows what a run tells. Returns whether it should end.
+    fn heard(&self, item: &QueueItem, news: News) -> bool {
+        match news {
+            News::Requests(count) => {
+                self.change_active(&item.id, |item| item.requests = Some(count));
+                self.changed(&item.engagement_id);
+            }
+            News::Trouble(trouble) => {
+                let words = trouble.in_words();
+                tracing::info!("a run is held: its target gives {:?}", trouble.cause);
+                self.change_active(&item.id, |item| {
+                    item.troubles.push(trouble);
+                    item.note = Some(words);
+                });
+                self.with_running(item, |running| running.waits_for_target = true);
+            }
+            News::Back => {
+                self.change_active(&item.id, |item| {
+                    if let Some(trouble) = item.troubles.last_mut() {
+                        trouble.came_back = true;
+                    }
+                });
+                self.with_running(item, |running| running.waits_for_target = false);
+            }
+            // The agent can look into it, instead of waiting for someone to come back.
+            News::GaveUp => return item.asked_by == AskedBy::Agent,
+        }
+        false
+    }
+
     async fn run(&self, engagement: &Engagement, item: QueueItem, signal: watch::Receiver<Signal>) {
         let since = Instant::now();
+        let mut gave_up = false;
         let mut timed_out = false;
         let ran = match self.job(&item) {
             Ok(job) => {
-                let mut run =
-                    AssertUnwindSafe(self.runner.run(engagement, &item, job, signal)).catch_unwind();
+                let (tell, mut news) = mpsc::unbounded_channel();
+                let mut run = AssertUnwindSafe(self.runner.run(engagement, &item, job, signal, tell))
+                    .catch_unwind();
                 let limit = async {
                     match item.stop_after_seconds {
                         Some(seconds) => tokio::time::sleep(Duration::from_secs(seconds)).await,
                         None => std::future::pending().await,
                     }
                 };
-                let first = tokio::select! {
-                    ran = &mut run => Some(ran),
-                    () = limit => None,
+                tokio::pin!(limit);
+                let first = loop {
+                    tokio::select! {
+                        ran = &mut run => break Some(ran),
+                        () = &mut limit => {
+                            timed_out = true;
+                            break None;
+                        }
+                        Some(news) = news.recv() => {
+                            if self.heard(&item, news) {
+                                gave_up = true;
+                                break None;
+                            }
+                        }
+                    }
                 };
                 let ran = match first {
                     Some(ran) => ran,
                     None => {
-                        timed_out = true;
                         if let Some(running) = locked(&self.slots)
                             .get(&engagement.id)
                             .and_then(|slot| slot.running.as_ref())
@@ -863,6 +992,18 @@ impl Queue {
                         run.await
                     }
                 };
+                // What it told while it was ending.
+                while let Ok(news) = news.try_recv() {
+                    match news {
+                        News::Requests(count) => {
+                            self.change_active(&item.id, |item| item.requests = Some(count));
+                        }
+                        News::Trouble(trouble) => {
+                            self.change_active(&item.id, |item| item.troubles.push(trouble));
+                        }
+                        News::Back | News::GaveUp => {}
+                    }
+                }
                 ran.unwrap_or_else(|_| Ran {
                     broke_off: Some("Something went wrong in Rift.".into()),
                     ..Ran::default()
@@ -876,8 +1017,9 @@ impl Queue {
         };
         let running = self.take_running(&engagement.id);
         let how = How {
-            stopped: timed_out || running.as_ref().is_some_and(|r| r.stop_requested),
+            stopped: timed_out || gave_up || running.as_ref().is_some_and(|r| r.stop_requested),
             timed_out,
+            gave_up,
             scope_changed: running.as_ref().is_some_and(|r| r.scope_changed),
             took: since.elapsed(),
         };
@@ -909,9 +1051,15 @@ impl Queue {
             env.push((LOGIN_HEADER_VAR.to_string(), header));
             self.audit(item, AuditOutcome::SecretAccessed, Some(&login.label));
         }
+        let tool = item.tool_id.as_deref().and_then(|id| self.skills.get(id));
         Ok(Job {
             command: item.command.clone(),
             env,
+            usage: SlotUse {
+                watched: true,
+                patience_secs: tool.map(|_| TOOL_PATIENCE_SECS),
+                looks_at_certificates: tool.is_some_and(|tool| tool.looks_at_certificates),
+            },
         })
     }
 
@@ -955,7 +1103,7 @@ impl Queue {
         let now = (self.clock)();
         let saved = self.storage.change_queue_item(
             &item.id,
-            &[QueueState::Running, QueueState::HeldByHours],
+            &QueueState::ACTIVE,
             |item| {
                 item.state = state;
                 item.note = note;
@@ -991,6 +1139,8 @@ impl Queue {
         if how.timed_out {
             let limit = item.stop_after_seconds.unwrap_or_default();
             notes.push(format!("It was stopped after {limit} s, as asked."));
+        } else if how.gave_up {
+            // What the user or the agent needs to know is in the last of them.
         } else if how.stopped {
             notes.push("You stopped it.".into());
         }
@@ -1000,7 +1150,36 @@ impl Queue {
         if !ran.results_complete && ran.broke_off.is_none() {
             notes.push("Its results were too large to read completely.".into());
         }
-        let ended_early = how.stopped || how.scope_changed || !ran.results_complete;
+        // What it noticed on the way was saved while it ran.
+        let troubles = self.storage.get_queue_item(&item.id).map(|item| item.troubles);
+        let troubles = troubles.unwrap_or_default();
+        if let Some(trouble) = troubles.last() {
+            notes.push(if how.gave_up {
+                trouble.in_words()
+            } else {
+                "Its target didn't answer for a while, so some of it may be missing.".into()
+            });
+        }
+        if ran.unanswered > 0 {
+            notes.push(format!("{} got no answer.", plural(ran.unanswered as usize, "request")));
+        }
+        if ran.unreadable > 0 {
+            notes.push(format!(
+                "{} not sent, because Rift can only pass on what it can read. HTTP lists {}.",
+                if ran.unreadable == 1 {
+                    "1 request was".into()
+                } else {
+                    format!("{} requests were", ran.unreadable)
+                },
+                if ran.unreadable == 1 { "it" } else { "them" }
+            ));
+        }
+        // Why what it says about ports can't be trusted.
+        notes.extend(item.warning.clone());
+        let ended_early = how.stopped
+            || how.scope_changed
+            || !ran.results_complete
+            || !troubles.is_empty();
         let took = lasted(how.took);
         let ended = match ran.exit_code {
             Some(code) => format!("exit code {code}"),
@@ -1020,6 +1199,14 @@ impl Queue {
                     shown,
                     ended_early || ran.broke_off.is_some(),
                 );
+                let mut reading = reading;
+                // Without a single answer, finding nothing says nothing.
+                if reading.outcome == RunOutcome::NothingFound
+                    && ran.answered == 0
+                    && ran.unanswered > 0
+                {
+                    reading.outcome = RunOutcome::CouldntCheck;
+                }
                 let (new, known) = self.keep(&item.engagement_id, &reading.assets);
                 let found = found_line(&new, known);
                 let headline = match reading.outcome {
@@ -1149,20 +1336,16 @@ impl Queue {
                 if !open && !running.held {
                     running.held = true;
                     running.resume_when_open = false;
-                    let _ = running.signal.send(Signal::Hold);
-                    Some((running.item_id.clone(), QueueState::Running, QueueState::HeldByHours))
+                    Some((running.item_id.clone(), running.follow()))
                 } else if open && running.held && running.resume_when_open {
                     running.held = false;
-                    let _ = running.signal.send(Signal::Run);
-                    Some((running.item_id.clone(), QueueState::HeldByHours, QueueState::Running))
+                    Some((running.item_id.clone(), running.follow()))
                 } else {
                     None
                 }
             };
-            if let Some((item_id, from, to)) = change {
-                let _ = self
-                    .storage
-                    .change_queue_item(&item_id, &[from], |item| item.state = to);
+            if let Some((item_id, state)) = change {
+                self.change_active(&item_id, |item| item.state = state);
                 self.changed(&engagement_id);
             }
         }
@@ -1261,6 +1444,8 @@ impl Queue {
 struct How {
     stopped: bool,
     timed_out: bool,
+    /// Its target didn't come back.
+    gave_up: bool,
     scope_changed: bool,
     took: Duration,
 }
@@ -1320,6 +1505,17 @@ fn plainly_written(command: &str) -> Result<(), String> {
         return Err("This command contains invisible characters. Write it without them.".into());
     }
     Ok(())
+}
+
+const FALSE_PORTS: &str = "This looks like it tries ports. In a command every port looks open, \
+     because Rift's Gateway accepts each connection first. The Nmap tool tells them apart.";
+
+/// Whether a command uses a program that is there to find open ports.
+fn tries_ports(command: &str) -> bool {
+    let finders = ["nmap", "nc", "ncat", "netcat", "masscan", "rustscan", "naabu", "zmap"];
+    command
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '`'))
+        .any(|word| finders.contains(&word.rsplit('/').next().unwrap_or(word)))
 }
 
 /// Why a command may not run: something in it is outside the scope.

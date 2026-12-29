@@ -1056,6 +1056,29 @@ summary:focus-visible,
   font-size: 12.5px;
 }
 
+.queue-held {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px 34px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.queue-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.queue-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 /* What the agent runs, in Chat */
 .run-line {
   display: flex;
@@ -1420,8 +1443,8 @@ summary:focus-visible,
   color: var(--warn);
 }
 
-/* Shared Terminal */
-.terminal-pane {
+/* Side pane: the Shared Terminal and HTTP */
+.side-pane {
   width: clamp(360px, 35vw, 476px);
   flex: none;
   display: flex;
@@ -1431,11 +1454,66 @@ summary:focus-visible,
   min-height: 0;
 }
 
-.terminal-pane.wide {
+.side-pane.wide {
   width: clamp(460px, 50vw, 760px);
 }
 
-.terminal-pane.closed {
+.side-pane.closed {
+  display: none;
+}
+
+.side-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--bg-0);
+  border-bottom: 1px solid var(--line-1);
+  flex: none;
+}
+
+/* In full width the pane takes the place of the page. Questions to the user stay above it. */
+.body-row.pane-full {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.pane-full .sidebar {
+  grid-row: 1 / 3;
+}
+
+.pane-full .center,
+.pane-full .side-pane {
+  grid-column: 2;
+}
+
+.pane-full .center > :not(.perm-dock-wrap, .hours-banner) {
+  display: none;
+}
+
+.pane-full .perm-dock-wrap {
+  padding-bottom: 12px;
+}
+
+.pane-full .hours-banner {
+  margin-bottom: 12px;
+}
+
+.side-pane.full {
+  width: auto;
+  border-left: 0;
+}
+
+.term-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.term-view.hidden {
   display: none;
 }
 
@@ -1540,7 +1618,7 @@ summary:focus-visible,
   white-space: nowrap;
 }
 
-.terminal-pane > .notice {
+.term-view > .notice {
   margin: 0 8px 6px;
   flex: none;
 }
@@ -2360,6 +2438,528 @@ button.at-row:not(:disabled):hover {
   accent-color: var(--accent);
 }
 
+/* HTTP */
+.http,
+.http-main,
+.http-left,
+.http-list,
+.http-rows-wrap,
+.http-detail,
+.http-side,
+.http-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.http,
+.http-main,
+.http-list,
+.http-rows-wrap,
+.http-editor {
+  flex: 1;
+}
+
+.http-left {
+  flex: 0 0 40%;
+}
+
+.http-left.alone {
+  flex: 1;
+}
+
+.http-detail {
+  flex: 1;
+  border-top: 1px solid var(--line-1);
+}
+
+.http-main.beside {
+  flex-direction: row;
+}
+
+.beside > .http-left {
+  flex-basis: 42%;
+}
+
+.beside > .http-left.alone {
+  flex-basis: 0;
+}
+
+.beside > .http-detail {
+  border-top: 0;
+  border-left: 1px solid var(--line-1);
+}
+
+.http-gap {
+  flex: 1;
+}
+
+.http-keeping {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 8px 2px 14px;
+  font-size: 12px;
+  color: var(--ink-2);
+  flex: none;
+}
+
+.http-filter {
+  flex: none;
+  padding: 8px 8px 0 14px;
+}
+
+.http-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.http-filter-row .field-in {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.http-filter-row .c-meta-text {
+  max-width: 130px;
+}
+
+.http-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  padding-top: 3px;
+}
+
+.http-words .link-btn {
+  font: 12px/1.4 var(--font-mono);
+}
+
+.http-count {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px 0 14px;
+  font-size: 12px;
+  color: var(--ink-3);
+  flex: none;
+}
+
+.http-notice {
+  margin: 0 10px 8px;
+  flex: none;
+}
+
+.http-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 460px;
+  padding: 8px 14px 14px;
+  overflow-y: auto;
+  color: var(--ink-2);
+}
+
+.http-empty p {
+  margin: 0;
+}
+
+.http-note {
+  margin: 0;
+  padding: 4px 14px;
+  font: 12px/1.5 var(--font-sans);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  flex: none;
+}
+
+.http-note.warn {
+  color: var(--warn);
+}
+
+.http-jump {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.http-jump:hover {
+  text-decoration: underline;
+}
+
+/* The list. ROW in HttpList.tsx has to match the height of a row. */
+.http-rows-wrap {
+  position: relative;
+}
+
+.http-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-anchor: none;
+}
+
+.http-rows:focus-visible,
+.http-text:focus-visible,
+.cmp:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.http-space {
+  overflow: hidden;
+}
+
+.hrow {
+  display: grid;
+  grid-template-columns: 14px 52px minmax(0, 0.8fr) minmax(0, 1.2fr) 34px 58px;
+  gap: 8px;
+  align-items: center;
+  height: 28px;
+  padding: 0 14px;
+  font: 12px/1.4 var(--font-mono);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.roomy .hrow {
+  grid-template-columns: 14px 62px 60px minmax(0, 1fr) minmax(0, 1.6fr) 34px 62px 68px;
+}
+
+.hrow > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hrow-head {
+  font: 12px/1.4 var(--font-sans);
+  color: var(--ink-3);
+  cursor: default;
+  flex: none;
+}
+
+.hrow:not(.hrow-head):hover {
+  background: var(--bg-hover);
+}
+
+.hrow.sel {
+  background: var(--bg-active);
+  color: var(--ink-1);
+}
+
+.http-rows:focus-visible .hrow.at {
+  text-decoration: underline;
+}
+
+.hrow-source {
+  display: inline-flex;
+  color: var(--ink-3);
+}
+
+.hrow-dim {
+  color: var(--ink-3);
+}
+
+.hrow > .hrow-ending {
+  grid-column: span 2;
+  font: 12px/1.4 var(--font-sans);
+  text-align: right;
+}
+
+.hrow-ending.blocked,
+.http-ending.blocked {
+  color: var(--red);
+}
+
+.http-new {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin: 0 auto;
+  z-index: 1;
+}
+
+.http-more {
+  min-height: 28px;
+  padding: 4px 14px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* One request and its answer */
+.http-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 8px 0 14px;
+  flex: none;
+}
+
+.http-top strong {
+  font-weight: 500;
+}
+
+.http-url {
+  flex: 1;
+  min-width: 0;
+  max-height: 54px;
+  overflow-y: auto;
+  font: 12px/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.http-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 0 14px 4px;
+  font-size: 12px;
+  color: var(--ink-3);
+  flex: none;
+}
+
+.http-run {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.http-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 14px 2px;
+  flex: none;
+}
+
+.http-sides {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.http-side {
+  flex: 1 1 0;
+}
+
+.http-side.off {
+  display: none;
+}
+
+.http-sides.both > .http-side + .http-side {
+  border-left: 1px solid var(--line-1);
+}
+
+.http-side-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 36px;
+  padding: 4px 8px 0 14px;
+  flex: none;
+}
+
+.http-side-head h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.http-meta {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.http-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  flex: none;
+}
+
+.http-next {
+  flex: 1;
+  min-width: 140px;
+}
+
+.http-ending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.http-text {
+  flex: 1;
+  min-height: 60px;
+  overflow: auto;
+  padding: 4px 14px 12px;
+  font: 12px/1.6 var(--font-mono);
+  color: var(--ink-1);
+  user-select: text;
+}
+
+.http-text .http-note {
+  padding: 6px 0;
+}
+
+.txt-head {
+  color: var(--ink-2);
+  padding-bottom: 1.6em;
+}
+
+.txt-block {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
+}
+
+/* Stands for a character that can't be seen */
+.ivc {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-radius: 3px;
+  padding: 0 3px;
+  margin: 0 1px;
+}
+
+.http-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 2px 14px 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+  flex: none;
+}
+
+.http-host {
+  flex: 1;
+  width: auto;
+  min-width: 120px;
+}
+
+.http-port {
+  width: 64px;
+}
+
+.http-edit {
+  width: 100%;
+  border: 0;
+  background: var(--bg-0);
+  resize: none;
+}
+
+.http-editor > .notice {
+  margin: 6px 10px 0;
+  flex: none;
+}
+
+.http-send {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  flex: none;
+}
+
+/* Two answers next to each other. Differences are underlined and have a sign, besides the color. */
+.cmp {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 14px 12px;
+  font: 12px/1.6 var(--font-mono);
+  user-select: text;
+}
+
+.cmp.wide .cmp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.cmp-side {
+  display: flex;
+  min-width: 0;
+}
+
+.cmp-head {
+  position: sticky;
+  top: -4px;
+  background: var(--bg-1);
+  padding: 2px 0 6px;
+}
+
+.cmp-head .cmp-side {
+  align-items: center;
+  gap: 4px;
+  font: 12px/1.5 var(--font-sans);
+  color: var(--ink-3);
+}
+
+.cmp-sign {
+  flex: none;
+  width: 16px;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.cmp-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cmp mark {
+  background: var(--accent-bg);
+  color: var(--ink-1);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Below each other, an equal line is only needed once. */
+.cmp:not(.wide) .cmp-row.same > .cmp-side + .cmp-side,
+.cmp:not(.wide) .cmp-side.none {
+  display: none;
+}
+
+.cmp-fold {
+  display: block;
+  margin: 2px 0 2px 12px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* ===== Motion =====
    Things that move, open or change state show how they got there. Page switches stay instant.
    Under 220 ms, transform and clip only, and off for people who ask their system for less motion. */
@@ -2383,6 +2983,7 @@ button.at-row:not(:disabled):hover {
 .tl-item,
 .at-row,
 .term-tab,
+.hrow,
 .setting-row,
 .drow,
 .field-select {
@@ -2436,6 +3037,11 @@ form.inline-form,
 .tl-content,
 .next-msg,
 .plan-note.editing,
+.queue-held,
+.http-words,
+.http-keeping,
+.http-detail,
+.http-state,
 .notice {
   animation: unroll var(--move) var(--ease-out);
 }
@@ -2462,12 +3068,20 @@ form.inline-form.closing {
   transition: width var(--move) var(--ease-out);
 }
 
-.terminal-pane {
+.side-pane {
   transition: width var(--move) var(--ease-out);
 }
 
-.terminal-pane.slides {
+.side-pane.slides {
   animation: slide-in-right var(--move) var(--ease-out);
+}
+
+.side-pane.full {
+  animation: widen var(--move) var(--ease-out);
+}
+
+.http-new {
+  animation: drop-in var(--move) var(--ease-out);
 }
 
 .drawer-panel {
@@ -2530,6 +3144,12 @@ form.inline-form.closing {
 @keyframes slide-in-right {
   from {
     transform: translateX(100%);
+  }
+}
+
+@keyframes widen {
+  from {
+    clip-path: inset(0 0 0 50%);
   }
 }
 

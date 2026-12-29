@@ -22,8 +22,14 @@ ipnet.workspace = true
 chrono.workspace = true
 portable-pty.workspace = true
 alacritty_terminal.workspace = true
+httparse.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 sha2.workspace = true
 hex.workspace = true
 libc.workspace = true
+socket2.workspace = true
+openssl.workspace = true
+tokio-openssl.workspace = true

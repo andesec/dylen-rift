@@ -26,6 +26,7 @@ use crate::pty::osc::{
     MAX_BLOCK_CAPTURE_BYTES, OscMarker, OscScanner, strip_ansi_lossy,
 };
 use crate::run::write_frame;
+use crate::gateway::{environment, group_of};
 use crate::workspace::{
     ensure_engagement_workspace, validate_slug,
 };
@@ -158,12 +159,12 @@ PS1='\[\033[36m\]rift\[\033[0m\]:\[\033[34m\]\w\[\033[0m\]\$ '
 }
 
 #[cfg(target_os = "linux")]
-fn build_shell_command(workspace_dir: &str, username: &str, uid: u32) -> CommandBuilder {
+fn build_shell_command(workspace_dir: &str, username: &str, uid: u32, group: u32) -> CommandBuilder {
     let rcfile = format!("{workspace_dir}/.rift_bashrc");
     let mut cmd = if std::path::Path::new("/usr/bin/setpriv").exists() {
         let mut c = CommandBuilder::new("/usr/bin/setpriv");
         c.arg(format!("--reuid={uid}"));
-        c.arg(format!("--regid={uid}"));
+        c.arg(format!("--regid={group}"));
         c.arg("--clear-groups");
         c.arg("--no-new-privs");
         c.arg("--");
@@ -190,7 +191,12 @@ fn build_shell_command(workspace_dir: &str, username: &str, uid: u32) -> Command
 }
 
 #[cfg(not(target_os = "linux"))]
-fn build_shell_command(workspace_dir: &str, _username: &str, _uid: u32) -> CommandBuilder {
+fn build_shell_command(
+    workspace_dir: &str,
+    _username: &str,
+    _uid: u32,
+    _group: u32,
+) -> CommandBuilder {
     let mut cmd = CommandBuilder::new("/bin/bash");
     cmd.arg("-i");
     cmd.cwd(workspace_dir);
@@ -229,7 +235,7 @@ fn foreground_differs_from_shell(master_fd: Option<i32>, shell_pid: Option<u32>)
 
 /// Runs a dedicated, length-prefixed binary PTY session attached to `bollard` stdio.
 /// Emits `0x01` + raw coalesced bytes (~16ms window) and `0x02` + UTF-8 JSON `PtyEvent`.
-pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Result<()> {
+pub async fn run_pty_session(slug: &str, slot: u8, cols: u16, rows: u16) -> std::io::Result<()> {
     validate_slug(slug).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
 
     let ws_info = ensure_engagement_workspace(slug)
@@ -255,7 +261,12 @@ pub async fn run_pty_session(slug: &str, cols: u16, rows: u16) -> std::io::Resul
         })
         .map_err(|e| std::io::Error::other(format!("openpty failed: {e}")))?;
 
-    let cmd = build_shell_command(&ws_info.workspace_dir, &ws_info.username, ws_info.uid);
+    let group = group_of(slot, ws_info.uid);
+    let mut cmd =
+        build_shell_command(&ws_info.workspace_dir, &ws_info.username, ws_info.uid, group);
+    for (name, value) in environment(slug, slot) {
+        cmd.env(name, value);
+    }
     let mut child = pair
         .slave
         .spawn_command(cmd)

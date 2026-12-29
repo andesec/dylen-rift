@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::CapabilityTier;
+use crate::{CapabilityTier, Trouble};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +20,8 @@ pub enum QueueState {
     Running,
     /// Testing hours ended while it ran. It is stopped in its tracks, not ended.
     HeldByHours,
+    /// Its target stopped answering. It is stopped in its tracks, not ended.
+    HeldByTarget,
     Finished,
     Failed,
     Stopped,
@@ -34,9 +36,16 @@ impl QueueState {
     pub fn is_over(self) -> bool {
         !matches!(
             self,
-            Self::NeedsApproval | Self::Waiting | Self::Running | Self::HeldByHours
+            Self::NeedsApproval
+                | Self::Waiting
+                | Self::Running
+                | Self::HeldByHours
+                | Self::HeldByTarget
         )
     }
+
+    /// Started and not over.
+    pub const ACTIVE: [Self; 3] = [Self::Running, Self::HeldByHours, Self::HeldByTarget];
 }
 
 /// What a finished run says about the target. "Nothing found" and "couldn't check" are different
@@ -100,6 +109,12 @@ pub struct QueueItem {
     /// Why it is in this state, in the user's words.
     pub note: Option<String>,
     pub result: Option<RunResult>,
+    /// Requests it has sent so far. `None` before the first.
+    #[serde(default)]
+    pub requests: Option<u64>,
+    /// When its target stopped answering, and why.
+    #[serde(default)]
+    pub troubles: Vec<Trouble>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,

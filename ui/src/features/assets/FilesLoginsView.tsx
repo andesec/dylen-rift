@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowClockwise,
+  ArrowsLeftRight,
   Check,
   Copy,
   Eye,
@@ -17,6 +18,7 @@ import { Segmented } from "../../components/Segmented";
 import { ShortSecretHint } from "../../components/ShortSecretHint";
 import { useSlidingMark } from "../../lib/useSlidingMark";
 import { api, toUserError } from "../../lib/api";
+import { filterForAsset } from "../../lib/webFormat";
 import type {
   Asset,
   AssetCounts,
@@ -38,6 +40,8 @@ interface FilesLoginsViewProps {
   engagement: Engagement;
   containerRunning: boolean;
   refreshToken: number;
+  /** Opens HTTP with this filter. */
+  onShowRequests: (filter: string) => void;
 }
 
 type ActiveTab = "credentials" | "files" | "hosts";
@@ -52,6 +56,10 @@ function formatAssetSummary(rawJson: string): string {
     if (typeof parsed.product === "string" && parsed.product) parts.push(parsed.product);
     if (typeof parsed.service === "string" && parsed.service) parts.push(parsed.service);
     if (typeof parsed.webserver === "string" && parsed.webserver) parts.push(parsed.webserver);
+    if (typeof parsed.encryption === "string" && parsed.encryption) parts.push(parsed.encryption);
+    if (typeof parsed.encryption_problem === "string" && parsed.encryption_problem) {
+      parts.push(parsed.encryption_problem);
+    }
     if (typeof parsed.severity === "string" && parsed.severity) parts.push(`Severity: ${parsed.severity}`);
     if (typeof parsed.summary === "string" && parsed.summary) parts.push(parsed.summary);
     if (typeof parsed.source === "string" && parsed.source) parts.push(`Source: ${parsed.source}`);
@@ -79,6 +87,7 @@ export function FilesLoginsView({
   engagement,
   containerRunning,
   refreshToken,
+  onShowRequests,
 }: FilesLoginsViewProps) {
   const [tab, setTab] = useState<ActiveTab>("credentials");
   const [counts, setCounts] = useState<AssetCounts>({
@@ -532,13 +541,23 @@ export function FilesLoginsView({
                     <div className="drow-name mono-name">{asset.name}</div>
                     <div className="drow-sub">{formatAssetSummary(asset.metadataJson)}</div>
                   </div>
-                  <span className="tag">
-                    {asset.kind === "host"
-                      ? "Host"
-                      : asset.kind === "endpoint"
-                        ? "Endpoint"
-                        : "Service"}
-                  </span>
+                  <div className="row-acts">
+                    <span className="tag">
+                      {asset.kind === "host"
+                        ? "Host"
+                        : asset.kind === "endpoint"
+                          ? "Endpoint"
+                          : "Service"}
+                    </span>
+                    {asset.kind !== "service" && (
+                      <IconButton
+                        label={`Show requests to ${asset.name}`}
+                        onClick={() => onShowRequests(filterForAsset(asset.name))}
+                      >
+                        <ArrowsLeftRight size={16} />
+                      </IconButton>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

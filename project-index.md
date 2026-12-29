@@ -12,7 +12,7 @@ Repository locator mapping workspace crates, sidecar modules, tool playbooks, co
 | `core-storage` | `crates/core-storage/` | Embedded SQLite (`rusqlite`, WAL mode, `foreign_keys = ON`), idempotent versioned schema (`migrations.rs`), atomic CRUD, FTS5 asset search, and content-addressed artifact paths. |
 | `core-security` | `crates/core-security/` | Hard deterministic safety spine: fail-closed `ScopeEnforcer` (anti-DNS-rebinding, exclusions), `PermissionGate` (what may run without asking, Destructive-Action Ceiling), `EncryptedVault` (ChaCha20-Poly1305 + OS keychain master key / fallback), `BaseSecretScrubber` for logs and transcripts, and `OutboundScrubber` (stable stand-ins for everything a model reads). |
 | `core-skills` | `crates/core-skills/` | Modular `skills/` manifest/playbook loader (`SkillRegistry`), command builder with checked options, target extractor, result files read into assets (`parsers.rs`) and what a run means (`reading.rs`), OpenAPI 3.0/3.1 JSON+YAML importer, and preset checklist templates. |
-| `rift-runner` | `crates/rift-runner/` | Linux container sidecar daemon (`init`, `serve-stdio` RPC, `pty-session` shells, `run-command` for one tool run in `run.rs`): per-engagement POSIX UID (`0711`/`0700`) workspaces, RFC 1035 scoped UDP DNS forwarder, `nftables` egress firewall that follows testing hours & self-test, `portable-pty` + `alacritty_terminal` shadow grid + `OSC 133`/`OSC 7` command block scanner, and tool version probes. |
+| `rift-runner` | `crates/rift-runner/` | Linux container sidecar daemon (`init`, `serve-stdio` RPC, `pty-session` shells, `run-command` for one tool run in `run.rs`): per-engagement POSIX UID (`0711`/`0700`) workspaces, RFC 1035 scoped UDP DNS forwarder, `nftables` egress firewall that follows testing hours & self-test, `portable-pty` + `alacritty_terminal` shadow grid + `OSC 133`/`OSC 7` command block scanner, and tool version probes. The Gateway is in `gateway/`: web requests (`http.rs`), encryption (`tls.rs`), targets that stop answering (`health.rs`), ports (`ports.rs`, with `find_ports.rs` for Nmap) and requests from the editor (`exact.rs`). |
 | `app-tauri` | `crates/app-tauri/` | Tauri v2 desktop backend: `AppState`, raw binary `Channel<InvokeResponseBody>` streaming (`ipc_stream.rs`), cross-platform Docker/Podman discovery & `LocalContainerBackend`, isolated OWASP Juice Shop Practice Lab orchestration, and typed IPC commands under `src/commands/`. |
 
 ### `crates/app-tauri/src/commands/`
@@ -27,6 +27,7 @@ Repository locator mapping workspace crates, sidecar modules, tool playbooks, co
 - `labs.rs` — Dedicated OWASP Juice Shop Practice Lab launch, reset, metadata, and strict localhost browser launcher.
 - `tools.rs` — Tool inventory & container binary version checks, playbook lookup, putting a tool into the Queue.
 - `plan.rs` — Living Plan & Checklist CRUD, notes, and 1-click scoped tool execution.
+- `web.rs` — HTTP: listing, reading, comparing and clearing traffic. `send.rs` — sending what was written in the editor. `../web.rs` — keeps what passes the Gateway. `../runtime/gateway.rs` — the core's end of the Gateway, and who uses which of its doors.
 - `../runs.rs` — Carries out what the Queue starts and shows it in the Runs tab. `../alerts.rs` — desktop alerts.
 - `assets.rs` — Asset inventory/counts, isolated `0600` workspace uploads over runner RPC, and OpenAPI 3.0/3.1 import.
 
@@ -51,6 +52,7 @@ Each folder contains `skill.toml` (tier, target kind, arguments, options with th
 - `crates/app-tauri/tests/live_container.rs` — Tries container, firewall, tools and testing hours for real, on a lab of its own. Only runs when asked for.
 
 ## User guides (`docs/guides/`)
+- `http.md` — Reading, changing, sending and comparing requests, and what the Gateway means for programs.
 - `agent-and-queue.md` — What the agent does and asks, the Queue, pausing, testing hours, results and logins.
 - `chat.md` — Asking, attaching, what a cloud model sees, long chats, and cost.
 - `ai-connections.md` — Adding connections, where models run, waiting for limits, moved servers, and keys.

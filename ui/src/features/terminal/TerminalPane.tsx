@@ -4,10 +4,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import {
-  ArrowsInSimple,
-  ArrowsOutSimple,
   ClockCounterClockwise,
   CircleNotch,
+  Pause,
   PlugsConnected,
   Plus,
   Prohibit,
@@ -44,12 +43,12 @@ export interface TerminalPaneHandle {
 interface TerminalPaneProps {
   engagementId: string;
   containerRunning: boolean;
+  /** Whether it is on screen. It stays mounted when it isn't. */
   isOpen: boolean;
   /** Changes whenever the theme, light/dark or Monochrome does. */
   themeKey: string;
   queue: QueueView | null;
   onBlockFinished: () => void;
-  onClose: () => void;
 }
 
 /** The terminal uses the same colors as the rest of the window, read from the active theme. */
@@ -98,24 +97,18 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       themeKey,
       queue,
       onBlockFinished,
-      onClose,
     },
     ref,
   ) {
     const [tabs, setTabs] = useState<TabEntry[]>([]);
     const [activeTabId, setActiveTabId] = useState<string>(RUNS);
     const [viewMode, setViewMode] = useState<"live" | "history">("live");
-    const [wide, setWide] = useState(false);
-    // Slides in when opened, but not when switching to an engagement with it already open.
-    const [slides, setSlides] = useState(!isOpen);
-    useEffect(() => {
-      if (!isOpen) setSlides(true);
-    }, [isOpen]);
     const [opening, setOpening] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [historyBlocks, setHistoryBlocks] = useState<TerminalCommandBlock[]>([]);
     const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
 
+    const bodyRef = useRef<HTMLDivElement | null>(null);
     const mountRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const instancesRef = useRef<
       Record<
@@ -268,14 +261,22 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     }, [engagementId, fitActive, isOpen, newTerm]);
     useEffect(() => () => detachRef.current?.(), []);
 
-    // Refit when the pane opens, its tab changes, or the window resizes. The wide toggle
-    // animates, so that one refits when the pane reaches its new width (onTransitionEnd).
+    // Refit when it is shown, its tab changes, or its size does: the pane can get wider, take the
+    // full width, or move with the sidebar. A size that is still changing is waited out, so
+    // programs in the shell aren't told every step of an animation.
     useEffect(() => {
       const raf = requestAnimationFrame(fitActive);
-      window.addEventListener("resize", fitActive);
+      const body = bodyRef.current;
+      let settled = 0;
+      const observer = new ResizeObserver(() => {
+        window.clearTimeout(settled);
+        settled = window.setTimeout(fitActive, 60);
+      });
+      if (body) observer.observe(body);
       return () => {
         cancelAnimationFrame(raf);
-        window.removeEventListener("resize", fitActive);
+        window.clearTimeout(settled);
+        observer.disconnect();
       };
     }, [fitActive]);
 
@@ -448,13 +449,11 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     const now = useNow(isOpen && activeTabId === RUNS && running !== null);
 
     return (
-      <aside
-        className={`terminal-pane ${wide ? "wide" : ""} ${slides ? "slides" : ""} ${isOpen ? "" : "closed"}`}
+      <div
+        className={`term-view ${isOpen ? "" : "hidden"}`}
+        role="region"
         aria-label="Shared Terminal"
         aria-hidden={!isOpen}
-        onTransitionEnd={(e) => {
-          if (e.target === e.currentTarget && e.propertyName === "width") fitActive();
-        }}
       >
         <div className="term-header">
           <div className="term-tabs">
@@ -521,15 +520,6 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             >
               <ClockCounterClockwise size={15} />
             </IconButton>
-            <IconButton
-              label={wide ? "Make terminal narrower" : "Make terminal wider"}
-              onClick={() => setWide((v) => !v)}
-            >
-              {wide ? <ArrowsInSimple size={15} /> : <ArrowsOutSimple size={15} />}
-            </IconButton>
-            <IconButton label="Hide Shared Terminal" onClick={onClose}>
-              <X size={15} />
-            </IconButton>
           </div>
         </div>
 
@@ -537,9 +527,15 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           <div className="term-status-bar">
             <div className="term-status-left">
               <span className="term-state">
-                {running ? <CircleNotch size={13} className="spin" /> : <Wrench size={13} />}
+                {!running ? (
+                  <Wrench size={13} />
+                ) : running.state === "running" ? (
+                  <CircleNotch size={13} className="spin" />
+                ) : (
+                  <Pause size={13} />
+                )}
                 {running
-                  ? `${running.askedBy === "agent" ? "Agent" : "You"} · ${elapsed(running.startedAt ?? running.createdAt, now)}`
+                  ? `${running.askedBy === "agent" ? "Agent" : "You"} · ${running.state === "running" ? elapsed(running.startedAt ?? running.createdAt, now) : "On hold"}`
                   : "Nothing is running"}
               </span>
               {running && <span className="term-cwd">{running.title}</span>}
@@ -597,7 +593,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           </div>
         )}
 
-        <div className="term-body">
+        <div ref={bodyRef} className="term-body">
           <div
             className={`term-surface ${viewMode === "live" && activeTabId === RUNS ? "" : "hidden"}`}
             ref={(node) => {
@@ -656,7 +652,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             </div>
           )}
         </div>
-      </aside>
+      </div>
     );
   },
 );

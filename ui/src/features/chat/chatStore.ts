@@ -265,6 +265,15 @@ export function setDraft(place: string, patch: Partial<Draft>): void {
   set({ drafts: { ...state.drafts, [place]: { ...draftOf(state, place), ...patch } } });
 }
 
+/** Writes a message into the message box of the open chat, after what is there. Doesn't send it. */
+export async function prepareMessage(engagementId: string, text: string): Promise<void> {
+  if (state.open[engagementId] === undefined) await loadThreads(engagementId);
+  const place = placeOf(engagementId, state.open[engagementId] ?? null);
+  const written = draftOf(state, place).text.trimEnd();
+  if (written.includes(text)) return;
+  setDraft(place, { text: written ? `${written}\n\n${text}` : text });
+}
+
 /** Attaches something to a draft as it is now, also after an upload that took a while. */
 export function attachMention(place: string, option: DraftMention): void {
   const { mentions } = draftOf(state, place);

@@ -53,6 +53,16 @@ pub fn pause_agent(
     state.queue.pause_agent(&engagement_id, paused)
 }
 
+/// Goes on with a run although its target didn't answer.
+#[tauri::command]
+pub fn resume_held_by_target(
+    state: State<'_, AppState>,
+    item_id: String,
+    dont_hold_again: bool,
+) -> Result<(), String> {
+    state.queue.resume_held_by_target(&item_id, dont_hold_again)
+}
+
 #[tauri::command]
 pub fn resume_held_run(state: State<'_, AppState>, engagement_id: String) {
     state.queue.resume_held(&engagement_id);

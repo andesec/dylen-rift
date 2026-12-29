@@ -44,6 +44,7 @@ struct ParsedTarget {
     host: String,
     ip: Option<IpAddr>,
     port: Option<u16>,
+    /// As it was written, without the query. `path_readings` says what a server may make of it.
     path: Option<String>,
 }
 
@@ -235,6 +236,107 @@ impl ScopeEnforcer {
             && !policy.excluded_targets.iter().any(|raw| matches(raw, true))
     }
 
+    /// The exclusion a path falls under, however it is written.
+    pub fn excluded_path(policy: &ScopePolicy, path: &str) -> Option<String> {
+        policy
+            .excluded_targets
+            .iter()
+            .map(|rule| rule.trim())
+            .find(|rule| rule.starts_with('/') && path_matches_exclusion(rule, path))
+            .map(str::to_string)
+    }
+
+    /// Checks one web request to a named host. Public lookup sites can be asked, too. Without a path
+    /// it says whether anything may be asked there.
+    pub fn check_request(policy: &ScopePolicy, host: &str, port: u16, path: &str) -> ScopeDecision {
+        let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+        let url = format!("http://{host}:{port}{path}");
+        let decision = Self::check_target(policy, &url);
+        if decision.allowed || !matches!(port, 80 | 443) {
+            return decision;
+        }
+        let excluded = parse_target(&url).is_none_or(|target| {
+            policy.excluded_targets.iter().any(|raw| {
+                parse_rule(raw.trim(), true).is_none_or(|rule| rule_matches_target(&rule, &target))
+            })
+        });
+        if !excluded && is_lookup_site(policy, &host) {
+            return ScopeDecision::allow(format!("'{host}' is a public lookup site"));
+        }
+        decision
+    }
+
+    /// Checks whether a port of a host may be tried, at the address it has. Being reachable isn't
+    /// enough: the scope has to name the host itself.
+    pub fn check_port(policy: &ScopePolicy, host: &str, ip: IpAddr, port: u16) -> ScopeDecision {
+        let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+        let named = Self::check_target(policy, &format!("{host}:{port}"));
+        if named.allowed {
+            Self::check_resolved_ip(policy, ip, Some(port))
+        } else {
+            named
+        }
+    }
+
+    /// Checks a connection made to a bare address. The firewall let it through because the address
+    /// is in scope or belongs to a name that is; which name isn't known here.
+    pub fn check_connection(policy: &ScopePolicy, ip: IpAddr, port: u16) -> ScopeDecision {
+        let resolved = Self::check_resolved_ip(policy, ip, Some(port));
+        if !resolved.allowed {
+            return resolved;
+        }
+        let ip = canonicalize_ip(ip);
+        let covers = |raw: &String| match parse_rule(raw.trim(), false) {
+            Some(TargetRule::ExactDomain(_) | TargetRule::WildcardDomain(_)) => true,
+            Some(TargetRule::ExactHostPort(_, wanted)) => wanted == port,
+            Some(TargetRule::PathPrefix(_)) | None => false,
+            Some(rule) => rule_matches_ip(&rule, ip, Some(port)),
+        };
+        // Public lookup sites are only there to be asked over the web.
+        let covered = policy.allowed_targets.iter().any(covers)
+            || (matches!(port, 80 | 443) && policy.passive_recon_allowlist.iter().any(covers));
+        if covered {
+            ScopeDecision::allow(format!("{ip} may be reached on port {port}"))
+        } else {
+            ScopeDecision::deny(format!("{ip} on port {port} is outside allowed targets"))
+        }
+    }
+
+    /// Whether the scope names this host, as a target or as a public lookup site.
+    pub fn knows_host(policy: &ScopePolicy, host: &str) -> bool {
+        Self::check_dns_host(policy, host) || is_lookup_site(policy, host)
+    }
+
+    /// Checks the name a request asks for. Many sites can share one address, and the name decides
+    /// which of them answers, so an address in scope isn't enough. `connected` is the host the
+    /// connection was made to.
+    pub fn check_host_name(policy: &ScopePolicy, name: &str, connected: &str) -> ScopeDecision {
+        let (Some(asked), Some(connected)) = (parse_target(name), parse_target(connected)) else {
+            return ScopeDecision::deny(format!("'{name}' isn't a host name Rift can check"));
+        };
+        let excluded = policy.excluded_targets.iter().any(|raw| {
+            parse_rule(raw.trim(), true).is_some_and(|rule| rule_matches_host_only(&rule, &asked))
+        });
+        if excluded {
+            return ScopeDecision::deny(format!("Host '{}' is excluded", asked.host));
+        }
+        // Set aside for testing and documentation, so no such name belongs to anyone.
+        let nobodys = ["test", "example", "invalid"]
+            .iter()
+            .any(|ending| asked.host.rsplit('.').next() == Some(*ending));
+        if asked.host == connected.host
+            || (asked.ip.is_some() && asked.ip == connected.ip)
+            || nobodys
+            || Self::knows_host(policy, &asked.host)
+        {
+            return ScopeDecision::allow(format!("'{}' may be asked for", asked.host));
+        }
+        ScopeDecision::deny(format!(
+            "Host '{}' is outside allowed targets, and could be someone else's site on the same server",
+            asked.host
+        ))
+    }
+
     /// Checks a domain name strictly for DNS resolution (no path or port component).
     /// Matches both bare domain rules and port-pinned `host:port` rules (port is enforced
     /// at the container firewall and pre-flight URL checks).
@@ -275,6 +377,14 @@ impl ScopeEnforcer {
         }
         ScopeDecision::deny(format!("Host '{}' is outside allowed targets", parsed.host))
     }
+}
+
+fn is_lookup_site(policy: &ScopePolicy, host: &str) -> bool {
+    parse_target(host).is_some_and(|target| {
+        policy.passive_recon_allowlist.iter().any(|raw| {
+            parse_rule(raw.trim(), false).is_some_and(|rule| rule_matches_host_only(&rule, &target))
+        })
+    })
 }
 
 pub fn is_restricted_ip(ip: IpAddr) -> bool {
@@ -319,45 +429,97 @@ fn is_restricted_v6(v6: Ipv6Addr) -> bool {
         || (seg0 & 0xffc0) == 0xfe80     // fe80::/10 Link-Local
 }
 
-/// Whether requests anywhere under `url` could reach a path the scope excludes. For scanners that
-/// choose their own paths, which nothing checks one by one.
-pub fn could_reach_excluded_path(policy: &ScopePolicy, url: &str) -> Option<String> {
-    let base = parse_target(url)?.path.unwrap_or_else(|| "/".into());
-    policy
-        .excluded_targets
-        .iter()
-        .map(|rule| rule.trim())
-        .find(|rule| {
-            rule.starts_with('/') && {
-                let excluded = normalize_path(rule.trim_end_matches('*'));
-                let under = |inner: &str, outer: &str| {
-                    outer == "/" || inner == outer || inner.starts_with(&format!("{outer}/"))
-                };
-                under(&excluded, &base) || under(&base, &excluded)
+/// Decoding a path more often than this only makes sense to hide something.
+const MAX_DECODES: usize = 8;
+
+/// Every way a server could read a path, because servers differ: `/%61dmin`, `/x/../admin`,
+/// `/admin;v=1`, `//Admin.` and `\\admin` can all lead to `/admin`. `None` when it is written in a
+/// way whose meaning can't be known, such as a broken or overlong encoding.
+fn path_readings(raw: &str) -> Option<Vec<String>> {
+    let mut path = raw.split(['?', '#']).next().unwrap_or(raw).to_string();
+    let mut readings = Vec::new();
+    for round in 0..=MAX_DECODES {
+        for follow_dots in [true, false] {
+            let reading = read_segments(&path, follow_dots);
+            if !readings.contains(&reading) {
+                readings.push(reading);
             }
-        })
-        .map(str::to_string)
+        }
+        let decoded = percent_decode(&path, round == 0)?;
+        if decoded == path {
+            return Some(readings);
+        }
+        path = decoded;
+    }
+    None
 }
 
-/// Normalizes a URL path (collapsing `//`, `.`, and `..` segments) so traversal tricks
-/// like `/admin/foo/../delete/1` cannot bypass `/admin/delete/*` exclusions.
-pub fn normalize_path(raw: &str) -> String {
-    let without_query = raw.split(&['?', '#'][..]).next().unwrap_or(raw);
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in without_query.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
+/// The one plain reading of a path the user wrote in a rule.
+fn plain_path(raw: &str) -> String {
+    read_segments(&fully_decoded(raw), true)
+}
+
+fn fully_decoded(raw: &str) -> String {
+    let mut path = raw.to_string();
+    while let Some(decoded) = percent_decode(&path, false).filter(|decoded| *decoded != path) {
+        path = decoded;
+    }
+    path
+}
+
+/// Undoes one layer of percent-encoding. `None` for a zero byte, an overlong character, the old
+/// `%u0061` form and, when `strict`, a `%` that encodes nothing.
+fn percent_decode(text: &str, strict: bool) -> Option<String> {
+    let bytes = text.as_bytes();
+    let hex = |at: usize| bytes.get(at).and_then(|byte| (*byte as char).to_digit(16));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'%' {
+            out.push(bytes[at]);
+            at += 1;
+        } else if let (Some(high), Some(low)) = (hex(at + 1), hex(at + 2)) {
+            let byte = (high * 16 + low) as u8;
+            if matches!(byte, 0 | 0xC0 | 0xC1) {
+                return None;
             }
-            s => stack.push(s),
+            out.push(byte);
+            at += 3;
+        } else if strict || matches!(bytes.get(at + 1), Some(b'u' | b'U')) {
+            return None;
+        } else {
+            out.push(b'%');
+            at += 1;
         }
     }
-    if stack.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", stack.join("/"))
+    // Older sites encode in Latin-1, where every byte is a character.
+    Some(String::from_utf8(out).unwrap_or_else(|err| {
+        err.into_bytes().into_iter().map(char::from).collect()
+    }))
+}
+
+/// A path as its folders, without what servers ignore: case, empty parts, `;` parameters, and the
+/// dots and spaces Windows drops at the end of a name. Not every server follows `..`.
+fn read_segments(path: &str, follow_dots: bool) -> String {
+    let path = path.to_lowercase().replace('\\', "/");
+    let mut stack: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        let segment = segment.split(';').next().unwrap_or_default().trim_end();
+        match segment {
+            "" | "." => {}
+            ".." if follow_dots => {
+                stack.pop();
+            }
+            ".." => stack.push(segment),
+            name => {
+                let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+                if !name.is_empty() {
+                    stack.push(name);
+                }
+            }
+        }
     }
+    format!("/{}", stack.join("/"))
 }
 
 fn parse_target(raw: &str) -> Option<ParsedTarget> {
@@ -385,12 +547,8 @@ fn parse_target(raw: &str) -> Option<ParsedTarget> {
     let (authority, path) = match rest.find(&['/', '?', '#'][..]) {
         Some(idx) => {
             let (a, p) = rest.split_at(idx);
-            let p_str = if p.starts_with('/') {
-                normalize_path(p)
-            } else {
-                "/".to_string()
-            };
-            (a, Some(p_str))
+            let path = p.split(['?', '#']).next().filter(|path| !path.is_empty());
+            (a, Some(path.unwrap_or("/").to_string()))
         }
         None => (rest, None),
     };
@@ -575,17 +733,41 @@ fn rule_explicitly_authorizes_ip_for_dns(rule: &TargetRule, ip: IpAddr) -> bool 
     }
 }
 
-fn path_matches_exclusion(pattern: &str, normalized_path: &str) -> bool {
-    if let Some(prefix) = pattern.strip_suffix("/*") {
-        let norm_prefix = normalize_path(prefix);
-        normalized_path == norm_prefix
-            || normalized_path.starts_with(&format!("{norm_prefix}/"))
-    } else if let Some(prefix) = pattern.strip_suffix('*') {
-        let norm_prefix = normalize_path(prefix);
-        normalized_path.starts_with(&norm_prefix)
+/// `*` stands for anything, and `/folder/*` includes the folder itself. A path that can't be read
+/// for certain counts as excluded.
+fn path_matches_exclusion(pattern: &str, raw_path: &str) -> bool {
+    let Some(readings) = path_readings(raw_path) else {
+        return true;
+    };
+    let folder = pattern.strip_suffix("/*").map(plain_path);
+    let mut pieces = pattern.split('*');
+    let start = plain_path(pieces.next().unwrap_or_default());
+    // Reading a piece drops the slash at its end, which `/a/*/b` needs.
+    let written = pattern.split('*').next().unwrap_or_default();
+    let start = if pattern.contains('*') && written.ends_with('/') && start != "/" {
+        format!("{start}/")
     } else {
-        normalized_path == normalize_path(pattern)
-    }
+        start
+    };
+    let rest: Vec<String> = pieces.map(|piece| fully_decoded(piece).to_lowercase()).collect();
+    readings.iter().any(|path| {
+        if folder.as_ref() == Some(path) {
+            return true;
+        }
+        let Some((last, middle)) = rest.split_last() else {
+            return *path == start;
+        };
+        let Some(mut left) = path.strip_prefix(start.as_str()) else {
+            return false;
+        };
+        for piece in middle {
+            let Some(at) = left.find(piece.as_str()) else {
+                return false;
+            };
+            left = &left[at + piece.len()..];
+        }
+        left.ends_with(last.trim_end_matches('/'))
+    })
 }
 
 #[cfg(test)]
@@ -699,11 +881,91 @@ mod tests {
     }
 
     #[test]
-    fn scanners_are_warned_about_excluded_paths() {
-        let policy = sample_policy();
-        let reach = |url| could_reach_excluded_path(&policy, url).is_some();
-        assert!(reach("https://api.staging.acme.test"));
-        assert!(reach("https://api.staging.acme.test/admin/"));
-        assert!(!reach("https://api.staging.acme.test/shop/index"));
+    fn an_excluded_path_is_found_however_it_is_written() {
+        let policy = ScopePolicy {
+            excluded_targets: vec![
+                "/admin/delete/*".into(),
+                "/logout".into(),
+                "/api/*/purge".into(),
+                "/caf%C3%A9".into(),
+                "/shop/*/%63lose".into(),
+            ],
+            ..sample_policy()
+        };
+        for path in [
+            "/admin/delete",
+            "/admin/delete/7",
+            "/%61dmin/delete/7",
+            "/%2561dmin/delete/7",
+            "/admin%2Fdelete%2F7",
+            "/admin%5cdelete/7",
+            "/Admin/DELETE/7",
+            "//admin///delete/7",
+            "/./admin/./delete/7",
+            "/shop/../admin/delete/7",
+            "/shop/%2e%2e/admin/delete/7",
+            "/shop/..;/admin/delete/7",
+            "/admin;v=1/delete;x/7",
+            "/admin/delete/../../shop",
+            "/admin./delete%20/7",
+            "/admin/delete/7?next=/shop",
+            // Nobody can say what these mean, so they don't pass.
+            "/%c0%afadmin/x",
+            "/%u0061dmin/delete/7",
+            "/shop%00.png",
+            "/shop%zz",
+            "/logout",
+            "/LogOut/",
+            "/logout?x=1",
+            "/api/v2/purge",
+            "/api/v2/users/purge/",
+            "/caf\u{e9}",
+            "/caf%c3%a9",
+            "/shop/7/close",
+        ] {
+            let url = format!("https://api.staging.acme.test{path}");
+            assert!(!ScopeEnforcer::check_target(&policy, &url).allowed, "{path} got through");
+            assert!(ScopeEnforcer::excluded_path(&policy, path).is_some(), "{path}");
+        }
+        for path in [
+            "/",
+            "/administration",
+            "/admin/deleted",
+            "/admin/list?then=/admin/delete/7",
+            "/logout-help",
+            "/api/purge-list",
+            "/100%25",
+            "/caf%e8",
+            "/a%20b/c;d=1",
+        ] {
+            let url = format!("https://api.staging.acme.test{path}");
+            assert!(ScopeEnforcer::check_target(&policy, &url).allowed, "{path} was stopped");
+        }
+    }
+
+    #[test]
+    fn a_request_cannot_ask_for_someone_elses_site_on_the_same_address() {
+        let policy = ScopePolicy {
+            excluded_targets: vec!["pay.shop.org".into()],
+            allowed_targets: vec!["*.shop.org".into(), "10.0.0.5:8080".into()],
+            ..ScopePolicy::default()
+        };
+        let asks = |name, connected| ScopeEnforcer::check_host_name(&policy, name, connected).allowed;
+        assert!(asks("www.shop.org", "www.shop.org"));
+        assert!(asks("api.shop.org:8443", "www.shop.org"));
+        assert!(asks("203.0.113.9", "203.0.113.9:443"));
+        assert!(asks("anything.test", "www.shop.org"));
+        for name in [
+            "other-customer.org",
+            "pay.shop.org",
+            "PAY.shop.org.",
+            "www.shop.org.evil.org",
+            "test",
+            "203.0.113.10",
+            "",
+            "www.shop.org evil.org",
+        ] {
+            assert_eq!(asks(name, "www.shop.org"), name == "test", "{name}");
+        }
     }
 }

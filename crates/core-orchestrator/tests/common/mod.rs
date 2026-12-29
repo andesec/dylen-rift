@@ -14,7 +14,7 @@ use core_domain::{
     Thinking, ThinkingLevel,
 };
 use core_orchestrator::{
-    ChatEngine, ChatObserver, Hold, Job, Mention, NewMessage, Queue, Ran, Runner, Signal,
+    ChatEngine, ChatObserver, Hold, Job, Mention, NewMessage, News, Queue, Ran, Runner, Signal,
     WorkspaceFiles,
 };
 use core_skills::SkillRegistry;
@@ -25,7 +25,7 @@ use futures_util::FutureExt;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -311,6 +311,8 @@ pub struct PretendRunner {
     pub may_finish: Notify,
     pub prints: Mutex<String>,
     pub writes: Mutex<String>,
+    /// Where the run that is on now tells its news.
+    pub news: Mutex<Option<mpsc::UnboundedSender<News>>>,
 }
 
 impl PretendRunner {
@@ -330,8 +332,10 @@ impl Runner for PretendRunner {
         item: &'a QueueItem,
         job: Job,
         mut signal: watch::Receiver<Signal>,
+        news: mpsc::UnboundedSender<News>,
     ) -> BoxFuture<'a, Ran> {
         async move {
+            *self.news.lock().unwrap() = Some(news);
             self.started.lock().unwrap().push(job.command);
             self.logins.lock().unwrap().extend(job.env.into_iter().map(|(_, value)| value));
             let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
@@ -364,7 +368,7 @@ impl Runner for PretendRunner {
                 output: self.prints.lock().unwrap().clone().into_bytes(),
                 results: results.into_bytes(),
                 results_complete: true,
-                broke_off: None,
+                ..Ran::default()
             }
         }
         .boxed()

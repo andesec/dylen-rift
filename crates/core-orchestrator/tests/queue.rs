@@ -9,9 +9,9 @@ use chrono::{Timelike, Utc};
 use common::*;
 use core_domain::{
     AskedBy, Engagement, PermissionDecision, QueueItem, QueueState, RunOutcome, SecretKind,
-    TestingHours, VaultSecretMeta,
+    TestingHours, Trouble, TroubleCause, VaultSecretMeta,
 };
-use core_orchestrator::{Ask, Hold, Queue, Signal, What};
+use core_orchestrator::{Ask, Hold, News, Queue, Signal, What};
 use core_security::{EncryptedVault, InMemoryMasterKeyProvider};
 use core_storage::Storage;
 
@@ -295,4 +295,53 @@ async fn logins_stay_out_of_commands_and_are_the_users_to_give() {
     assert!(!serde_json::to_string(&item).unwrap().contains("secret-of-User A"));
     let block = bench.storage.get_terminal_block(id, &signed_in.id).unwrap();
     assert!(!block.output_scrubbed.contains("secret-of-User A"));
+}
+
+#[tokio::test]
+async fn a_run_waits_for_its_target_and_the_agent_hears_why() {
+    let bench = bench();
+    bench.runner.keeps_running.store(true, Ordering::SeqCst);
+    let tell = |news: News| {
+        bench.runner.news.lock().unwrap().as_ref().unwrap().send(news).unwrap();
+    };
+    let trouble = Trouble {
+        at: Utc::now(),
+        host: "app.acme.test".into(),
+        port: 80,
+        cause: TroubleCause::RefusesConnections,
+        failed: "app.acme.test:80 refuses connections.".into(),
+        checked: Vec::new(),
+        came_back: false,
+    };
+
+    let mine = bench.ask(tool("httpx", "app.acme.test"));
+    bench.becomes(&mine, QueueState::Running).await;
+    tell(News::Trouble(trouble.clone()));
+    bench.becomes(&mine, QueueState::HeldByTarget).await;
+    assert!(bench.item(&mine.id).note.unwrap().contains("refuses connections"));
+    // Nobody looks anymore, but it is the user's to decide.
+    tell(News::GaveUp);
+    tell(News::Requests(7));
+    until("the count is shown", || bench.item(&mine.id).requests == Some(7)).await;
+    assert_eq!(bench.item(&mine.id).state, QueueState::HeldByTarget);
+    bench.queue.resume_held_by_target(&mine.id, true).unwrap();
+    bench.becomes(&mine, QueueState::Running).await;
+    until("it goes on", || {
+        bench.runner.signals.lock().unwrap()[..] == [Signal::Hold, Signal::RunAnyway]
+    })
+    .await;
+    bench.runner.may_finish.notify_one();
+    bench.becomes(&mine, QueueState::Finished).await;
+    let result = bench.item(&mine.id).result.unwrap();
+    assert_eq!(result.outcome, RunOutcome::Incomplete, "it was out of touch for a while");
+
+    let agents = bench.agent("c1", tool("httpx", "app.acme.test"), None).unwrap();
+    bench.becomes(&agents, QueueState::Running).await;
+    tell(News::Trouble(trouble));
+    bench.becomes(&agents, QueueState::HeldByTarget).await;
+    tell(News::GaveUp);
+    bench.becomes(&agents, QueueState::Stopped).await;
+    let result = bench.item(&agents.id).result.unwrap();
+    assert_eq!(result.outcome, RunOutcome::Incomplete);
+    assert!(result.text.contains("refuses connections"), "{}", result.text);
 }
