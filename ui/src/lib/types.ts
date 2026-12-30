@@ -61,6 +61,7 @@ export interface ScopePolicy {
   discoveryPolicy: TierPolicyDefault;
   activeScanPolicy: TierPolicyDefault;
   localAiOnly: boolean;
+  hidePersonalData: boolean;
   autoPauseSpendUsd: number | null;
   autoPauseSteps: number | null;
 }
@@ -144,7 +145,12 @@ export interface QueueItem {
   tier: CapabilityTier;
   onceOnly: boolean;
   title: string;
+  /** Empty for a request. */
   command: string;
+  /** Set when this is a single web request of the agent. `api.previewAgentRequest` shows it whole. */
+  request: { from: number | null } | null;
+  /** The number under which HTTP lists what was sent. */
+  sentAs: number | null;
   edited: boolean;
   target: string | null;
   loginId: string | null;
@@ -163,9 +169,22 @@ export interface QueueItem {
     summary: string;
     text: string;
   } | null;
+  /** The user lets it start beside whatever runs already. */
+  alongside: boolean;
+  /** Which of the Runs tabs shows it, counted from 0. Means nothing before it starts. */
+  lane: number;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+/** A request of the agent as it would go out. */
+export interface RequestPreview {
+  place: string;
+  text: string;
+  effect: "looks_around" | "tests" | "changes" | "deletes";
+  /** It carries a cookie or token of the saved request that isn't one of the saved logins. */
+  carriesToken: boolean;
 }
 
 export interface QueueView {
@@ -201,7 +220,8 @@ export type AuditOutcome =
   | "firewall_self_test_passed"
   | "firewall_self_test_failed"
   | "secret_accessed"
-  | "testing_hours_changed";
+  | "testing_hours_changed"
+  | "personal_data_changed";
 
 export interface AuditEntry {
   id: string;
@@ -531,6 +551,8 @@ export interface ChatLookup {
   isError: boolean;
   /** The queue item it came from. */
   run: string | null;
+  /** The number of the request it came from. */
+  request: number | null;
 }
 
 export interface ChatTurn {
@@ -555,7 +577,8 @@ export type Mention =
   | { kind: "plan" }
   | { kind: "command"; id: string }
   | { kind: "asset"; name: string }
-  | { kind: "file"; name: string };
+  | { kind: "file"; name: string }
+  | { kind: "request"; id: number };
 
 export interface ChatError {
   kind: "local_ai_only" | "logins_locked" | "no_model" | "other";

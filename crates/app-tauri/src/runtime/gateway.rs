@@ -33,17 +33,43 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Hears about everything that passes any Gateway.
 #[derive(Default)]
-pub struct Listener(OnceLock<Box<dyn Fn(Traffic) + Send + Sync>>);
+pub struct Listener {
+    traffic: OnceLock<Box<dyn Fn(Traffic) + Send + Sync>>,
+    speed: OnceLock<Box<dyn Fn(&str, u32) + Send + Sync>>,
+}
 
 impl Listener {
     pub fn set(&self, listener: impl Fn(Traffic) + Send + Sync + 'static) {
-        let _ = self.0.set(Box::new(listener));
+        let _ = self.traffic.set(Box::new(listener));
+    }
+
+    /// Is told an engagement and how much left for its targets during the last second.
+    pub fn set_speed(&self, listener: impl Fn(&str, u32) + Send + Sync + 'static) {
+        let _ = self.speed.set(Box::new(listener));
     }
 
     fn hear(&self, traffic: Traffic) {
-        if let Some(listener) = self.0.get() {
+        if let Some(listener) = self.traffic.get() {
             listener(traffic);
         }
+    }
+
+    fn hear_speed(&self, engagement_id: &str, per_second: u32) {
+        if let Some(listener) = self.speed.get() {
+            listener(engagement_id, per_second);
+        }
+    }
+}
+
+/// Says that nothing leaves anymore, however the Gateway ended.
+struct Silence {
+    engagement_id: String,
+    listener: Arc<Listener>,
+}
+
+impl Drop for Silence {
+    fn drop(&mut self) {
+        self.listener.hear_speed(&self.engagement_id, 0);
     }
 }
 
@@ -248,6 +274,8 @@ impl GatewayLink {
         let (is_ready, ready) = mpsc::unbounded_channel();
         let sending = Sending::default();
         let sent = sending.clone();
+        let silence =
+            Silence { engagement_id: engagement_id.clone(), listener: listener.clone() };
         let hear = move |event| match event {
             GatewayEvent::Ready { address } => {
                 let _ = is_ready.send(Ready::Scope(address));
@@ -268,8 +296,10 @@ impl GatewayLink {
             GatewayEvent::Trouble { slot, trouble } => doors.tell(slot, News::Trouble(trouble)),
             GatewayEvent::Back { slot } => doors.tell(slot, News::Back),
             GatewayEvent::GaveUp { slot } => doors.tell(slot, News::GaveUp),
+            GatewayEvent::Speed { per_second } => listener.hear_speed(&engagement_id, per_second),
         };
         let listening = tokio::spawn(async move {
+            let _silence = silence;
             let mut frames = Frames::default();
             while let Some(Ok(chunk)) = stdout.next().await {
                 match chunk {

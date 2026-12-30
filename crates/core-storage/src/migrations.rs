@@ -394,6 +394,22 @@ CREATE TABLE http_totals (
 );
 "#;
 
+/// Stand-ins for personal data are numbered by kind, such as EMAIL. Until now all were secrets.
+const SCHEMA_V8: &str = r#"
+CREATE TABLE numbers_by_kind (
+    engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (engagement_id, kind, fingerprint),
+    UNIQUE (engagement_id, kind, number)
+);
+INSERT INTO numbers_by_kind (engagement_id, kind, fingerprint, number)
+    SELECT engagement_id, 'TOKEN', fingerprint, number FROM secret_numbers;
+DROP TABLE secret_numbers;
+ALTER TABLE numbers_by_kind RENAME TO secret_numbers;
+"#;
+
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -469,6 +485,14 @@ pub fn apply_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![7_i64, chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+
+    if current_version < 8 {
+        tx.execute_batch(SCHEMA_V8)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            rusqlite::params![8_i64, chrono::Utc::now().to_rfc3339()],
         )?;
     }
 

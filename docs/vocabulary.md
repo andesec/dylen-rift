@@ -36,10 +36,12 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Workbench** | The main desktop window uniting the five synchronized testing surfaces. |
 | **Chat Composer** | Primary conversational control surface supporting multi-thread engagements, **Fork Thread**, file/artifact uploads, `/` product skill invocation, `@` live workbench mentions (`@terminal`, `@browser`, `@http:<id>`, `@finding:<id>`), model/mode selectors, and the live **Cache Hit** indicator. |
 | **Shared Terminal** | Built-in visible multi-tab terminal shared between the user and the agent, with the **Runs** tab, the user's own shell tabs, and structured **Command Cards** (`Human`, `Agent` or a tool's name). |
-| **Queue** | What runs now and next in an engagement, whoever asked for it. One thing runs at a time, so the speed limit holds for all together. |
+| **Queue** | What runs now and next in an engagement, whoever asked for it. Runs go one after the other, unless the user chooses **Run alongside**. |
+| **Run alongside** | Starts a run that waits beside the one that goes on. Together they stay within the speed limit. |
+| **Speed limit** | Requests per second for everything in an engagement together: tools, commands, shells and single requests. What comes too early waits; nothing is dropped. |
 | **Gateway** | The one way out of an engagement's container. Every connection of a tool, command or shell is led there by the firewall, checked against the scope, and recorded. Say "Gateway", not "proxy". |
 | **On hold (target)** | A run that was frozen because its target stopped answering three times in a row. Rift says why, and goes on by itself when the target is back. |
-| **Runs** | The tab of the Shared Terminal where the Queue runs tools and commands, live. Not a shell. |
+| **Runs** | The tab of the Shared Terminal where the Queue runs tools and commands, live. **Runs 2** and so on appear for what runs alongside. Not a shell. |
 | **Pause agent** | The agent takes no new step; what runs goes on. **Stop** in Chat also ends what it is running. |
 | **On hold** | A scan that was frozen because testing hours ended. It goes on when the user says so. |
 | **Nothing found / Couldn't check / Incomplete** | How a run ended. "Couldn't check" and "Incomplete" say nothing about what the target has. Never mix them up with "Nothing found". |
@@ -50,7 +52,7 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Reasoning Card** | Structured "Why this step?" explanation linking an action to its observed signal, hypothesis, ruled-out dead ends, and framework references (OWASP WSTG, MITRE ATT&CK). |
 | **Live Browser Pane** | Embedded interactive Chromium view driven via Playwright/CDP for UI and client-side testing, with **Take Browser Control** / **Hand Back to Agent** for MFA or manual login. |
 | **HTTP** | The view beside the Shared Terminal that lists every web request with its answer. One can be changed, sent again and compared. Formerly "HTTP Inspector & Repeater". |
-| **Request / Answer** | What was sent, and what came back. Say "answer", not "response". |
+| **Request / Answer** | What was sent, and what came back. Say "answer", not "response". A single request of the agent **looks around**, **tests something**, **changes something** or **deletes something**, which decides whether it asks. |
 | **Blocked by scope / Outside testing hours / Not sent / No answer** | How a request ended without an answer: stopped by the scope, stopped by the testing hours, not readable for certain and therefore not sent, or sent without anything coming back. Never shown as a made-up status code. |
 | **Compare** | Two answers side by side, with what differs marked. |
 | **Clear traffic** | Removes the saved requests of an engagement, or of one run. |
@@ -75,7 +77,7 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 
 | Term | Meaning |
 | :--- | :--- |
-| **Product Skill** (`skills/`) | A modular, user-facing pentest tool or methodology playbook (`SKILL.md` + metadata/parser) loaded progressively on demand by Dylen Rift during an engagement. |
+| **Product Skill** (`skills/`) | A modular, user-facing pentest tool playbook, or one about a way of testing without a tool of its own such as `api-testing` (`SKILL.md` + metadata/parser), loaded progressively on demand by Dylen Rift during an engagement. |
 | **Coding-Agent Skill** (local `.agents/skills/`, when present) | A local workflow guide for coding assistants developing Dylen Rift itself (`discuss-and-plan`, `investigate`, `dylen-rift-dev`, etc.). Never confuse with Product Skills. |
 | **AI connection** | A server Rift can use models from, with its address, key and request format: **Orbit**, **OpenRouter**, another cloud provider, or an **own server** such as Ollama. Managed in **Settings**. |
 | **Chosen model** | A model ticked in an AI connection, so it is offered in chats. One of them is the default that new chats start with. |
@@ -84,7 +86,8 @@ Canonical terms for **Dylen Rift** (`app.dylen.rift`). Agents and contributors u
 | **Prefix Cache / Cache Hit Rate** | Reuse of the byte-immutable leading prompt tiers (core instructions, fixed tool schemas, sorted skill index, frozen engagement scope, append-only history) to keep latency and token cost low. |
 | **Agent** | The model in a chat when it runs tools. It decides what to ask for; Rift decides what may run. |
 | **Lookup** | One read-only look by a model into what the engagement has saved. Shown as a line in the chat that opens to the exact text. |
-| **Stand-in** | What a model sees instead of a secret, such as `[TOKEN_1]`. The same secret keeps the same stand-in within an engagement. |
+| **Stand-in** | What a model sees instead of a secret or of personal data, such as `[TOKEN_1]` or `[EMAIL_1]`. The same value keeps the same stand-in within an engagement. |
+| **Hide personal data from AI** | The switch in **Scope & rules** that replaces names, addresses, phone numbers, and ID, card and health data from targets with stand-ins before a model reads them. On by default. |
 | **AI activity** | The list of every AI call in an engagement: purpose, model, tokens, cost and result. Unknown costs stay unknown. |
 | **Milestone Compaction** | Discrete checkpoint summarization of older conversation turns once context reaches its budget threshold, avoiding per-turn sliding-window cache busting. |
 

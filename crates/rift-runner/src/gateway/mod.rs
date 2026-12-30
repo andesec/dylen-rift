@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use core_domain::{BlockedBy, Captured, Exchange, ExchangeOutcome, GatewayEvent, ScopePolicy};
@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, watch, Semaphore};
 
 use connect::Failed;
 use health::{Failure, Health};
-use pace::Pace;
+use pace::{Lane, Pace};
 use pipe::{first_words, Pipe, Words};
 use tls::{Authority, Certificates};
 
@@ -59,6 +59,10 @@ const WEB_PORTS: [u16; 4] = [80, 443, 8080, 8443];
 /// Bodies that wait to be reported take up at most this much memory. Beyond it they are left out:
 /// a scan is worth more than a copy of every page it saw.
 const HELD_BODIES: usize = 64 * 1024 * 1024;
+
+/// A connection's turn also counts for the request it was made for. One that comes later than this
+/// needs a turn of its own, or connections made ahead of time could send all at once.
+const PAID_FOR: Duration = Duration::from_secs(1);
 
 pub struct Gateway {
     me: Weak<Gateway>,
@@ -111,12 +115,12 @@ impl Gateway {
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
+            pace: Pace::new(scope.clone()),
             scope,
             authority,
             events,
             held: Arc::default(),
             health: Health::default(),
-            pace: Pace::default(),
             certificates: Certificates::default(),
             room: Arc::new(Semaphore::new(room)),
         })
@@ -176,12 +180,12 @@ impl Gateway {
 
     /// A connection to a bare address, made by a program that knows nothing of the Gateway.
     async fn caught(&self, client: TcpStream, slot: u8, asked: SocketAddr) {
-        let since = Instant::now();
         let mut client = Pipe::new(client);
         let place = Place::new(asked.ip().to_string(), false, asked.port());
-        if !self.may_go_on(&mut client, slot, &place).await {
+        if !self.may_go_on(&mut client, slot, &place, false).await {
             return;
         }
+        let since = Instant::now();
         let allowed = ScopeEnforcer::check_connection(&self.scope(), asked.ip(), asked.port());
         if !allowed.allowed {
             let outcome = blocked(BlockedBy::Scope, allowed.reason);
@@ -196,13 +200,32 @@ impl Gateway {
         }
     }
 
-    /// Waits while the target is being looked into, or is gone. False when nobody waits for an
-    /// answer anymore, so that nothing is sent for a run that is over.
-    async fn may_go_on(&self, client: &mut Pipe, slot: u8, place: &Place) -> bool {
-        tokio::select! {
-            biased;
-            goes_on = self.health.wait(slot, place) => goes_on,
-            () = client.hung_up() => false,
+    /// Waits while the target is being looked into, or is gone, and then for a turn within the
+    /// speed limit, unless it was `paid` for already. False when nobody waits for an answer
+    /// anymore, so that nothing is sent for a run that is over.
+    async fn may_go_on(&self, client: &mut Pipe, slot: u8, place: &Place, paid: bool) -> bool {
+        let over = self.health.over(slot);
+        tokio::pin!(over);
+        loop {
+            let goes_on = tokio::select! {
+                biased;
+                goes_on = self.health.wait(slot, place) => goes_on,
+                () = client.hung_up() => false,
+            };
+            if !goes_on || paid {
+                return goes_on;
+            }
+            // Doesn't look at the client: one that only said that it won't send more still waits
+            // for its answer, and a turn comes soon.
+            tokio::select! {
+                biased;
+                () = &mut over => return false,
+                () = self.pace.turn(Lane::Slot(slot)) => {}
+            }
+            // What waited for a target that is back starts over, instead of all at once.
+            if self.health.is_open(slot, place) {
+                return true;
+            }
         }
     }
 
@@ -256,7 +279,7 @@ impl Gateway {
         }
         match words {
             Words::Http => {
-                let route = http::Route::Direct { place, target: Some(target) };
+                let route = http::Route::Direct { place, target, since };
                 http::serve(self, client, slot, route).await;
             }
             Words::Nothing => {
@@ -481,6 +504,7 @@ mod process {
         let address = GatewayAddress { uid, ports };
         let _ = events.send(GatewayEvent::Ready { address: address.clone() }).await;
         let report = tokio::spawn(report(reports, gateway.held.clone()));
+        tokio::spawn(tell_speed(gateway.clone()));
 
         loop {
             tokio::select! {
@@ -522,6 +546,23 @@ mod process {
                     report.abort();
                     return Err(std::io::Error::other("the core stopped listening"));
                 }
+            }
+        }
+    }
+
+    /// Says once a second how fast it goes, when that changed.
+    async fn tell_speed(gateway: Arc<Gateway>) {
+        let mut second = tokio::time::interval(Duration::from_secs(1));
+        second.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut told = 0;
+        loop {
+            second.tick().await;
+            let per_second = gateway.pace.taken();
+            // Only for show, so it isn't worth waiting for room.
+            if per_second != told
+                && gateway.events.try_send(GatewayEvent::Speed { per_second }).is_ok()
+            {
+                told = per_second;
             }
         }
     }

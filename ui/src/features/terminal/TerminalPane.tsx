@@ -18,7 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { IconButton } from "../../components/IconButton";
 import { api, toUserError } from "../../lib/api";
-import type { QueueView, TerminalCommandBlock, TerminalEventPayload } from "../../lib/types";
+import type { QueueItem, QueueView, TerminalCommandBlock, TerminalEventPayload } from "../../lib/types";
 import { useNow } from "../../lib/useNow";
 import { elapsed, isActive } from "../queue/queueStore";
 
@@ -31,12 +31,27 @@ interface TabEntry {
   exited: boolean;
 }
 
-/** The tab where tools run. It is always there and has no shell in it. */
-const RUNS = "runs";
+/**
+ * The tabs where tools run. The first is always there. Another one comes up for each run that goes
+ * on beside it, so that what they print isn't mixed. None has a shell in it.
+ */
+const RUNS_TAB = /^runs-(\d+)$/;
+const runsTab = (lane: number) => `runs-${lane}`;
+
+/** Which of the Runs tabs this is, counted from 0, or `null` for a shell. */
+function laneOf(tabId: string): number | null {
+  const match = RUNS_TAB.exec(tabId);
+  return match ? Number(match[1]) : null;
+}
+
+/** A single request prints nothing, so it isn't shown here. */
+function isInRuns(item: QueueItem): boolean {
+  return isActive(item) && item.request === null;
+}
 
 export interface TerminalPaneHandle {
-  /** Shows what is running, live. */
-  showRuns: () => void;
+  /** Shows what is running in one of the Runs tabs, live. */
+  showRuns: (lane?: number) => void;
   showHistoryBlock: (blockId: string) => void;
 }
 
@@ -101,7 +116,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     ref,
   ) {
     const [tabs, setTabs] = useState<TabEntry[]>([]);
-    const [activeTabId, setActiveTabId] = useState<string>(RUNS);
+    const [activeTabId, setActiveTabId] = useState<string>(runsTab(0));
     const [viewMode, setViewMode] = useState<"live" | "history">("live");
     const [opening, setOpening] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -122,7 +137,16 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     >({});
     const tabCounterRef = useRef(0);
     const aliveRef = useRef(true);
-    const detachRef = useRef<(() => void) | null>(null);
+    const detachRefs = useRef<(() => void)[]>([]);
+
+    // A Runs tab stays once it was needed, so what it showed can still be read.
+    const [laneCount, setLaneCount] = useState(1);
+    const lanesInUse = Math.max(
+      0,
+      ...(queue?.open ?? []).filter(isInRuns).map((item) => item.lane + 1),
+    );
+    if (lanesInUse > laneCount) setLaneCount(lanesInUse);
+    const lanes = Array.from({ length: Math.max(laneCount, lanesInUse) }, (_, lane) => lane);
 
     const loadHistory = useCallback(async () => {
       try {
@@ -140,9 +164,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
 
     const resize = useCallback(
       (id: string, term: Terminal) => {
+        const lane = laneOf(id);
         const resized =
-          id === RUNS
-            ? api.resizeRuns(engagementId, term.cols, term.rows)
+          lane !== null
+            ? api.resizeRuns(engagementId, lane, term.cols, term.rows)
             : api.resizeTerminal(id, term.cols, term.rows);
         resized.catch((err) => console.error("[Dylen Rift] terminal resize", err));
       },
@@ -179,7 +204,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
             // ignore disposal error on lost GPU context
           }
           inst.term.dispose();
-          if (sid !== RUNS) void api.closeTerminalSession(sid).catch(() => {});
+          if (laneOf(sid) === null) void api.closeTerminalSession(sid).catch(() => {});
         }
         instancesRef.current = {};
       };
@@ -221,7 +246,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           inst.webgl = null;
         }
       }
-    }, [activeTabId, isOpen, viewMode, tabs.length, resize]);
+    }, [activeTabId, isOpen, viewMode, tabs.length, laneCount, resize]);
 
     // Keep open terminals in the active theme's colors.
     useEffect(() => {
@@ -244,22 +269,37 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     }, [activeTabId, isOpen, viewMode, resize]);
 
     // Made when the pane is first opened, because a terminal needs a size. It then shows what ran
-    // before, too.
+    // before, too. The others are made when they are first shown, for the same reason.
     useEffect(() => {
-      const el = mountRefs.current[RUNS];
-      if (!isOpen || !el || instancesRef.current[RUNS]) return;
-      const instance = newTerm(el);
-      const { term } = instance;
-      instancesRef.current[RUNS] = instance;
-      term.onData((data: string) => {
-        const sent =
-          data === "\x03" ? api.interruptRun(engagementId) : api.sendRunInput(engagementId, data);
-        sent.catch((err) => setError(toUserError(err, "Could not reach that run.")));
-      });
-      detachRef.current = api.attachRuns(engagementId, (bytes) => term.write(bytes));
-      requestAnimationFrame(fitActive);
-    }, [engagementId, fitActive, isOpen, newTerm]);
-    useEffect(() => () => detachRef.current?.(), []);
+      if (!isOpen) return;
+      for (let lane = 0; lane < laneCount; lane += 1) {
+        const id = runsTab(lane);
+        if (lane > 0 && activeTabId !== id) continue;
+        const el = mountRefs.current[id];
+        if (!el || instancesRef.current[id]) continue;
+        const instance = newTerm(el);
+        const { term } = instance;
+        instancesRef.current[id] = instance;
+        term.onData((data: string) => {
+          const sent =
+            data === "\x03"
+              ? api.interruptRun(engagementId, lane)
+              : api.sendRunInput(engagementId, lane, data);
+          sent.catch((err) => setError(toUserError(err, "Could not reach that run.")));
+        });
+        detachRefs.current.push(
+          api.attachRuns(engagementId, lane, (bytes) => term.write(bytes)),
+        );
+        requestAnimationFrame(fitActive);
+      }
+    }, [activeTabId, engagementId, fitActive, isOpen, laneCount, newTerm]);
+    useEffect(
+      () => () => {
+        for (const detach of detachRefs.current) detach();
+        detachRefs.current = [];
+      },
+      [],
+    );
 
     // Refit when it is shown, its tab changes, or its size does: the pane can get wider, take the
     // full width, or move with the sidebar. A size that is still changing is waited out, so
@@ -415,7 +455,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.sessionId !== sessionId);
         if (activeTabId === sessionId) {
-          setActiveTabId(remaining[remaining.length - 1]?.sessionId ?? RUNS);
+          setActiveTabId(remaining[remaining.length - 1]?.sessionId ?? runsTab(0));
         }
         return remaining;
       });
@@ -425,8 +465,8 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
     useImperativeHandle(
       ref,
       () => ({
-        showRuns: () => {
-          setActiveTabId(RUNS);
+        showRuns: (lane = 0) => {
+          setActiveTabId(runsTab(lane));
           setViewMode("live");
         },
         showHistoryBlock: (blockId: string) => {
@@ -445,8 +485,10 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       : activeTab?.interactive
         ? { label: "Interactive stream", icon: <PlugsConnected size={13} /> }
         : { label: "Human-owned", icon: <User size={13} /> };
-    const running = queue?.open.find(isActive) ?? null;
-    const now = useNow(isOpen && activeTabId === RUNS && running !== null);
+    const activeLane = laneOf(activeTabId);
+    const running =
+      queue?.open.find((item) => isInRuns(item) && item.lane === activeLane) ?? null;
+    const now = useNow(isOpen && running !== null);
 
     return (
       <div
@@ -457,21 +499,28 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
       >
         <div className="term-header">
           <div className="term-tabs">
-            <div
-              className={`term-tab ${viewMode === "live" && activeTabId === RUNS ? "active" : ""}`}
-            >
-              <button
-                type="button"
-                className="term-tab-name"
-                data-tip="Tools run here, one after the other"
-                onClick={() => {
-                  setActiveTabId(RUNS);
-                  setViewMode("live");
-                }}
+            {lanes.map((lane) => (
+              <div
+                key={runsTab(lane)}
+                className={`term-tab ${viewMode === "live" && activeLane === lane ? "active" : ""}`}
               >
-                Runs
-              </button>
-            </div>
+                <button
+                  type="button"
+                  className="term-tab-name"
+                  data-tip={
+                    lane === 0
+                      ? "Tools run here, one after the other"
+                      : "What runs alongside is shown here"
+                  }
+                  onClick={() => {
+                    setActiveTabId(runsTab(lane));
+                    setViewMode("live");
+                  }}
+                >
+                  {lane === 0 ? "Runs" : `Runs ${lane + 1}`}
+                </button>
+              </div>
+            ))}
             {tabs.map((tab) => (
               <div
                 key={tab.sessionId}
@@ -523,7 +572,7 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
           </div>
         </div>
 
-        {activeTabId === RUNS && viewMode === "live" && (
+        {activeLane !== null && viewMode === "live" && (
           <div className="term-status-bar">
             <div className="term-status-left">
               <span className="term-state">
@@ -594,12 +643,15 @@ export const TerminalPane = forwardRef<TerminalPaneHandle, TerminalPaneProps>(
         )}
 
         <div ref={bodyRef} className="term-body">
-          <div
-            className={`term-surface ${viewMode === "live" && activeTabId === RUNS ? "" : "hidden"}`}
-            ref={(node) => {
-              mountRefs.current[RUNS] = node;
-            }}
-          />
+          {lanes.map((lane) => (
+            <div
+              key={runsTab(lane)}
+              className={`term-surface ${viewMode === "live" && activeLane === lane ? "" : "hidden"}`}
+              ref={(node) => {
+                mountRefs.current[runsTab(lane)] = node;
+              }}
+            />
+          ))}
           {tabs.map((tab) => (
             <div
               key={tab.sessionId}

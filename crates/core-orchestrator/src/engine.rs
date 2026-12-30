@@ -11,9 +11,9 @@ use core_ai::{
 };
 use core_domain::{
     AiCall, AiCallPurpose, AiCallStatus, AiConnection, AiModel, ChatThread, ChatTurn, Engagement,
-    RunsOn, ThreadCheckpoint, TurnRole, TurnStatus, Usage,
+    QueueState, RunsOn, ThreadCheckpoint, TurnRole, TurnStatus, Usage,
 };
-use core_security::{EncryptedVault, OutboundScrubber, VaultError};
+use core_security::{EncryptedVault, OutboundScrubber, PersonalData};
 use core_storage::{Storage, StorageError};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -23,9 +23,10 @@ use zeroize::Zeroizing;
 use crate::actions::{act, definitions, Acted, Caller};
 use crate::history::{forget_thinking, hide, History};
 use crate::lookups::{
-    describe_engagement, describe_scope, one_line, Lookup, Lookups, Mention, WorkspaceFiles,
+    describe_engagement, describe_scope, one_line, Lookup, Lookups, Mention, Side, WorkspaceFiles,
 };
 use crate::queue::{told_to_agent, told_to_user, Queue};
+use crate::requests::SavedTraffic;
 use crate::records::RunLog;
 
 /// How often an answer that is still arriving is saved.
@@ -94,9 +95,8 @@ pub struct ChatEngine {
     pub vault: Arc<EncryptedVault>,
     pub clients: HttpClients,
     pub files: Arc<dyn WorkspaceFiles>,
+    pub traffic: Arc<dyn SavedTraffic>,
     pub policy: RetryPolicy,
-    /// Held while an engagement's privacy key is made, so two threads can't make two.
-    pub key_guard: Mutex<()>,
     pub queue: Arc<Queue>,
     /// What the user wrote while an answer was running, by thread. Taken between two steps.
     pub offered: Mutex<HashMap<String, Vec<NewMessage>>>,
@@ -104,6 +104,15 @@ pub struct ChatEngine {
 
 /// A tool call: its ID, name and arguments.
 type Call = (String, String, String);
+
+/// What became of a call.
+struct Settled {
+    call_id: String,
+    /// The run it was, or the number of the request, so the user can look at it.
+    run: Option<String>,
+    request: Option<i64>,
+    found: Lookup,
+}
 
 /// Everything one request needs, as it is right now.
 struct Step {
@@ -200,9 +209,12 @@ impl ChatEngine {
             .map_err(stored)?;
         let rules = self.check(&engagement, &thread)?;
         let scrubber = rules.scrubber.as_deref();
-        self.close_open_calls(&thread, scrubber).await.map_err(ChatError::other)?;
         let hidden = |text: &str| hide(scrubber, text).map_err(unhidden);
-        let hide_all = |text: &str| hide(scrubber, text);
+        let personal = self.queue.privacy.personal(&engagement);
+        let hide_secrets = |text: &str| hide(scrubber, text);
+        let hide_all = |text: &str| hide_target_data(scrubber, personal.as_ref(), text);
+        let lookups = self.lookups(&engagement, &hide_secrets, &hide_all);
+        self.close_open_calls(&thread, scrubber, &lookups).await.map_err(ChatError::other)?;
 
         let mut parts = Vec::new();
         let scope = describe_scope(&engagement.scope);
@@ -212,7 +224,6 @@ impl ChatEngine {
             });
             thread.told_scope = scope;
         }
-        let lookups = self.lookups(&engagement, &hide_all);
         let mut labels = Vec::new();
         for mention in &message.mentions {
             let (block, label) = lookups.mention(mention).await.map_err(ChatError::other)?;
@@ -587,8 +598,10 @@ impl ChatEngine {
         observer: &dyn ChatObserver,
     ) -> Result<(), String> {
         let scrubber = step.rules.scrubber.as_deref();
-        let hide_all = |text: &str| hide(scrubber, text);
-        let lookups = self.lookups(&step.engagement, &hide_all);
+        let personal = self.queue.privacy.personal(&step.engagement);
+        let hide_secrets = |text: &str| hide(scrubber, text);
+        let hide_all = |text: &str| hide_target_data(scrubber, personal.as_ref(), text);
+        let lookups = self.lookups(&step.engagement, &hide_secrets, &hide_all);
         let (engagement_id, thread_id) = (&step.engagement.id, &step.thread.id);
         let mut results = Vec::new();
         for (call_id, name, arguments) in calls {
@@ -598,7 +611,9 @@ impl ChatEngine {
                 turn_id,
                 call_id: &call_id,
             };
-            let result = match act(&self.queue, &caller, &name, &arguments) {
+            let acted =
+                act(&self.queue, self.traffic.as_ref(), &caller, &name, &arguments).await;
+            let result = match acted {
                 Some(acted) => acted,
                 None => Acted::Answered(lookups.run(&name, &arguments).await),
             };
@@ -620,17 +635,14 @@ impl ChatEngine {
             self.queue.stop_thread(engagement_id, thread_id);
             self.queue.wait_until(all_over).await;
         }
-        let results = results
-            .into_iter()
-            .map(|(call_id, result)| match result {
-                Acted::Queued(item_id) => {
-                    let outcome = self.outcome(&item_id);
-                    (call_id, Some(item_id), outcome)
-                }
-                Acted::Answered(answer) => (call_id, None, answer),
-            })
-            .collect();
-        self.store_results(thread_id, results, scrubber, Some(observer))
+        let mut settled = Vec::new();
+        for (call_id, result) in results {
+            settled.push(match result {
+                Acted::Queued(item_id) => self.outcome(call_id, &item_id, &lookups).await,
+                Acted::Answered(found) => Settled { call_id, run: None, request: None, found },
+            });
+        }
+        self.store_results(thread_id, settled, scrubber, Some(observer))
     }
 
     fn is_over(&self, item_id: &str) -> bool {
@@ -640,17 +652,26 @@ impl ChatEngine {
             .map_or(true, |item| item.state.is_over())
     }
 
-    fn outcome(&self, item_id: &str) -> Lookup {
-        match self.storage.get_queue_item(item_id) {
-            Ok(item) => {
-                let (content, is_error) = told_to_agent(&item);
-                Lookup {
-                    content,
-                    summary: told_to_user(&item),
-                    is_error,
-                }
+    async fn outcome(&self, call_id: String, item_id: &str, lookups: &Lookups<'_>) -> Settled {
+        let Ok(item) = self.storage.get_queue_item(item_id) else {
+            return Settled { call_id, run: None, request: None, found: not_done() };
+        };
+        let (mut content, is_error) = told_to_agent(&item);
+        if item.request.is_some() {
+            // Its path comes from the target.
+            content = (lookups.hide)(&content).unwrap_or_else(|_| "It can't be shown.".into());
+        }
+        if let Some(id) = item.sent_as.filter(|_| item.state == QueueState::Finished) {
+            match lookups.request(id, Side::Answer, 1).await {
+                Ok((answer, _)) => content = format!("{content}\n{answer}"),
+                Err(reason) => content = format!("{content}\nIts answer can't be read: {reason}"),
             }
-            Err(_) => not_done(),
+        }
+        Settled {
+            call_id,
+            run: item.request.is_none().then(|| item.id.clone()),
+            request: item.sent_as,
+            found: Lookup { content, summary: told_to_user(&item), is_error },
         }
     }
 
@@ -660,6 +681,7 @@ impl ChatEngine {
         &self,
         thread: &ChatThread,
         scrubber: Option<&OutboundScrubber>,
+        lookups: &Lookups<'_>,
     ) -> Result<(), String> {
         let Some((turn_id, calls)) = self.open_calls(&thread.id)? else {
             return Ok(());
@@ -674,29 +696,27 @@ impl ChatEngine {
         self.queue
             .wait_until(|| items.iter().all(|item| self.is_over(&item.id)))
             .await;
-        let results = calls
-            .into_iter()
-            .map(|(call_id, _, _)| {
-                let item = items.iter().find(|item| item.call_id.as_ref() == Some(&call_id));
-                match item {
-                    Some(item) => (call_id, Some(item.id.clone()), self.outcome(&item.id)),
-                    None => (call_id, None, not_done()),
-                }
-            })
-            .collect();
-        self.store_results(&thread.id, results, scrubber, None)
+        let mut settled = Vec::new();
+        for (call_id, _, _) in calls {
+            let item = items.iter().find(|item| item.call_id.as_ref() == Some(&call_id));
+            settled.push(match item {
+                Some(item) => self.outcome(call_id, &item.id, lookups).await,
+                None => Settled { call_id, run: None, request: None, found: not_done() },
+            });
+        }
+        self.store_results(&thread.id, settled, scrubber, None)
     }
 
     fn store_results(
         &self,
         thread_id: &str,
-        results: Vec<(String, Option<String>, Lookup)>,
+        settled: Vec<Settled>,
         scrubber: Option<&OutboundScrubber>,
         observer: Option<&dyn ChatObserver>,
     ) -> Result<(), String> {
         let mut parts = Vec::new();
         let mut summaries = Vec::new();
-        for (call_id, run, found) in results {
+        for Settled { call_id, run, request, found } in settled {
             let summary = hide(scrubber, &found.summary)?;
             summaries.push(summary.clone());
             parts.push(Part::ToolResult {
@@ -705,6 +725,7 @@ impl ChatEngine {
                 is_error: found.is_error,
                 summary,
                 run,
+                request,
             });
         }
         let turn = self
@@ -979,7 +1000,9 @@ impl ChatEngine {
         let scrubber = if runs_on == RunsOn::OwnDevice && nothing_saved {
             None
         } else {
-            self.scrubber(&engagement.id)
+            self.queue
+                .privacy
+                .scrubber(&engagement.id)
                 .map_err(|err| tracing::warn!("saved logins can't be hidden: {err}"))
                 .ok()
         };
@@ -989,54 +1012,18 @@ impl ChatEngine {
         }
     }
 
-    /// Knows every secret to hide in an engagement. Fails while the saved logins are locked.
-    pub fn scrubber(&self, engagement_id: &str) -> Result<Arc<OutboundScrubber>, String> {
-        let key = self.privacy_key(engagement_id).map_err(|e| e.to_string())?;
-        let secrets = self
-            .vault
-            .list_secret_values_for_scrubber(Some(engagement_id))
-            .map_err(|e| e.to_string())?;
-        let storage = self.storage.clone();
-        let engagement = engagement_id.to_string();
-        let numbers = Arc::new(move |fingerprint: &str| {
-            storage
-                .secret_number(&engagement, fingerprint)
-                .map_err(|err| tracing::error!("could not number a secret: {err}"))
-                .ok()
-        });
-        OutboundScrubber::new(&secrets, Zeroizing::new(key.as_bytes().to_vec()), numbers)
-            .map(Arc::new)
-            .map_err(|e| e.to_string())
-    }
-
-    /// The key behind an engagement's stand-ins. Belongs to the engagement and is wiped with it.
-    fn privacy_key(&self, engagement_id: &str) -> Result<Zeroizing<String>, VaultError> {
-        let _guard = self.key_guard.lock().map_err(|_| VaultError::LockPoisoned)?;
-        let id = format!("ai-privacy:{engagement_id}");
-        match self.vault.get_secret(&id) {
-            Err(VaultError::SecretNotFound(_)) => {
-                let key = Zeroizing::new(format!(
-                    "{}{}",
-                    Uuid::new_v4().simple(),
-                    Uuid::new_v4().simple()
-                ));
-                self.vault
-                    .set_secret(&id, Some(engagement_id.to_string()), key.to_string())?;
-                Ok(key)
-            }
-            other => other,
-        }
-    }
-
     fn lookups<'a>(
         &'a self,
         engagement: &'a Engagement,
+        hide_secrets: &'a (dyn Fn(&str) -> Result<String, String> + Send + Sync),
         hide: &'a (dyn Fn(&str) -> Result<String, String> + Send + Sync),
     ) -> Lookups<'a> {
         Lookups {
             storage: &self.storage,
             files: self.files.as_ref(),
+            traffic: self.traffic.as_ref(),
             engagement,
+            hide_secrets,
             hide,
         }
     }
@@ -1144,6 +1131,17 @@ fn stored(err: StorageError) -> ChatError {
         StorageError::NotFound(_) => "That chat no longer exists.",
         _ => "Rift couldn't read or save this chat.",
     })
+}
+
+/// What comes from a target can hold data of other people, too. Secrets first: a password can look
+/// like an email address.
+fn hide_target_data(
+    scrubber: Option<&OutboundScrubber>,
+    personal: Option<&PersonalData>,
+    text: &str,
+) -> Result<String, String> {
+    let clean = hide(scrubber, text)?;
+    Ok(personal.map_or_else(|| clean.clone(), |personal| personal.hide(&clean)))
 }
 
 fn unhidden(detail: String) -> ChatError {

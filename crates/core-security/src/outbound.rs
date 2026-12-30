@@ -34,9 +34,30 @@ pub enum ScrubError {
     Number,
 }
 
-/// Gives a secret's fingerprint its number within the engagement: the same one every time, also
-/// after a restart. `None` when that couldn't be stored.
-pub type SecretNumbers = Arc<dyn Fn(&str) -> Option<u32> + Send + Sync>;
+/// Gives the fingerprint of a secret, or of something personal, its number among those of its kind
+/// in the engagement: the same one every time, also after a restart. The kind, such as `TOKEN`,
+/// comes first. `None` when that couldn't be stored.
+pub type SecretNumbers = Arc<dyn Fn(&str, &str) -> Option<u32> + Send + Sync>;
+
+/// The kind of everything hidden here.
+const TOKEN: &str = "TOKEN";
+
+static STAND_IN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\[(?:TOKEN|EMAIL|PHONE|CARD|CARD_DETAIL|IBAN|NAME|ADDRESS|BIRTH_DATE|ID_NUMBER|HEALTH)(?:_[0-9]+)?\]",
+    )
+    .expect("valid stand-in pattern")
+});
+
+/// The first stand-in in a text. Where one is used as if it were the value, nothing can work.
+pub fn stand_in_in(text: &str) -> Option<&str> {
+    STAND_IN.find(text).map(|found| found.as_str())
+}
+
+/// Whether there is nothing left to hide in a value.
+pub(crate) fn is_hidden(value: &str) -> bool {
+    value.contains("[REDACTED") || STAND_IN.find(value).is_some_and(|found| found.len() == value.len())
+}
 
 pub struct OutboundScrubber {
     known: Option<AhoCorasick>,
@@ -62,8 +83,8 @@ static TOKENS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"\b(?P<value>sk-[A-Za-z0-9_-]{20,})",
         r"\b(?P<value>xox[abprs]-[A-Za-z0-9-]{10,})",
         r"\b(?P<value>AIza[0-9A-Za-z_-]{35})",
-        r"(?i)\b(?:password|passwd|pwd|secret|client_secret|api_?key|access_token|refresh_token|session_?id)=(?P<value>[^\s&;'\x22]{6,})",
-        r"(?i)\x22(?:password|passwd|pwd|secret|client_secret|api_?key|access_?token|refresh_?token|session_?id)\x22\s*:\s*\x22(?P<value>[^\x22\\]{6,})\x22",
+        r"(?i)\b(?:password|passwd|pwd|secret|client_secret|api_?key|access_token|refresh_token|token|session|session_?id)=(?P<value>[^\s&;'\x22]{6,})",
+        r"(?i)\x22(?:password|passwd|pwd|secret|client_secret|api_?key|access_?token|refresh_?token|token|session|session_?id)\x22\s*:\s*\x22(?P<value>[^\x22\\]{6,})\x22",
     ]
     .iter()
     .map(|pattern| Regex::new(pattern).expect("valid token pattern"))
@@ -74,6 +95,17 @@ static COOKIES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?P<name>(?:Set-)?Cookie)\s*:\s*(?P<value>[^\r\n]+)")
         .expect("valid cookie pattern")
 });
+
+/// Whether something in a text looks like a cookie or token that is still readable.
+pub fn holds_a_token(text: &str) -> bool {
+    let is_readable = |found: Captures<'_>| can_hide(&found["value"]);
+    TOKENS.iter().any(|pattern| pattern.captures_iter(text).any(is_readable))
+        || COOKIES.captures_iter(text).any(|found| {
+            found["value"]
+                .split(';')
+                .any(|piece| piece.split_once('=').is_some_and(|(_, value)| can_hide(value.trim())))
+        })
+}
 
 impl OutboundScrubber {
     /// `key` belongs to one engagement, so two engagements can't be linked by their stand-ins.
@@ -172,7 +204,7 @@ impl OutboundScrubber {
         let number = match seen.get(fingerprint) {
             Some(number) => *number,
             None => {
-                let number = (self.numbers)(fingerprint).ok_or(ScrubError::Number)?;
+                let number = (self.numbers)(TOKEN, fingerprint).ok_or(ScrubError::Number)?;
                 seen.insert(fingerprint.to_string(), number);
                 number
             }
@@ -202,7 +234,7 @@ impl OutboundScrubber {
 
 /// False for something already hidden, here or before it was saved.
 fn can_hide(value: &str) -> bool {
-    !value.is_empty() && !value.contains("[TOKEN_") && !value.contains("[REDACTED")
+    !value.is_empty() && !value.contains("[TOKEN_") && !is_hidden(value)
 }
 
 /// Replaces the `value` group of every match.
@@ -248,7 +280,7 @@ fn replace_captures<'a>(
     Ok(Cow::Owned(clean))
 }
 
-fn fingerprint(key: &[u8], secret: &str) -> String {
+pub(crate) fn fingerprint(key: &[u8], secret: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(secret.as_bytes());
     hex::encode(mac.finalize().into_bytes())
@@ -328,7 +360,7 @@ mod tests {
     /// Numbers fingerprints in order, like the database does, and outlives a scrubber.
     fn numbers() -> SecretNumbers {
         let known: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        Arc::new(move |fingerprint: &str| {
+        Arc::new(move |_: &str, fingerprint: &str| {
             let mut known = known.lock().unwrap();
             let at = known.iter().position(|f| f == fingerprint);
             Some(at.unwrap_or_else(|| {
@@ -368,10 +400,10 @@ mod tests {
         let text = format!(
             "Authorization: Bearer {jwt}\nauthorization: Basic dXNlcjpodW50ZXIy\n\
              Set-Cookie: sid=abc123; Path=/; HttpOnly\nCookie: sid=abc123; theme=dark1\n\
-             {{\"password\": \"hunter2x\"}} /login?api_key=live_998877&next=/home"
+             {{\"password\": \"hunter2x\"}} /login?api_key=live_998877&next=/home {{\"token\":\"opaque-5512\"}} session=s-77120"
         );
         let clean = scrub.scrub(&text).unwrap().into_owned();
-        for hidden in ["SflKxw", "dXNlcjpo", "abc123", "dark1", "hunter2x", "live_998877"] {
+        for hidden in ["SflKxw", "dXNlcjpo", "abc123", "dark1", "hunter2x", "live_998877", "opaque-5512", "s-77120"] {
             assert!(!clean.contains(hidden), "{hidden} in {clean}");
         }
         for kept in ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.", "Path=/; HttpOnly", "next=/home"] {
@@ -413,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_secret_without_a_number_stops_the_text() {
-        let scrub = scrubber(&["alpha-secret"], b"key", Arc::new(|_: &str| None));
+        let scrub = scrubber(&["alpha-secret"], b"key", Arc::new(|_: &str, _: &str| None));
         assert!(scrub.scrub("alpha-secret").is_err());
         assert!(scrub.scrub("nothing here").is_ok());
     }

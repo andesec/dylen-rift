@@ -181,7 +181,7 @@ fn rules() -> SendRules {
     SendRules {
         local_ai_only: false,
         scrubber: Some(Arc::new(
-            OutboundScrubber::new(&secrets, key, Arc::new(|_: &str| Some(1))).unwrap(),
+            OutboundScrubber::new(&secrets, key, Arc::new(|_: &str, _: &str| Some(1))).unwrap(),
         )),
     }
 }
@@ -372,6 +372,7 @@ async fn a_whole_answer_arrives_and_goes_back_unchanged() {
                 is_error: false,
                 summary: "Found it".into(),
                 run: None,
+                request: None,
             }],
         });
         run(&server, format, &chat).await.0.unwrap();
@@ -542,7 +543,7 @@ async fn a_login_saved_while_waiting_is_hidden_from_the_next_try() {
         let nothing_known = SendRules {
             local_ai_only: false,
             scrubber: Some(Arc::new(
-                OutboundScrubber::new(&[], b"key".to_vec().into(), Arc::new(|_: &str| Some(1)))
+                OutboundScrubber::new(&[], b"key".to_vec().into(), Arc::new(|_: &str, _: &str| Some(1)))
                     .unwrap(),
             )),
         };
@@ -645,6 +646,7 @@ fn leaky() -> ChatRequest {
             is_error: true,
             summary: "Read it".into(),
             run: None,
+            request: None,
         }],
     });
     chat

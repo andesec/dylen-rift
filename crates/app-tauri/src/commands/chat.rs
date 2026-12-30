@@ -157,6 +157,8 @@ pub struct LookupView {
     is_error: bool,
     /// The queue item it came from.
     run: Option<String>,
+    /// The number of the request it came from.
+    request: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -185,12 +187,14 @@ impl From<&ChatTurn> for ChatTurnView {
                         is_error,
                         summary,
                         run,
+                        request,
                         ..
                     } => Some(LookupView {
                         summary,
                         content,
                         is_error,
                         run,
+                        request,
                     }),
                     _ => None,
                 })
@@ -295,7 +299,9 @@ impl ChatObserver for Window {
         self.flush();
         let view = ChatTurnView::from(turn);
         if let Ok(mut worked) = self.worked.lock() {
-            if worked.is_some() || view.lookups.iter().any(|lookup| lookup.run.is_some()) {
+            let did_something =
+                |lookup: &LookupView| lookup.run.is_some() || lookup.request.is_some();
+            if worked.is_some() || view.lookups.iter().any(did_something) {
                 *worked = Some((turn.id.clone(), turn.status == TurnStatus::Paused));
             }
         }
@@ -600,7 +606,7 @@ pub async fn unlock_saved_logins(
     // The system's own prompt can stay open for a long time.
     state.vault.ask_again();
     let unlocked = tauri::async_runtime::spawn_blocking(move || {
-        chat.scrubber(&engagement_id).map(|_| ())
+        chat.queue.privacy.scrubber(&engagement_id).map(|_| ())
     })
     .await;
     match unlocked {

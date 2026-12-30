@@ -27,10 +27,12 @@ function LookupLine({
   lookup,
   onShowOutput,
   onShowRequests,
+  onOpenRequest,
 }: {
   lookup: ChatLookup;
   onShowOutput: (itemId: string) => void;
   onShowRequests: (itemId: string, title: string) => void;
+  onOpenRequest: (id: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -46,6 +48,8 @@ function LookupLine({
           <WarningCircle size={14} />
         ) : lookup.run ? (
           <Wrench size={14} />
+        ) : lookup.request !== null ? (
+          <ArrowsLeftRight size={14} />
         ) : (
           <MagnifyingGlass size={14} />
         )}
@@ -55,6 +59,15 @@ function LookupLine({
       {open && (
         <>
           <pre className="tl-content">{lookup.content}</pre>
+          {lookup.request !== null && (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => lookup.request !== null && onOpenRequest(lookup.request)}
+            >
+              Open in HTTP
+            </button>
+          )}
           {lookup.run && (
             <>
               <button
@@ -190,6 +203,7 @@ interface TurnProps {
   onFork: ((turnId: string) => void) | null;
   onShowOutput: (itemId: string) => void;
   onShowRequests: (itemId: string, title: string) => void;
+  onOpenRequest: (id: number) => void;
 }
 
 export const ChatTurnView = memo(function ChatTurnView({
@@ -197,6 +211,7 @@ export const ChatTurnView = memo(function ChatTurnView({
   onFork,
   onShowOutput,
   onShowRequests,
+  onOpenRequest,
 }: TurnProps) {
   // Rendering Markdown for a long answer can take longer than the next piece needs to arrive.
   const content = useDeferredValue(turn.content);
@@ -210,6 +225,7 @@ export const ChatTurnView = memo(function ChatTurnView({
             lookup={lookup}
             onShowOutput={onShowOutput}
             onShowRequests={onShowRequests}
+            onOpenRequest={onOpenRequest}
           />
         ))}
       </div>

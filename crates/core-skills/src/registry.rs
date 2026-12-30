@@ -69,10 +69,19 @@ pub struct SkillManifest {
     /// Some of its checks are about the target's own certificate, so the Gateway shows it that one.
     #[serde(default)]
     pub looks_at_certificates: bool,
-    /// Arguments of every run, with `{target}` and `{rate}`. `$RIFT_OUT` is where results go.
+    /// How many requests the tool has under way at once when nobody says otherwise. `{threads}` is
+    /// never more than that.
+    #[serde(default = "one")]
+    pub usual_threads: u32,
+    /// Arguments of every run, with `{target}`, `{rate}` and `{threads}`. `$RIFT_OUT` is where
+    /// results go.
     pub command_args: Vec<String>,
     #[serde(default)]
     pub options: Vec<SkillOption>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// One thing about a run that can be chosen. Nothing else can be added to a command, because many
@@ -158,16 +167,34 @@ pub struct BuiltToolCommand {
     pub command: String,
 }
 
+/// How to go about a kind of testing. Has no program of its own.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MethodSkill {
+    pub id: String,
+    pub name: String,
+    #[serde(skip)]
+    pub playbook_markdown: String,
+}
+
+/// Which of the two kinds a `skill.toml` describes.
+#[derive(Deserialize)]
+struct SkillKind {
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Default)]
 pub struct SkillRegistry {
     skills: BTreeMap<String, (SkillManifest, String)>,
+    methods: BTreeMap<String, MethodSkill>,
 }
 
 impl SkillRegistry {
     /// Loads every `skills/<tool>/skill.toml` + `SKILL.md` deterministically sorted by id.
     pub fn load_from_dir(skills_dir: &Path) -> Result<Self, SkillError> {
-        let mut skills = BTreeMap::new();
+        let (mut skills, mut methods) = (BTreeMap::new(), BTreeMap::new());
         if !skills_dir.exists() {
-            return Ok(Self { skills });
+            return Ok(Self::default());
         }
         let entries = std::fs::read_dir(skills_dir)
             .map_err(|e| SkillError::Io(skills_dir.display().to_string(), e))?;
@@ -183,19 +210,33 @@ impl SkillRegistry {
             }
             let raw_toml = std::fs::read_to_string(&manifest_path)
                 .map_err(|e| SkillError::Io(manifest_path.display().to_string(), e))?;
-            let manifest: SkillManifest = toml::from_str(&raw_toml)
-                .map_err(|e| SkillError::Manifest(manifest_path.display().to_string(), e.to_string()))?;
+            let unreadable = |e: toml::de::Error| {
+                SkillError::Manifest(manifest_path.display().to_string(), e.to_string())
+            };
             let playbook_path = dir.join("SKILL.md");
             let playbook_markdown = if playbook_path.is_file() {
                 std::fs::read_to_string(&playbook_path).unwrap_or_default()
             } else {
                 String::new()
             };
+            let kind: SkillKind = toml::from_str(&raw_toml).map_err(unreadable)?;
+            if kind.kind.as_deref() == Some("method") {
+                let method: MethodSkill = toml::from_str(&raw_toml).map_err(unreadable)?;
+                methods.insert(method.id.clone(), MethodSkill { playbook_markdown, ..method });
+                continue;
+            }
+            let manifest: SkillManifest = toml::from_str(&raw_toml).map_err(unreadable)?;
             skills.insert(manifest.id.clone(), (manifest, playbook_markdown));
         }
-        Ok(Self { skills })
+        Ok(Self { skills, methods })
     }
 
+    /// A skill that explains how to test something, without a tool of its own.
+    pub fn method(&self, id: &str) -> Option<&MethodSkill> {
+        self.methods.get(id)
+    }
+
+    /// The tools.
     pub fn list(&self) -> Vec<SkillDescriptor> {
         self.skills
             .values()
@@ -294,14 +335,18 @@ impl SkillRegistry {
         let is_nmap = manifest.output_format == SkillOutputFormat::NmapXml;
         let pinned = is_nmap.then(|| split_nmap_host_port(&target)).flatten();
         let host = pinned.as_ref().map_or(target.as_str(), |(host, _)| host);
-        let rate = scope.max_requests_per_sec.max(1).to_string();
+        let limit = scope.max_requests_per_sec.max(1);
+        let rate = limit.to_string();
+        // What is under way waits at the Gateway for its turn while the tool's own clock runs. More
+        // than this would only wait there until the tool gives up on it.
+        let threads = limit.saturating_mul(2).min(manifest.usual_threads.max(2)).to_string();
         let quoted = |arg: &str| {
             if arg.contains("{target}") {
                 posix_single_quote(&arg.replace("{target}", host))
             } else if arg.starts_with('$') {
                 format!("\"{arg}\"")
             } else {
-                arg.replace("{rate}", &rate)
+                arg.replace("{rate}", &rate).replace("{threads}", &threads)
             }
         };
 

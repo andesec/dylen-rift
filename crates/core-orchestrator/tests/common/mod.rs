@@ -9,13 +9,14 @@ use std::time::Duration;
 use chrono::Utc;
 use core_ai::{HttpClients, RetryPolicy};
 use core_domain::{
-    AiConnection, AutonomyMode, ChatThread, ChatTurn, ConnectionKind, ContainerIsolationMode,
-    Engagement, EngagementPreset, QueueItem, ReportedModel, RequestFormat, RunsOn, ScopePolicy,
-    Thinking, ThinkingLevel,
+    AgentRequest, AiConnection, AutonomyMode, BodyKind, ChatThread, ChatTurn, ConnectionKind,
+    ContainerIsolationMode, Engagement, EngagementPreset, HttpMessage, HttpOutcome, HttpPage, HttpRow,
+    HttpText, Kept, QueueItem, ReportedModel, RequestFormat, RunsOn, ScopePolicy, Thinking,
+    ThinkingLevel, TrafficSource,
 };
 use core_orchestrator::{
-    ChatEngine, ChatObserver, Hold, Job, Mention, NewMessage, News, Queue, Ran, Runner, Signal,
-    WorkspaceFiles,
+    compose, ChatEngine, ChatObserver, Hold, Job, LoginHeader, Mention, NewMessage, News, Queue, Ran,
+    Runner, SavedTraffic, Signal, WorkspaceFiles,
 };
 use core_skills::SkillRegistry;
 use core_security::{EncryptedVault, InMemoryMasterKeyProvider, MasterKeyProvider, VaultError};
@@ -231,7 +232,7 @@ pub fn lab(server: Server, format: RequestFormat, model: ReportedModel, runs_on:
     let runner = Arc::new(PretendRunner::default());
     let queue = queue(storage.clone(), vault.clone(), runner.clone(), Arc::default());
     Lab {
-        runner,
+        runner: runner.clone(),
         engine: ChatEngine {
             storage,
             vault,
@@ -239,11 +240,11 @@ pub fn lab(server: Server, format: RequestFormat, model: ReportedModel, runs_on:
             offered: Mutex::default(),
             clients: HttpClients::new().unwrap(),
             files: Arc::new(NoFiles),
+            traffic: runner.traffic.clone(),
             policy: RetryPolicy {
                 first_wait: Duration::from_millis(1),
                 ..RetryPolicy::default()
             },
-            key_guard: Mutex::new(()),
         },
         engagement,
         server,
@@ -296,6 +297,77 @@ impl Lab {
 }
 
 
+/// Traffic that was kept, by number from 1 on.
+#[derive(Default)]
+pub struct PretendTraffic(pub Mutex<Vec<HttpMessage>>);
+
+impl PretendTraffic {
+    /// Keeps a request with its answer, and returns its number.
+    pub fn keep(&self, host: &str, head: &str, body: &str, answer: &str) -> i64 {
+        let mut all = self.0.lock().unwrap();
+        let id = all.len() as i64 + 1;
+        let side = |head: &str, body: &str| HttpText {
+            head: head.into(),
+            body: body.into(),
+            readable: body.into(),
+            kind: if body.is_empty() { BodyKind::Empty } else { BodyKind::Text },
+            size: body.len() as u64,
+            shortened: false,
+        };
+        let mut words = head.split(' ');
+        let method = words.next().unwrap().to_string();
+        let target = words.next().unwrap();
+        all.push(HttpMessage {
+            row: HttpRow {
+                id,
+                at: Utc::now(),
+                source: TrafficSource::Agent,
+                run_id: None,
+                parent_id: None,
+                login_label: None,
+                encrypted: false,
+                host: host.into(),
+                port: 80,
+                method: Some(method),
+                path: target.split('?').next().unwrap().into(),
+                has_query: target.contains('?'),
+                outcome: HttpOutcome::Answered,
+                status: Some(200),
+                note: None,
+                content_type: Some("application/json".into()),
+                size: answer.len() as u64,
+                took_ms: 1,
+                answer_kept: Kept::Whole,
+            },
+            url: format!("http://{host}{target}"),
+            remark: None,
+            request: side(head, body),
+            answer: Some(side("HTTP/1.1 200 OK\nSet-Cookie: sid=fresh-session", answer)),
+        });
+        id
+    }
+}
+
+impl SavedTraffic for PretendTraffic {
+    fn list<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: Option<i64>,
+        _: usize,
+    ) -> BoxFuture<'a, Result<HttpPage, String>> {
+        let rows: Vec<HttpRow> =
+            self.0.lock().unwrap().iter().rev().map(|message| message.row.clone()).collect();
+        let total = rows.len() as u64;
+        async move { Ok(HttpPage { rows, matching: total, total }) }.boxed()
+    }
+
+    fn read<'a>(&'a self, _: &'a str, id: i64) -> BoxFuture<'a, Result<HttpMessage, String>> {
+        let found = self.0.lock().unwrap().iter().find(|message| message.row.id == id).cloned();
+        async move { found.ok_or("This request isn't there anymore.".to_string()) }.boxed()
+    }
+}
+
 /// A container that notes what was started in it, and does what the test wants.
 #[derive(Default)]
 pub struct PretendRunner {
@@ -313,6 +385,10 @@ pub struct PretendRunner {
     pub writes: Mutex<String>,
     /// Where the run that is on now tells its news.
     pub news: Mutex<Option<mpsc::UnboundedSender<News>>>,
+    pub traffic: Arc<PretendTraffic>,
+    /// The requests that went out, and the body every one of them is answered with.
+    pub sent: Mutex<Vec<String>>,
+    pub answers: Mutex<String>,
 }
 
 impl PretendRunner {
@@ -370,6 +446,29 @@ impl Runner for PretendRunner {
                 results_complete: true,
                 ..Ran::default()
             }
+        }
+        .boxed()
+    }
+
+    fn send<'a>(
+        &'a self,
+        engagement: &'a Engagement,
+        _: &'a QueueItem,
+        request: &'a AgentRequest,
+        login: Option<LoginHeader>,
+    ) -> BoxFuture<'a, Result<HttpRow, String>> {
+        async move {
+            let original = match request.from {
+                Some(id) => Some(self.traffic.read(&engagement.id, id).await?),
+                None => None,
+            };
+            let composed = compose(request, original.as_ref())?;
+            self.sent.lock().unwrap().push(composed.text.clone());
+            self.logins.lock().unwrap().extend(login.map(|login| login.line().to_string()));
+            let (head, body) = composed.text.split_once("\n\n").unwrap();
+            let answer = self.answers.lock().unwrap().clone();
+            let id = self.traffic.keep(&composed.host, head, body, &answer);
+            Ok(self.traffic.read(&engagement.id, id).await?.row)
         }
         .boxed()
     }

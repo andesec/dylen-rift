@@ -43,6 +43,14 @@ Some requests aren't sent, and Rift says which part is the problem. Servers forg
 
 A redirect isn't followed by itself. **Follow** prepares the next request, and you decide whether to send it.
 
+## Working on it with the agent
+
+**Ask in Chat**, above a request, attaches it to your message together with its answer. Write what you want to know, such as "does this work for other orders too?". The agent can also find and read requests by itself, change one thing about one and send it. It asks you first when that tests or changes something, or uses a login.
+
+It doesn't see everything you see. Passwords, tokens and cookies are replaced by stand-ins such as `[TOKEN_1]`, and personal data by ones such as `[EMAIL_1]` or `[CARD_1]`. The same value always gets the same stand-in, so the agent can still tell that two orders belong to different people. Turn hiding personal data off or on with **Hide personal data from AI** in **Scope & rules**.
+
+This isn't complete. A name in the middle of a sentence, or in a table without field names, gets through. For real customer or patient data, turn on **Local AI only**.
+
 ## Finding something in the list
 
 Type a word to search in addresses, or be more precise:

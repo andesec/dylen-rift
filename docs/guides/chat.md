@@ -33,6 +33,7 @@ Before anything leaves your computer, Rift replaces your saved logins, and anyth
 
 - **Saved values shorter than 6 characters aren't hidden.** Hiding a word like "admin" everywhere would ruin the text.
 - Saved chats keep the stand-ins, whichever model you use.
+- **Personal data from your targets** gets stand-ins too, such as `[EMAIL_1]`: names, addresses, phone numbers, and ID, card and health data. What you type yourself is sent as you wrote it. This isn't complete, so use **Local AI only** for real customer or patient data. The switch is **Hide personal data from AI** in **Scope & rules**.
 - If your computer doesn't let Rift unlock your saved logins, Rift doesn't know what to hide. It sends nothing to cloud models until you click **Unlock logins**. Models on your own device still work.
 - With **Local AI only** on in **Scope & rules**, cloud models can't be used in that engagement. Turning it on stops an answer that is on its way from one.
 

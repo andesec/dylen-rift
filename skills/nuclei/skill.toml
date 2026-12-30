@@ -11,8 +11,9 @@ description = "Compares a target with thousands of templates for known vulnerabi
 supports_auth_env = true
 auth_header_flag = "-H"
 looks_at_certificates = true
+usual_threads = 25
 # Rift itself notices when a target stops answering, and says why. Hence no error limit here.
-command_args = ["-u", "{target}", "-p", "$RIFT_PROXY", "-timeout", "30", "-nmhe", "-t", "/usr/share/rift/nuclei-templates", "-etags", "dos,intrusive,bruteforce", "-ni", "-duc", "-nc", "-stats", "-rl", "{rate}", "-jle", "$RIFT_OUT"]
+command_args = ["-u", "{target}", "-p", "$RIFT_PROXY", "-timeout", "30", "-nmhe", "-t", "/usr/share/rift/nuclei-templates", "-etags", "dos,intrusive,bruteforce", "-ni", "-duc", "-nc", "-stats", "-rl", "{rate}", "-c", "{threads}", "-pc", "2", "-jle", "$RIFT_OUT"]
 
 [[options]]
 name = "severity"

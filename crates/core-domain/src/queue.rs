@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{CapabilityTier, Trouble};
+use crate::{AgentRequest, CapabilityTier, Trouble};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,13 +85,21 @@ pub struct QueueItem {
     pub turn_id: Option<String>,
     pub call_id: Option<String>,
     pub plan_check_id: Option<String>,
-    /// `None` for a command that isn't one of the tools.
+    /// `None` for a command that isn't one of the tools. For a request it says what an approval is
+    /// for: `request` or `request_change`, with `@` and the login when it signs in.
     pub tool_id: Option<String>,
     pub tier: CapabilityTier,
     /// Can only be allowed for this one time.
     pub once_only: bool,
     pub title: String,
+    /// Empty for a request.
     pub command: String,
+    /// Set when this is a single web request of the agent.
+    #[serde(default)]
+    pub request: Option<AgentRequest>,
+    /// The number under which HTTP lists what was sent.
+    #[serde(default)]
+    pub sent_as: Option<i64>,
     /// The user changed the command, so it is checked like one they typed.
     pub edited: bool,
     pub target: Option<String>,
@@ -115,6 +123,12 @@ pub struct QueueItem {
     /// When its target stopped answering, and why.
     #[serde(default)]
     pub troubles: Vec<Trouble>,
+    /// The user lets it start beside whatever runs already.
+    #[serde(default)]
+    pub alongside: bool,
+    /// Which of the Runs tabs shows it, counted from 0. Means nothing before it starts.
+    #[serde(default)]
+    pub lane: u8,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,

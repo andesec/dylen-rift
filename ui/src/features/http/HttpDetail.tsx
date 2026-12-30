@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import {
   ArrowBendDownRight,
   ArrowsLeftRight,
+  ChatCircle,
   Check,
   CircleNotch,
   Copy as CopyIcon,
@@ -50,6 +51,7 @@ interface HttpDetailProps {
   containerRunning: boolean;
   startingContainer: boolean;
   onStartContainer: () => void;
+  onAskInChat: (row: HttpRow) => void;
 }
 
 function sourceOf(row: HttpRow, runs: Map<string, string>): string {
@@ -77,6 +79,7 @@ export function HttpDetail({
   containerRunning,
   startingContainer,
   onStartContainer,
+  onAskInChat,
 }: HttpDetailProps) {
   const [sizeRef, both] = useAtLeast(SIDE_BY_SIDE);
   const wantsFocus = useRef(false);
@@ -107,6 +110,14 @@ export function HttpDetail({
             ? marked(beginning(url, LONGEST_URL) + (url.length > LONGEST_URL ? "…" : ""))
             : `#${id}`}
         </div>
+        {row && row.method !== null && (
+          <IconButton
+            label="Ask in Chat: attaches this request with its answer"
+            onClick={() => onAskInChat(row)}
+          >
+            <ChatCircle size={15} />
+          </IconButton>
+        )}
         {url && <CopyButton label="Copy the address" text={() => url} />}
         <IconButton label="Close this request" onClick={() => closeMessage(engagementId)}>
           <X size={15} />

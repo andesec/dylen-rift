@@ -8,12 +8,13 @@ use std::sync::Arc;
 use chrono::{Timelike, Utc};
 use common::*;
 use core_domain::{
-    AskedBy, Engagement, PermissionDecision, QueueItem, QueueState, RunOutcome, SecretKind,
+    AgentRequest, AskedBy, Engagement, PermissionDecision, QueueItem, QueueState, RunOutcome, SecretKind,
     TestingHours, Trouble, TroubleCause, VaultSecretMeta,
 };
-use core_orchestrator::{Ask, Hold, News, Queue, Signal, What};
+use core_orchestrator::{compose, Ask, Hold, News, Queue, SavedTraffic, Signal, What};
 use core_security::{EncryptedVault, InMemoryMasterKeyProvider};
 use core_storage::Storage;
+use serde_json::{json, Value};
 
 struct Bench {
     queue: Arc<Queue>,
@@ -189,6 +190,89 @@ async fn one_runs_at_a_time_and_a_call_runs_once() {
 }
 
 #[tokio::test]
+async fn runs_side_by_side_are_the_users_choice_and_dont_touch_each_other() {
+    let mut bench = bench();
+    bench.runner.keeps_running.store(true, Ordering::SeqCst);
+    let first = bench.ask(tool("httpx", "app.acme.test/1"));
+    let beside = bench.ask(tool("httpx", "app.acme.test/2"));
+    let after = bench.ask(tool("httpx", "app.acme.test/3"));
+    bench.becomes(&first, QueueState::Running).await;
+    assert_eq!(bench.item(&beside.id).state, QueueState::Waiting);
+    bench.queue.run_alongside(&beside.id).unwrap();
+    bench.becomes(&beside, QueueState::Running).await;
+    until("the second is on", || bench.runner.started().len() == 2).await;
+    assert_eq!([bench.item(&first.id).lane, bench.item(&beside.id).lane], [0, 1]);
+
+    // The news is about the run that started last.
+    let tell = |news: News| {
+        bench.runner.news.lock().unwrap().as_ref().unwrap().send(news).unwrap();
+    };
+    tell(News::Trouble(Trouble {
+        at: Utc::now(),
+        host: "app.acme.test".into(),
+        port: 80,
+        cause: TroubleCause::DoesntAnswer,
+        failed: "It didn't answer.".into(),
+        checked: Vec::new(),
+        came_back: false,
+    }));
+    bench.becomes(&beside, QueueState::HeldByTarget).await;
+    assert_eq!(bench.item(&first.id).state, QueueState::Running);
+    assert_eq!(bench.runner.signals.lock().unwrap()[..], [Signal::Hold]);
+
+    // The next one waits for both of them.
+    bench.queue.stop(&first.id).unwrap();
+    bench.becomes(&first, QueueState::Stopped).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(bench.item(&beside.id).state, QueueState::HeldByTarget);
+    assert_eq!(bench.item(&after.id).state, QueueState::Waiting);
+
+    bench.change_scope(|scope| scope.excluded_targets.push("/admin/*".into()));
+    bench.queue.resume_held_by_target(&beside.id, false).unwrap();
+    bench.becomes(&beside, QueueState::Running).await;
+    bench.runner.may_finish.notify_one();
+    bench.becomes(&beside, QueueState::Finished).await;
+    assert!(bench.item(&beside.id).note.unwrap().contains("scope changed"));
+    bench.becomes(&after, QueueState::Running).await;
+    assert_eq!(bench.item(&after.id).lane, 0);
+    assert!(bench.queue.run_alongside(&beside.id).is_err(), "it is over");
+}
+
+#[tokio::test]
+async fn testing_hours_hold_everything_that_runs() {
+    let mut bench = bench();
+    bench.runner.keeps_running.store(true, Ordering::SeqCst);
+    let now = Utc::now();
+    let minute = (now.hour() * 60 + now.minute()) as u16;
+    bench.change_scope(|scope| {
+        scope.testing_hours = TestingHours {
+            enabled: true,
+            start_minute_utc: (minute + 1440 - 60) % 1440,
+            end_minute_utc: (minute + 60) % 1440,
+        };
+    });
+    let both = [1, 2].map(|n| bench.ask(tool("httpx", &format!("app.acme.test/{n}"))));
+    bench.becomes(&both[0], QueueState::Running).await;
+    bench.queue.run_alongside(&both[1].id).unwrap();
+    bench.becomes(&both[1], QueueState::Running).await;
+    let view = || bench.queue.view(&bench.engagement.id).unwrap();
+
+    bench.clock.store(2 * 3600, Ordering::SeqCst);
+    bench.queue.resume_held(&bench.engagement.id);
+    for item in &both {
+        bench.becomes(item, QueueState::HeldByHours).await;
+    }
+    assert!(!view().resumes_by_itself);
+    bench.queue.resume_held(&bench.engagement.id);
+    assert!(view().resumes_by_itself);
+    bench.clock.store(24 * 3600, Ordering::SeqCst);
+    bench.queue.resume_held(&bench.engagement.id);
+    for item in &both {
+        bench.becomes(item, QueueState::Running).await;
+    }
+}
+
+#[tokio::test]
 async fn a_restart_starts_nothing_by_itself() {
     let bench = bench();
     bench.runner.keeps_running.store(true, Ordering::SeqCst);
@@ -295,6 +379,134 @@ async fn logins_stay_out_of_commands_and_are_the_users_to_give() {
     assert!(!serde_json::to_string(&item).unwrap().contains("secret-of-User A"));
     let block = bench.storage.get_terminal_block(id, &signed_in.id).unwrap();
     assert!(!block.output_scrubbed.contains("secret-of-User A"));
+}
+
+#[tokio::test]
+async fn a_request_asks_by_what_it_does_and_an_approval_goes_no_further() {
+    let mut bench = bench();
+    let id = bench.engagement.id.clone();
+    bench.queue.pause_queue(&id, true).unwrap();
+    for login in ["User A", "User B"] {
+        bench.vault.set_secret(login, Some(id.clone()), format!("secret-of-{login}")).unwrap();
+        bench
+            .storage
+            .upsert_vault_meta(&VaultSecretMeta {
+                id: login.into(),
+                engagement_id: Some(id.clone()),
+                handle: format!("vault://{login}"),
+                label: login.into(),
+                username: String::new(),
+                kind: SecretKind::ApiToken,
+                notes: String::new(),
+                created_at: Utc::now(),
+            })
+            .unwrap();
+    }
+    let traffic = bench.runner.traffic.clone();
+    let order = traffic.keep(
+        "app.acme.test",
+        "GET /orders?id=103 HTTP/1.1\nHost: app.acme.test\nCookie: sid=raw-session",
+        "",
+        "{}",
+    );
+    let original = traffic.read(&id, order).await.unwrap();
+    let mut calls = 0;
+    let mut ask = |bench: &Bench, changes: Value, address: Option<&str>, login: Option<&str>| {
+        calls += 1;
+        let request = AgentRequest {
+            from: address.is_none().then_some(order),
+            address: address.map(str::to_string),
+            changes: serde_json::from_value(changes).unwrap(),
+        };
+        let composed = compose(&request, address.is_none().then_some(&original)).unwrap();
+        bench.agent(&format!("c{calls}"), What::Request(Box::new((request, composed))), login)
+    };
+    use QueueState::{Blocked, NeedsApproval, Waiting};
+
+    let looks = |path: &str| Some(format!("http://app.acme.test{path}"));
+    assert_eq!(ask(&bench, json!({}), looks("/robots.txt").as_deref(), None).unwrap().state, Waiting);
+    assert_eq!(ask(&bench, json!({}), None, None).unwrap().state, Waiting);
+    assert_eq!(ask(&bench, json!({}), Some("http://evil.example/"), None).unwrap().state, Blocked);
+
+    let other_order = || json!({ "query": { "id": 104 } });
+    let post = || json!({ "method": "POST" });
+    let delete = || json!({ "method": "DELETE" });
+    let tests = ask(&bench, other_order(), None, None).unwrap();
+    assert_eq!(tests.state, NeedsApproval);
+    bench.allow(&tests, PermissionDecision::AllowInEngagement).unwrap();
+    assert_eq!(ask(&bench, other_order(), None, None).unwrap().state, Waiting);
+
+    // Whatever the settings are, a change asks, and a login does for itself.
+    use core_domain::TierPolicyDefault::AutoApproved;
+    bench.change_scope(|scope| scope.active_scan_policy = AutoApproved);
+    let changes = ask(&bench, post(), None, None).unwrap();
+    assert_eq!(changes.state, NeedsApproval);
+    let as_a = ask(&bench, other_order(), None, Some("User A")).unwrap();
+    assert_eq!(as_a.state, NeedsApproval);
+    let kept = ask(&bench, json!({ "keep_login": true }), None, None).unwrap();
+    assert_eq!(kept.state, NeedsApproval, "the cookie of the original signs in, too");
+    assert!(bench.allow(&changes, PermissionDecision::AllowAlwaysInScope).is_err());
+    bench.allow(&changes, PermissionDecision::AllowInEngagement).unwrap();
+    bench.allow(&as_a, PermissionDecision::AllowInEngagement).unwrap();
+    assert_eq!(ask(&bench, post(), None, None).unwrap().state, Waiting);
+    assert_eq!(ask(&bench, other_order(), None, Some("User A")).unwrap().state, Waiting);
+    for (changes, login) in [
+        (other_order(), Some("User B")),
+        (post(), Some("User A")),
+        (json!({ "keep_login": true }), None),
+        (json!({ "keep_login": true }), Some("User A")),
+        (delete(), None),
+    ] {
+        let item = ask(&bench, changes.clone(), None, login).unwrap();
+        assert_eq!(item.state, NeedsApproval, "{changes} as {login:?}");
+    }
+    let deletes = ask(&bench, delete(), None, None).unwrap();
+    assert!(bench.allow(&deletes, PermissionDecision::AllowInEngagement).is_err());
+
+    // Neither a stand-in nor a secret goes into the queue.
+    for value in ["[EMAIL_1]", "[TOKEN_2]", "secret-of-User A"] {
+        assert!(ask(&bench, json!({ "query": { "q": value } }), None, None).is_err(), "{value}");
+    }
+    let stored = serde_json::to_string(&bench.storage.open_queue_items(&id).unwrap()).unwrap();
+    assert!(!stored.contains("raw-session") && !stored.contains("secret-of"), "{stored}");
+}
+
+#[tokio::test]
+async fn a_request_goes_beside_a_scan_and_signs_in_on_the_way_out() {
+    let bench = bench();
+    let id = bench.engagement.id.clone();
+    bench.vault.set_secret("a", Some(id.clone()), "secret-of-User A".into()).unwrap();
+    bench
+        .storage
+        .upsert_vault_meta(&VaultSecretMeta {
+            id: "a".into(),
+            engagement_id: Some(id.clone()),
+            handle: "vault://a".into(),
+            label: "User A".into(),
+            username: String::new(),
+            kind: SecretKind::ApiToken,
+            notes: String::new(),
+            created_at: Utc::now(),
+        })
+        .unwrap();
+    bench.runner.keeps_running.store(true, Ordering::SeqCst);
+    let scan = bench.ask(tool("httpx", "app.acme.test"));
+    bench.becomes(&scan, QueueState::Running).await;
+    let request = AgentRequest {
+        address: Some("http://app.acme.test/orders/104".into()),
+        ..AgentRequest::default()
+    };
+    let composed = compose(&request, None).unwrap();
+    let what = What::Request(Box::new((request, composed)));
+    let item = bench.agent("c1", what, Some("User A")).unwrap();
+    bench.allow(&item, PermissionDecision::AllowOnce).unwrap();
+    bench.becomes(&item, QueueState::Finished).await;
+    assert_eq!(bench.item(&scan.id).state, QueueState::Running);
+    assert_eq!(bench.item(&item.id).sent_as, Some(1));
+    let logins = bench.runner.logins.lock().unwrap().clone();
+    assert_eq!(logins, ["Authorization: Bearer secret-of-User A"]);
+    bench.runner.may_finish.notify_one();
+    bench.becomes(&scan, QueueState::Finished).await;
 }
 
 #[tokio::test]

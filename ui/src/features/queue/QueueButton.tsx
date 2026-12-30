@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
+  ArrowsSplit,
   ArrowUp,
   ArrowsLeftRight,
   ChatCircle,
@@ -24,7 +25,7 @@ import type { QueueItem, QueueView } from "../../lib/types";
 import { useDismiss } from "../../lib/useDismiss";
 import { useNow } from "../../lib/useNow";
 import { requestCount } from "../../lib/webFormat";
-import { elapsed, isActive, whyWaiting } from "./queueStore";
+import { elapsed, isActive, useSpeed, whyWaiting } from "./queueStore";
 
 interface QueueButtonProps {
   queue: QueueView;
@@ -32,7 +33,7 @@ interface QueueButtonProps {
   startingContainer: boolean;
   onStartContainer: () => void;
   onOpenScope: () => void;
-  onWatch: () => void;
+  onWatch: (item: QueueItem) => void;
   onShowOutput: (itemId: string) => void;
   onShowRequests: (item: QueueItem) => void;
   /** Prepares a message about a run that is on hold. */
@@ -98,6 +99,7 @@ export function QueueButton({
   );
   const paused = queue.switches.queuePaused;
   const now = useNow(open && running.length > 0);
+  const speed = useSpeed(queue.engagementId);
 
   const act = (action: Promise<void>) => {
     setError(null);
@@ -134,7 +136,11 @@ export function QueueButton({
         <div ref={menuRef} className="menu queue-menu" role="group" aria-label="Queue">
           <div className="queue-head">
             <strong>Queue</strong>
-            <span>Up to {maxRequestsPerSec} req/s</span>
+            <span>
+              {speed > 0
+                ? `${speed} of ${maxRequestsPerSec} requests per second`
+                : `Up to ${maxRequestsPerSec} requests per second`}
+            </span>
             <IconButton
               label={
                 paused
@@ -230,15 +236,17 @@ export function QueueButton({
                 >
                   <ArrowsLeftRight size={15} />
                 </IconButton>
-                <IconButton
-                  label="Watch in Runs"
-                  onClick={() => {
-                    close();
-                    onWatch();
-                  }}
-                >
-                  <TerminalWindow size={15} />
-                </IconButton>
+                {item.request === null && (
+                  <IconButton
+                    label="Watch in Runs"
+                    onClick={() => {
+                      close();
+                      onWatch(item);
+                    }}
+                  >
+                    <TerminalWindow size={15} />
+                  </IconButton>
+                )}
                 {item.state !== "held_by_target" && (
                   <IconButton label="Stop" onClick={() => act(api.stopQueueItem(item.id))}>
                     <Stop size={15} />
@@ -264,6 +272,20 @@ export function QueueButton({
                   )
                 }
               >
+                {item.state === "waiting" &&
+                  !item.alongside &&
+                  item.request === null &&
+                  !paused &&
+                  !(queue.switches.agentPaused && item.askedBy === "agent") &&
+                  queue.hold === null &&
+                  running.length > 0 && (
+                    <IconButton
+                      label="Run alongside: start it now, within the same speed limit"
+                      onClick={() => act(api.runQueueItemAlongside(item.id))}
+                    >
+                      <ArrowsSplit size={15} />
+                    </IconButton>
+                  )}
                 {index > 0 && (
                   <IconButton label="Move up" onClick={() => act(api.moveQueueItemUp(item.id))}>
                     <ArrowUp size={15} />
@@ -307,7 +329,7 @@ export function QueueButton({
                       <ArrowsLeftRight size={15} />
                     </IconButton>
                   )}
-                  {item.result && (
+                  {item.result && item.request === null && (
                     <IconButton
                       label="Show its output"
                       onClick={() => {
@@ -324,7 +346,7 @@ export function QueueButton({
           </div>
 
           <div className="queue-foot">
-            Tools run one at a time, so together they stay within your speed limit.
+            Everything together stays within your speed limit. What you send yourself goes first.
           </div>
         </div>
       )}

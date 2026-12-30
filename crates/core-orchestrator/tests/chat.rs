@@ -162,7 +162,9 @@ async fn a_lookup_only_reaches_its_own_engagement() {
     let lookups = Lookups {
         storage,
         files: &NoFiles,
+        traffic: &PretendTraffic::default(),
         engagement: &lab.engagement,
+        hide_secrets: &|text| Ok(text.to_string()),
         hide: &|text| Ok(text.to_string()),
     };
     let everything = [
@@ -185,6 +187,70 @@ async fn a_lookup_only_reaches_its_own_engagement() {
     ] {
         assert!(lookups.mention(&mention).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn personal_data_from_a_target_is_hidden_and_what_the_user_types_isnt() {
+    let format = RequestFormat::ChatCompletions;
+    let server = Server::start(move |n, _| match n % 2 {
+        0 => calls("read_command_output", json!({ "id": "command" })),
+        _ => says(format, "Done", 100),
+    })
+    .await;
+    let mut lab = lab(server, format, model(), RunsOn::Cloud);
+    let id = lab.engagement.id.clone();
+    let storage = lab.engine.storage.clone();
+    storage
+        .create_terminal_session(&TerminalSessionRecord {
+            id: "session".into(),
+            engagement_id: id.clone(),
+            title: "Shell".into(),
+            created_at: Utc::now(),
+            closed_at: None,
+        })
+        .unwrap();
+    let orders = r#"[{"orderId":103,"email":"amina@mail.example"},{"orderId":104,"email":"omar@mail.example"},{"orderId":105,"email":"Amina@mail.example"}]"#;
+    storage
+        .upsert_terminal_block(&TerminalCommandBlock {
+            id: "command".into(),
+            session_id: "session".into(),
+            engagement_id: id.clone(),
+            origin: TerminalBlockOrigin::Human,
+            tool_id: None,
+            command: "curl app.acme.test/orders".into(),
+            cwd: "/".into(),
+            output_scrubbed: orders.into(),
+            exit_code: Some(0),
+            duration_ms: Some(1),
+            started_at: Utc::now(),
+            finished_at: Some(Utc::now()),
+        })
+        .unwrap();
+    // What the model got back from its first call.
+    let read = |request: &Value| {
+        let messages = request["messages"].as_array().unwrap();
+        messages.iter().find(|message| message["role"] == "tool").unwrap().to_string()
+    };
+    let thread = lab.say(lab.thread(), "Does typed@mail.example own one of them?").await;
+    let sent = lab.server.sent()[1].clone();
+    assert!(sent.to_string().contains("typed@mail.example"), "{sent}");
+    let sent = read(&sent);
+    for hidden in ["amina@", "Amina@", "omar@"] {
+        assert!(!sent.contains(hidden), "{hidden} in {sent}");
+    }
+    assert_eq!(sent.matches("[EMAIL_1]").count(), 2, "{sent}");
+    for kept in ["103", "104", "[EMAIL_2]"] {
+        assert!(sent.contains(kept), "{kept} not in {sent}");
+    }
+
+    lab.engagement.scope.hide_personal_data = false;
+    storage
+        .update_engagement_scope(&id, &lab.engagement.scope, lab.engagement.container_mode)
+        .unwrap();
+    lab.say(thread, "And now?").await;
+    let later = lab.server.sent()[3].clone();
+    assert!(later.to_string().contains("omar@mail.example"), "it counts from then on: {later}");
+    assert_eq!(read(&later), sent, "what was sent before stays");
 }
 
 #[tokio::test]
@@ -360,7 +426,11 @@ async fn locked_logins_keep_a_message_from_a_cloud_but_not_from_an_own_model() {
             .unwrap()
             .set_secret("login", None, "a saved login".into())
             .unwrap();
-        lab.engine.vault = Arc::new(EncryptedVault::open(path, Box::new(Denies)).unwrap());
+        let locked = Arc::new(EncryptedVault::open(path, Box::new(Denies)).unwrap());
+        lab.engine.vault = locked.clone();
+        // The Queue knows what to hide, and uses the same vault.
+        let storage = lab.engine.storage.clone();
+        lab.engine.queue = queue(storage, locked, lab.runner.clone(), Clock::default());
 
         let message = NewMessage {
             id: "one".into(),

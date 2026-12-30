@@ -30,6 +30,7 @@ import type {
   PracticeLabRecord,
   QueueItem,
   QueueView,
+  RequestPreview,
   RuntimeDiscoveryStatus,
   SaveAiConnectionInput,
   ScopeCheckResult,
@@ -358,8 +359,18 @@ export const api = {
     });
   },
 
+  /** What a request of the agent looks like, for the user to decide about. */
+  previewAgentRequest(itemId: string): Promise<RequestPreview> {
+    return invoke<RequestPreview>("preview_agent_request", { itemId });
+  },
+
   stopQueueItem(itemId: string): Promise<void> {
     return invoke<void>("stop_queue_item", { itemId });
+  },
+
+  /** Starts something that waits beside what runs now. */
+  runQueueItemAlongside(itemId: string): Promise<void> {
+    return invoke<void>("run_queue_item_alongside", { itemId });
   },
 
   moveQueueItemUp(itemId: string): Promise<void> {
@@ -383,27 +394,34 @@ export const api = {
     return invoke<void>("resume_held_by_target", { itemId, dontHoldAgain });
   },
 
-  /** Shows an engagement's runs, starting with the latest ones. Returns how to end that. */
-  attachRuns(engagementId: string, onRawBytes: (bytes: Uint8Array) => void): () => void {
+  /**
+   * Shows one of an engagement's Runs tabs, counted from 0, starting with the latest runs. Returns
+   * how to end that.
+   */
+  attachRuns(
+    engagementId: string,
+    lane: number,
+    onRawBytes: (bytes: Uint8Array) => void,
+  ): () => void {
     const view = nextRunsView++;
     const rawChannel = createBinaryChannel(onRawBytes);
-    invoke<void>("attach_runs", { engagementId, view, rawChannel }).catch((err) =>
+    invoke<void>("attach_runs", { engagementId, lane, view, rawChannel }).catch((err) =>
       console.error("[Dylen Rift] attach runs", err),
     );
-    return () => void invoke<void>("detach_runs", { engagementId, view }).catch(() => {});
+    return () => void invoke<void>("detach_runs", { engagementId, lane, view }).catch(() => {});
   },
 
-  sendRunInput(engagementId: string, data: string): Promise<void> {
-    return invoke<void>("send_run_input", { engagementId, data });
+  sendRunInput(engagementId: string, lane: number, data: string): Promise<void> {
+    return invoke<void>("send_run_input", { engagementId, lane, data });
   },
 
-  resizeRuns(engagementId: string, cols: number, rows: number): Promise<void> {
-    return invoke<void>("resize_runs", { engagementId, cols, rows });
+  resizeRuns(engagementId: string, lane: number, cols: number, rows: number): Promise<void> {
+    return invoke<void>("resize_runs", { engagementId, lane, cols, rows });
   },
 
-  /** Ctrl+C in Runs. Also pauses the agent when the run is its own. */
-  interruptRun(engagementId: string): Promise<void> {
-    return invoke<void>("interrupt_run", { engagementId });
+  /** Ctrl+C in a Runs tab. Also pauses the agent when the run is its own. */
+  interruptRun(engagementId: string, lane: number): Promise<void> {
+    return invoke<void>("interrupt_run", { engagementId, lane });
   },
 
   /* --- Shared Terminal --- */

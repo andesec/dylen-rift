@@ -9,8 +9,9 @@ target_kind = "host_or_cidr"
 summary = "Open ports and what runs on them"
 description = "Finds open TCP ports of a host or address range and which service and version answers there."
 supports_auth_env = false
+usual_threads = 20
 # Which ports to look at, where, and where results go is added by `rift-runner find-ports`.
-command_args = ["-sT", "-sV", "-n", "-Pn", "--stats-every", "15s"]
+command_args = ["-sT", "-sV", "-n", "-Pn", "--stats-every", "15s", "--max-parallelism", "{threads}"]
 
 [[options]]
 name = "ports"

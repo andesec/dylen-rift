@@ -139,6 +139,7 @@ export function NewEngagementView({
           discoveryPolicy: "auto_approved",
           activeScanPolicy: "ask_first",
           localAiOnly: draft.localAiOnly,
+          hidePersonalData: true,
           autoPauseSpendUsd: 500,
           autoPauseSteps: 40,
         },

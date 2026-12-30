@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use super::pipe::{fill, Pipe};
 use super::health::Failure;
 use super::{
-    blocked, connect, excludes_paths, exchange, outcome_of, ports, tls, Gateway, Place,
+    blocked, connect, excludes_paths, exchange, outcome_of, ports, tls, Gateway, Place, PAID_FOR,
 };
 
 const LARGEST_HEAD: usize = 256 * 1024;
@@ -24,6 +24,9 @@ const KEPT_BODY: usize = 2 * 1024 * 1024;
 /// How long a target may take to answer when nothing else says so. Only there so that a connection
 /// nobody waits for anymore ends one day.
 const LONGEST_WAIT: Duration = Duration::from_secs(300);
+/// Tells a program that its tunnel is open. Nuclei's raw requests read five bytes past the first
+/// line before they go on, so without a header here they wait until the target hangs up.
+pub const TUNNEL_OPEN: &str = "HTTP/1.1 200 Connection established\r\nProxy-Agent: Rift\r\n\r\n";
 
 /// What is kept of an exchange while it goes through.
 #[derive(Default)]
@@ -58,8 +61,8 @@ fn keep(kept: &mut Captured, bytes: &[u8]) {
 pub enum Route {
     /// The program uses the Gateway as its proxy, so every request names its host.
     Proxy,
-    /// The connection was made to one place. `target` is open and unused so far.
-    Direct { place: Place, target: Option<Pipe> },
+    /// The connection was made to one place. `target` is open and unused so far, `since` then.
+    Direct { place: Place, target: Pipe, since: Instant },
 }
 
 /// How the end of a body is found.
@@ -121,13 +124,16 @@ impl Request {
 
 /// Handles all requests of one connection.
 pub async fn serve(gateway: &Gateway, mut client: Pipe, slot: u8, route: Route) {
-    let (fixed, first) = match route {
+    // `open` is the open connection to a target, and where it goes. `had_turn` is when it had its
+    // turn within the speed limit, as long as no request made use of that.
+    let mut open: Option<(String, u16, Pipe)> = None;
+    let (fixed, mut had_turn) = match route {
         Route::Proxy => (None, None),
-        Route::Direct { place, target } => (Some(place), target),
+        Route::Direct { place, target, since } => {
+            open = Some((place.host.clone(), place.port, target));
+            (Some(place), Some(since))
+        }
     };
-    // The open connection to a target, and where it goes.
-    let mut open: Option<(String, u16, Pipe)> =
-        fixed.as_ref().zip(first).map(|(place, pipe)| (place.host.clone(), place.port, pipe));
 
     loop {
         // Waits for a request. A target that hangs up meanwhile ends a connection that was made to
@@ -154,7 +160,8 @@ pub async fn serve(gateway: &Gateway, mut client: Pipe, slot: u8, route: Route) 
                 }
             }
         };
-        let since = Instant::now();
+        let mut since = Instant::now();
+        let mut paid = had_turn.take().is_some_and(|at| at.elapsed() < PAID_FOR);
         let unknown = Place::unknown;
         let request = match read {
             Ok(request) => request,
@@ -168,24 +175,28 @@ pub async fn serve(gateway: &Gateway, mut client: Pipe, slot: u8, route: Route) 
         client.waiting.drain(..request.len);
 
         if fixed.is_none() && request.method == "CONNECT" {
-            return tunnel(gateway, client, slot, &request, since).await;
+            return tunnel(gateway, client, slot, &request).await;
         }
         if fixed.is_none() && request.method == ports::METHOD {
             let wanted = request.all("ports").next().unwrap_or_default();
-            return gateway.find_ports(client, &request.target, wanted).await;
+            return gateway.find_ports(client, slot, &request.target, wanted).await;
         }
         if fixed.is_none() && request.method == tls::CERTIFICATE {
             return tell_certificate(gateway, client, &request.target).await;
         }
 
         // Waiting for a target that is gone can take minutes. A scope that changed meanwhile counts.
+        let waits = !paid;
         let (scope, checked) = loop {
             let scope = gateway.scope();
             let checked = resolve(&scope, &request, fixed.as_ref());
             if let Ok((place, _)) = &checked {
-                if !gateway.may_go_on(&mut client, slot, place).await {
+                if !gateway.may_go_on(&mut client, slot, place, paid).await {
                     return;
                 }
+                paid = true;
+                // Waiting isn't part of how long the target took.
+                since = Instant::now();
             }
             if checked.is_err() || Arc::ptr_eq(&scope, &gateway.scope()) {
                 break (scope, checked);
@@ -215,13 +226,25 @@ pub async fn serve(gateway: &Gateway, mut client: Pipe, slot: u8, route: Route) 
             let taken = Taken { request_head: written, ..Taken::default() };
             return report(outcome_of(closed), taken);
         }
+        // Targets close connections that are quiet for a few seconds, and this one was while the
+        // request waited. That says nothing about the target, and the request wasn't sent yet.
+        if waits && hung_up_meanwhile(&mut open).await {
+            open = None;
+        }
         let fits = open.as_ref().is_some_and(|(host, port, _)| {
             fixed.is_some() || (*host == place.host && *port == place.port)
         });
         if !fits {
-            // Only happens as a proxy: any other connection comes with its target.
-            match connect::to_host(&scope, &place.host, place.port).await {
-                Ok(pipe) => open = Some((place.host.clone(), place.port, Pipe::new(pipe))),
+            let connected = match connect::to_host(&scope, &place.host, place.port).await {
+                Ok(pipe) if place.encrypted => tls::to_target(Pipe::new(pipe), &place.host)
+                    .await
+                    .map(|(pipe, _)| pipe)
+                    .map_err(|words| connect::Failed::NoAnswer(connect::Why::Silent, words)),
+                Ok(pipe) => Ok(Pipe::new(pipe)),
+                Err(failed) => Err(failed),
+            };
+            match connected {
+                Ok(pipe) => open = Some((place.host.clone(), place.port, pipe)),
                 Err(failed) => {
                     if let connect::Failed::NoAnswer(_, words) = &failed {
                         let failure = Failure { words: words.clone(), too_fast: false };
@@ -392,6 +415,15 @@ async fn closed(open: &mut Option<(String, u16, Pipe)>) {
     }
 }
 
+/// Whether an open connection to a target was closed by now.
+async fn hung_up_meanwhile(open: &mut Option<(String, u16, Pipe)>) -> bool {
+    tokio::select! {
+        biased;
+        () = closed(open) => true,
+        () = std::future::ready(()) => false,
+    }
+}
+
 /// Says what is known of the certificate at an address, as JSON.
 async fn tell_certificate(gateway: &Gateway, mut client: Pipe, address: &str) {
     let seen = split_authority(address, None).and_then(|address| gateway.certificates.at(&address));
@@ -403,18 +435,26 @@ async fn tell_certificate(gateway: &Gateway, mut client: Pipe, address: &str) {
 
 /// `CONNECT host:port`: the program wants a connection of its own, usually for TLS. What it carries
 /// is checked like any other.
-async fn tunnel(gateway: &Gateway, mut client: Pipe, slot: u8, request: &Request, since: Instant) {
+async fn tunnel(gateway: &Gateway, mut client: Pipe, slot: u8, request: &Request) {
+    let mut since = Instant::now();
     let Some((host, port)) = split_authority(&request.target, None) else {
         let place = Place::unknown();
         let reason = "The address it wants to connect to can't be read.";
         return gateway.connection(slot, &place, since, blocked(BlockedBy::Unreadable, reason));
     };
     let place = Place::new(host, true, port);
-    if !gateway.may_go_on(&mut client, slot, &place).await {
-        return;
+    let check = |scope: &ScopePolicy| ScopeEnforcer::check_request(scope, &place.host, port, "");
+    let mut scope = gateway.scope();
+    let mut checked = check(&scope);
+    if checked.allowed {
+        if !gateway.may_go_on(&mut client, slot, &place, false).await {
+            return;
+        }
+        since = Instant::now();
+        // It may have changed meanwhile.
+        scope = gateway.scope();
+        checked = check(&scope);
     }
-    let scope = gateway.scope();
-    let checked = ScopeEnforcer::check_request(&scope, &place.host, port, "");
     if !checked.allowed {
         let outcome = blocked(BlockedBy::Scope, checked.reason);
         return gateway.connection(slot, &place, since, outcome);
@@ -423,7 +463,7 @@ async fn tunnel(gateway: &Gateway, mut client: Pipe, slot: u8, request: &Request
         Ok(target) => Pipe::new(target),
         Err(failed) => return gateway.no_connection(slot, &place, since, failed),
     };
-    let told = client.io.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await;
+    let told = client.io.write_all(TUNNEL_OPEN.as_bytes()).await;
     if told.is_ok() && client.io.flush().await.is_ok() {
         gateway.carry(client, target, slot, place, since).await;
     }

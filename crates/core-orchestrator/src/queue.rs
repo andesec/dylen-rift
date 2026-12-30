@@ -2,8 +2,8 @@
 //!
 //! Every tool and command goes through here, whoever asked for it. Scope, approval, testing hours
 //! and the container's firewall are all checked again right before something starts, because any of
-//! them can change while it waits. One thing runs at a time per engagement, so the speed limit
-//! holds for all of them together.
+//! them can change while it waits. Runs go one after the other, unless the user lets one start beside
+//! the others. The Gateway keeps all of them together to the speed limit.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use core_domain::{
-    terminal_text, AskedBy, Asset, AuditEntry, AuditOutcome, CapabilityTier, Engagement,
-    PermissionDecision, PlanCheckStatus, QueueItem, QueueState, QueueSwitches, RunOutcome,
-    RunResult, SecretKind, SlotUse, TerminalBlockOrigin, TerminalCommandBlock,
+    terminal_text, AgentRequest, AskedBy, Asset, AuditEntry, AuditOutcome, CapabilityTier, Engagement,
+    HttpOutcome, HttpRow, PermissionDecision, PlanCheckStatus, QueueItem, QueueState,
+    QueueSwitches, RequestEffect, RunOutcome, RunResult, SecretKind, SlotUse, TerminalBlockOrigin, TerminalCommandBlock,
     TerminalSessionRecord, TierPolicyDefault, Trouble, VaultSecretMeta, LOGIN_HEADER_VAR,
 };
 use core_security::{
-    BaseSecretScrubber, EncryptedVault, GateEvaluation, PermissionGate, ScopeEnforcer,
+    stand_in_in, BaseSecretScrubber, EncryptedVault, GateEvaluation, PermissionGate, PersonalData,
+    ScopeEnforcer,
 };
 use core_skills::{extract_command_targets, read_run, SkillError, SkillRegistry};
 use core_storage::{Storage, StorageError};
@@ -29,6 +30,8 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+use crate::privacy::Privacy;
+use crate::requests::{written_by_agent, Composed, LoginHeader};
 use crate::lookups::{asset_facts, kind_name, one_line, page_of, plural, wrap};
 
 const TITLE_CHARS: usize = 80;
@@ -114,7 +117,20 @@ pub trait Runner: Send + Sync {
         signal: watch::Receiver<Signal>,
         news: mpsc::UnboundedSender<News>,
     ) -> BoxFuture<'a, Ran>;
+    /// Sends one request of the agent, and returns how HTTP lists it. The error is written for the
+    /// user and the model. Dropping it takes the request back.
+    fn send<'a>(
+        &'a self,
+        engagement: &'a Engagement,
+        item: &'a QueueItem,
+        request: &'a AgentRequest,
+        login: Option<LoginHeader>,
+    ) -> BoxFuture<'a, Result<HttpRow, String>>;
 }
+
+/// What an approval for a request of the agent is for.
+const REQUEST: &str = "request";
+const REQUEST_CHANGE: &str = "request_change";
 
 pub enum What {
     Tool {
@@ -123,6 +139,8 @@ pub enum What {
         options: BTreeMap<String, Value>,
     },
     Command(String),
+    /// A single web request, and what became of it when it was put together.
+    Request(Box<(AgentRequest, Composed)>),
 }
 
 pub struct Ask {
@@ -167,16 +185,28 @@ pub struct QueueView {
     pub resumes_by_itself: bool,
 }
 
-/// One engagement's turn at running something.
+/// What goes on in one engagement.
 #[derive(Default)]
 struct Slot {
-    /// Something changed while the worker was looking.
+    /// Someone is looking for what can start.
+    is_looked_at: bool,
+    /// Something changed meanwhile.
     again: bool,
-    running: Option<Running>,
+    running: Vec<Running>,
+}
+
+impl Slot {
+    fn of(&mut self, item_id: &str) -> Option<&mut Running> {
+        self.running.iter_mut().find(|running| running.item_id == item_id)
+    }
 }
 
 struct Running {
     item_id: String,
+    /// Which of the Runs tabs shows it.
+    lane: u8,
+    /// A single request, which nothing else has to wait for.
+    is_request: bool,
     signal: watch::Sender<Signal>,
     stop_requested: bool,
     scope_changed: bool,
@@ -208,6 +238,7 @@ pub struct Queue {
     pub storage: Arc<Storage>,
     pub vault: Arc<EncryptedVault>,
     pub skills: Arc<SkillRegistry>,
+    pub privacy: Arc<Privacy>,
     runner: Arc<dyn Runner>,
     clock: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     tasks: tokio::runtime::Handle,
@@ -232,6 +263,7 @@ impl Queue {
         tasks: tokio::runtime::Handle,
     ) -> Arc<Self> {
         Arc::new(Self {
+            privacy: Privacy::new(storage.clone(), vault.clone()),
             storage,
             vault,
             skills,
@@ -269,7 +301,7 @@ impl Queue {
             let mut waits = false;
             for item in self.storage.open_queue_items(&engagement.id)? {
                 waits |= item.state == QueueState::Waiting;
-                if matches!(item.state, QueueState::Running | QueueState::HeldByHours) {
+                if QueueState::ACTIVE.contains(&item.state) {
                     self.end(
                         &item,
                         QueueState::Interrupted,
@@ -318,6 +350,8 @@ impl Queue {
             once_only: true,
             title: String::new(),
             command: String::new(),
+            request: None,
+            sent_as: None,
             edited: false,
             target: None,
             login_id: login.as_ref().map(|login| login.id.clone()),
@@ -331,6 +365,8 @@ impl Queue {
             result: None,
             requests: None,
             troubles: Vec::new(),
+            alongside: false,
+            lane: 0,
             created_at: (self.clock)(),
             started_at: None,
             finished_at: None,
@@ -378,6 +414,36 @@ impl Queue {
                 refused = refused_target(&engagement, &command);
                 item.warning = tries_ports(&command).then(|| FALSE_PORTS.to_string());
                 item.command = command;
+            }
+            What::Request(ask) => {
+                let (request, composed) = *ask;
+                self.nothing_hidden_in(engagement_id, &request)?;
+                if let Some(label) = composed.keeps_login.as_deref().filter(|_| item.login_id.is_none())
+                {
+                    let login = self.login(engagement_id, label)?;
+                    item.login_id = Some(login.id);
+                    item.login_label = Some(login.label);
+                }
+                let changes = matches!(composed.effect, RequestEffect::Changes | RequestEffect::Deletes);
+                let mut approval = if changes { REQUEST_CHANGE } else { REQUEST }.to_string();
+                // Each login is allowed for itself, and so is a cookie or token of the original.
+                if let Some(id) = &item.login_id {
+                    approval.push_str(&format!("@{id}"));
+                }
+                if composed.carries_token {
+                    approval.push_str("@kept");
+                }
+                item.tool_id = Some(approval);
+                item.tier = composed.tier();
+                item.once_only = composed.effect == RequestEffect::Deletes;
+                let path = self.scrub(engagement_id, composed.path());
+                let title = format!("{} {path} on {}:{}", composed.method, composed.host, composed.port);
+                item.title = one_line(&title, 2 * TITLE_CHARS);
+                item.target = Some(composed.place());
+                let address = format!("{}{}", composed.place(), composed.target);
+                let decision = ScopeEnforcer::check_target(&engagement.scope, &address);
+                refused = (!decision.allowed).then_some(decision.reason);
+                item.request = Some(request);
             }
         }
         self.free_of_secrets(engagement_id, &item.command)?;
@@ -431,17 +497,36 @@ impl Queue {
 
     /// Commands are saved and shown, so a login must not be written into one.
     fn free_of_secrets(&self, engagement_id: &str, command: &str) -> Result<(), String> {
-        if command.contains("[TOKEN_") {
-            return Err(
-                "A stand-in such as [TOKEN_1] isn't the real secret. Name the saved login instead, and use $RIFT_AUTH_HEADER in the command."
-                    .into(),
-            );
+        if let Some(stand_in) = stand_in_in(command) {
+            return Err(if stand_in.starts_with("[TOKEN") {
+                format!("{stand_in} is a stand-in, not the real secret. Name the saved login instead, and use $RIFT_AUTH_HEADER in the command.")
+            } else {
+                format!("{stand_in} is a stand-in for someone's personal data, not the real value, so a command can't use it. Use made-up data instead.")
+            });
         }
         if self.scrub(engagement_id, command) != command {
             return Err(
                 "This command contains a saved password or token, and commands are saved. Choose the login instead, and use $RIFT_AUTH_HEADER in the command."
                     .into(),
             );
+        }
+        Ok(())
+    }
+
+    /// What the agent wants to change is saved with the queue, and a stand-in isn't the value.
+    fn nothing_hidden_in(&self, engagement_id: &str, request: &AgentRequest) -> Result<(), String> {
+        for text in written_by_agent(request) {
+            if let Some(stand_in) = stand_in_in(&text) {
+                return Err(format!(
+                    "{stand_in} is a stand-in, not the real value, so it can't be sent. Start from the saved request that has the real value, and only change other parts of it."
+                ));
+            }
+            if self.scrub(engagement_id, &text) != text {
+                return Err(
+                    "This contains a password or token. Name the saved login in `login` instead, or start from the request that has it and set `keep_login`."
+                        .into(),
+                );
+            }
         }
         Ok(())
     }
@@ -456,7 +541,9 @@ impl Queue {
             return None;
         }
         let mut scope = engagement.scope.clone();
-        if item.asked_by == AskedBy::Agent && item.login_id.is_some() {
+        let signs_in =
+            item.login_id.is_some() || (item.request.is_some() && tool_id.contains('@'));
+        if item.asked_by == AskedBy::Agent && signs_in {
             // Signing in as someone is the user's decision, however harmless the tool.
             scope.discovery_policy = TierPolicyDefault::AskFirst;
             scope.active_scan_policy = TierPolicyDefault::AskFirst;
@@ -511,7 +598,11 @@ impl Queue {
             return Ok(());
         }
 
+        if item.request.is_some() && decision == PermissionDecision::AllowAlwaysInScope {
+            return Err("Requests of the agent can only be allowed for one engagement.".into());
+        }
         let edited = edited
+            .filter(|_| item.request.is_none())
             .map(|command| command.trim().to_string())
             .filter(|command| !command.is_empty() && *command != item.command);
         if let Some(command) = &edited {
@@ -589,8 +680,7 @@ impl Queue {
             None => {
                 if let Some(running) = locked(&self.slots)
                     .get_mut(&item.engagement_id)
-                    .and_then(|slot| slot.running.as_mut())
-                    .filter(|running| running.item_id == item_id)
+                    .and_then(|slot| slot.of(item_id))
                 {
                     running.stop_requested = true;
                     let _ = running.signal.send(Signal::Stop);
@@ -618,6 +708,18 @@ impl Queue {
         for item in self.storage.open_queue_items(engagement_id).unwrap_or_default() {
             let _ = self.stop(&item.id);
         }
+    }
+
+    /// Lets something that waits start beside what runs now. Only the user decides that.
+    pub fn run_alongside(self: &Arc<Self>, item_id: &str) -> Result<(), String> {
+        let item = self
+            .storage
+            .change_queue_item(item_id, &[QueueState::Waiting], |item| item.alongside = true)
+            .map_err(failed)?
+            .ok_or("It isn't waiting anymore.")?;
+        self.changed(&item.engagement_id);
+        self.kick(&item.engagement_id);
+        Ok(())
     }
 
     pub fn move_up(&self, item_id: &str) -> Result<(), String> {
@@ -675,11 +777,10 @@ impl Queue {
 
     /// Lets a scan go on that testing hours stopped: now, or as soon as they start again.
     pub fn resume_held(self: &Arc<Self>, engagement_id: &str) {
-        if let Some(running) = locked(&self.slots)
-            .get_mut(engagement_id)
-            .and_then(|slot| slot.running.as_mut())
-        {
-            running.resume_when_open = true;
+        if let Some(slot) = locked(&self.slots).get_mut(engagement_id) {
+            for running in &mut slot.running {
+                running.resume_when_open = true;
+            }
         }
         self.look_again();
         self.changed(engagement_id);
@@ -688,11 +789,10 @@ impl Queue {
     /// The scope or the testing hours were edited.
     /// `reach` says that other traffic is let through now, which a running scan notices.
     pub fn scope_changed(self: &Arc<Self>, engagement_id: &str, reach: bool) {
-        if let Some(running) = locked(&self.slots)
-            .get_mut(engagement_id)
-            .and_then(|slot| slot.running.as_mut())
-        {
-            running.scope_changed |= reach;
+        if let Some(slot) = locked(&self.slots).get_mut(engagement_id) {
+            for running in &mut slot.running {
+                running.scope_changed |= reach;
+            }
         }
         if let Ok(engagement) = self.storage.get_engagement(engagement_id) {
             self.release_allowed(&engagement);
@@ -717,10 +817,10 @@ impl Queue {
             hold: locked(&self.holds).get(engagement_id).cloned().filter(|_| waits),
             hours_open: hours.is_open(now),
             hours_change_at: hours.next_change(now),
-            resumes_by_itself: locked(&self.slots)
-                .get(engagement_id)
-                .and_then(|slot| slot.running.as_ref())
-                .is_some_and(|running| running.held && running.resume_when_open),
+            resumes_by_itself: locked(&self.slots).get(engagement_id).is_some_and(|slot| {
+                let mut held = slot.running.iter().filter(|running| running.held).peekable();
+                held.peek().is_some() && held.all(|running| running.resume_when_open)
+            }),
             open,
         })
     }
@@ -747,32 +847,40 @@ impl Queue {
     pub fn kick(self: &Arc<Self>, engagement_id: &str) {
         {
             let mut slots = locked(&self.slots);
-            if let Some(slot) = slots.get_mut(engagement_id) {
+            let slot = slots.entry(engagement_id.to_string()).or_default();
+            if std::mem::replace(&mut slot.is_looked_at, true) {
                 slot.again = true;
                 return;
             }
-            slots.insert(engagement_id.to_string(), Slot::default());
         }
         let queue = self.clone();
         let engagement_id = engagement_id.to_string();
         self.tasks.spawn(async move { queue.work(&engagement_id).await });
     }
 
-    /// Runs what waits, one after the other, until nothing can start.
-    async fn work(&self, engagement_id: &str) {
+    /// Starts what may start, until nothing else can.
+    async fn work(self: &Arc<Self>, engagement_id: &str) {
         loop {
             if let Some((engagement, item, signal)) = self.next(engagement_id).await {
-                self.run(&engagement, item, signal).await;
+                let queue = self.clone();
+                self.tasks.spawn(async move {
+                    queue.run(&engagement, &item, signal).await;
+                    queue.take_running(&engagement.id, &item.id);
+                    // Its place is free.
+                    queue.kick(&engagement.id);
+                });
                 continue;
             }
             let mut slots = locked(&self.slots);
-            match slots.get_mut(engagement_id) {
-                Some(slot) if slot.again => slot.again = false,
-                _ => {
-                    slots.remove(engagement_id);
-                    return;
-                }
+            let Some(slot) = slots.get_mut(engagement_id) else { return };
+            if std::mem::take(&mut slot.again) {
+                continue;
             }
+            slot.is_looked_at = false;
+            if slot.running.is_empty() {
+                slots.remove(engagement_id);
+            }
+            return;
         }
     }
 
@@ -788,6 +896,9 @@ impl Queue {
                 return None;
             }
             let engagement = self.storage.get_engagement(engagement_id).ok()?;
+            let is_free = locked(&self.slots)
+                .get(engagement_id)
+                .is_none_or(|slot| slot.running.iter().all(|running| running.is_request));
             let item = self
                 .storage
                 .open_queue_items(engagement_id)
@@ -795,6 +906,7 @@ impl Queue {
                 .into_iter()
                 .find(|item| {
                     item.state == QueueState::Waiting
+                        && (is_free || item.alongside || item.request.is_some())
                         && !passed_over.contains(&item.id)
                         && !(switches.agent_paused && item.asked_by == AskedBy::Agent)
                 })?;
@@ -806,7 +918,7 @@ impl Queue {
                 _ => None,
             };
             // What a tool's command contains was checked piece by piece when it was built.
-            let typed = item.tool_id.is_none() || item.edited;
+            let typed = item.request.is_none() && (item.tool_id.is_none() || item.edited);
             let refused = refused_tool.or_else(|| {
                 typed.then(|| refused_target(&engagement, &item.command)).flatten()
             });
@@ -842,9 +954,17 @@ impl Queue {
                 continue;
             }
             let (signal, follow) = watch::channel(Signal::Run);
-            locked(&self.slots).entry(engagement_id.to_string()).or_default().running =
-                Some(Running {
+            let lane = {
+                let mut slots = locked(&self.slots);
+                let slot = slots.entry(engagement_id.to_string()).or_default();
+                let is_taken = |lane: &u8| {
+                    slot.running.iter().any(|running| !running.is_request && running.lane == *lane)
+                };
+                let lane = (0..=u8::MAX).find(|lane| !is_taken(lane)).unwrap_or_default();
+                slot.running.push(Running {
                     item_id: item.id.clone(),
+                    lane,
+                    is_request: item.request.is_some(),
                     signal,
                     stop_requested: false,
                     scope_changed: false,
@@ -853,11 +973,14 @@ impl Queue {
                     waits_for_target: false,
                     anyway: false,
                 });
+                lane
+            };
             let started = (self.clock)();
             let claimed =
                 self.storage
                     .change_queue_item(&item.id, &[QueueState::Waiting], |item| {
                         item.state = QueueState::Running;
+                        item.lane = lane;
                         item.started_at = Some(started);
                     });
             match claimed {
@@ -871,8 +994,8 @@ impl Queue {
                 }
                 // It was removed at the last moment.
                 _ => {
+                    self.take_running(engagement_id, &item.id);
                     passed_over.insert(item.id);
-                    self.take_running(engagement_id);
                 }
             }
         }
@@ -896,10 +1019,7 @@ impl Queue {
     fn with_running(&self, item: &QueueItem, change: impl FnOnce(&mut Running)) {
         let state = {
             let mut slots = locked(&self.slots);
-            let running = slots
-                .get_mut(&item.engagement_id)
-                .and_then(|slot| slot.running.as_mut())
-                .filter(|running| running.item_id == item.id);
+            let running = slots.get_mut(&item.engagement_id).and_then(|slot| slot.of(&item.id));
             let Some(running) = running else { return };
             change(running);
             running.follow()
@@ -949,14 +1069,22 @@ impl Queue {
         false
     }
 
-    async fn run(&self, engagement: &Engagement, item: QueueItem, signal: watch::Receiver<Signal>) {
+    async fn run(
+        &self,
+        engagement: &Engagement,
+        item: &QueueItem,
+        signal: watch::Receiver<Signal>,
+    ) {
+        if let Some(request) = &item.request {
+            return self.send(engagement, item, request, signal).await;
+        }
         let since = Instant::now();
         let mut gave_up = false;
         let mut timed_out = false;
-        let ran = match self.job(&item) {
+        let ran = match self.job(item) {
             Ok(job) => {
                 let (tell, mut news) = mpsc::unbounded_channel();
-                let mut run = AssertUnwindSafe(self.runner.run(engagement, &item, job, signal, tell))
+                let mut run = AssertUnwindSafe(self.runner.run(engagement, item, job, signal, tell))
                     .catch_unwind();
                 let limit = async {
                     match item.stop_after_seconds {
@@ -973,7 +1101,7 @@ impl Queue {
                             break None;
                         }
                         Some(news) = news.recv() => {
-                            if self.heard(&item, news) {
+                            if self.heard(item, news) {
                                 gave_up = true;
                                 break None;
                             }
@@ -984,8 +1112,8 @@ impl Queue {
                     Some(ran) => ran,
                     None => {
                         if let Some(running) = locked(&self.slots)
-                            .get(&engagement.id)
-                            .and_then(|slot| slot.running.as_ref())
+                            .get_mut(&engagement.id)
+                            .and_then(|slot| slot.of(&item.id))
                         {
                             let _ = running.signal.send(Signal::Stop);
                         }
@@ -1010,46 +1138,112 @@ impl Queue {
                 })
             }
             Err(reason) => {
-                self.take_running(&engagement.id);
-                self.end(&item, QueueState::Failed, Some(reason));
+                self.end(item, QueueState::Failed, Some(reason));
                 return;
             }
         };
-        let running = self.take_running(&engagement.id);
+        let (stop_requested, scope_changed) = locked(&self.slots)
+            .get_mut(&engagement.id)
+            .and_then(|slot| slot.of(&item.id))
+            .map(|running| (running.stop_requested, running.scope_changed))
+            .unwrap_or_default();
         let how = How {
-            stopped: timed_out || gave_up || running.as_ref().is_some_and(|r| r.stop_requested),
+            stopped: timed_out || gave_up || stop_requested,
             timed_out,
             gave_up,
-            scope_changed: running.as_ref().is_some_and(|r| r.scope_changed),
+            scope_changed,
             took: since.elapsed(),
         };
-        self.save(engagement, &item, ran, how);
+        self.save(engagement, item, ran, how);
+    }
+
+    /// Sends a single request of the agent, and saves how it went.
+    async fn send(
+        &self,
+        engagement: &Engagement,
+        item: &QueueItem,
+        request: &AgentRequest,
+        mut signal: watch::Receiver<Signal>,
+    ) {
+        let login = match self.login_header(item) {
+            Ok(login) => login,
+            Err(reason) => return self.end(item, QueueState::Failed, Some(reason)),
+        };
+        let stopped = async {
+            while *signal.borrow_and_update() != Signal::Stop {
+                if signal.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        };
+        let sending =
+            AssertUnwindSafe(self.runner.send(engagement, item, request, login)).catch_unwind();
+        let sent = tokio::select! {
+            sent = sending => {
+                Some(sent.unwrap_or_else(|_| Err("Something went wrong in Rift.".into())))
+            }
+            () = stopped => None,
+        };
+        let sent_as = sent.as_ref().and_then(|sent| sent.as_ref().ok()).map(|row| row.id);
+        let (state, note, result) = match sent {
+            Some(Ok(row)) => sent_as_told(item, &row),
+            Some(Err(reason)) => {
+                let result = RunResult {
+                    outcome: RunOutcome::CouldntCheck,
+                    summary: format!("{}: {reason}", item.title),
+                    text: format!("{}: {reason}", item.title),
+                };
+                (QueueState::Failed, Some(reason), Some(result))
+            }
+            None => {
+                let result = RunResult {
+                    outcome: RunOutcome::Incomplete,
+                    summary: format!("{}: stopped", item.title),
+                    text: "It was stopped. It may have reached the target already.".into(),
+                };
+                (QueueState::Stopped, Some("It was stopped.".into()), Some(result))
+            }
+        };
+        if state == QueueState::Blocked {
+            self.audit(item, AuditOutcome::BlockedByScope, note.as_deref());
+        }
+        let now = (self.clock)();
+        self.change_active(&item.id, |item| {
+            item.state = state;
+            item.note = note;
+            item.result = result;
+            item.sent_as = sent_as;
+            item.requests = sent_as.map(|_| 1);
+            item.finished_at = Some(now);
+        });
+        // One answer rarely settles a step, so the agent says when it is done.
+        self.show_in_plan(item, PlanCheckStatus::Queued);
+        self.changed(&item.engagement_id);
+    }
+
+    /// The header of the login something signs in with.
+    fn login_header(&self, item: &QueueItem) -> Result<Option<LoginHeader>, String> {
+        let Some(login_id) = &item.login_id else { return Ok(None) };
+        let login = self
+            .storage
+            .list_vault_meta(&item.engagement_id)
+            .map_err(failed)?
+            .into_iter()
+            .find(|login| &login.id == login_id)
+            .ok_or("Its saved login was deleted.")?;
+        let secret = self.vault.get_secret(login_id).map_err(|err| {
+            tracing::error!("reading a login for a run failed: {err}");
+            "Its saved login is locked. Your computer's key store has to allow it.".to_string()
+        })?;
+        let header = LoginHeader::new(&login, &secret)?;
+        self.audit(item, AuditOutcome::SecretAccessed, Some(&login.label));
+        Ok(Some(header))
     }
 
     fn job(&self, item: &QueueItem) -> Result<Job, String> {
         let mut env = Vec::new();
-        if let Some(login_id) = &item.login_id {
-            let login = self
-                .storage
-                .list_vault_meta(&item.engagement_id)
-                .map_err(failed)?
-                .into_iter()
-                .find(|login| &login.id == login_id)
-                .ok_or("Its saved login was deleted.")?;
-            let secret = self.vault.get_secret(login_id).map_err(|err| {
-                tracing::error!("reading a login for a run failed: {err}");
-                "Its saved login is locked. Your computer's key store has to allow it.".to_string()
-            })?;
-            let secret = secret.trim();
-            if secret.contains(['\r', '\n']) {
-                return Err("Its saved login has several lines, which a request can't carry.".into());
-            }
-            let header = match login.kind {
-                SecretKind::SessionCookie => format!("Cookie: {secret}"),
-                _ => format!("Authorization: Bearer {secret}"),
-            };
-            env.push((LOGIN_HEADER_VAR.to_string(), header));
-            self.audit(item, AuditOutcome::SecretAccessed, Some(&login.label));
+        if let Some(header) = self.login_header(item)? {
+            env.push((LOGIN_HEADER_VAR.to_string(), header.line().to_string()));
         }
         let tool = item.tool_id.as_deref().and_then(|id| self.skills.get(id));
         Ok(Job {
@@ -1097,7 +1291,8 @@ impl Queue {
             tracing::error!("could not save the output of a run: {err}");
         }
 
-        let (state, note, result) = self.result(item, &ran, &how, &shown);
+        let personal = self.privacy.personal(engagement);
+        let (state, note, result) = self.result(item, &ran, &how, &shown, personal.as_ref());
         let went_well = state == QueueState::Finished
             && !matches!(result.outcome, RunOutcome::CouldntCheck | RunOutcome::Incomplete);
         let now = (self.clock)();
@@ -1131,7 +1326,10 @@ impl Queue {
         ran: &Ran,
         how: &How,
         shown: &str,
+        personal: Option<&PersonalData>,
     ) -> (QueueState, Option<String>, RunResult) {
+        // Before anything is cut: half an address isn't recognized as one anymore.
+        let hide = |text: &str| personal.map_or_else(|| text.to_string(), |p| p.hide(text));
         let mut notes: Vec<String> = Vec::new();
         if let Some(reason) = &ran.broke_off {
             notes.push(format!("It broke off: {reason}"));
@@ -1226,7 +1424,7 @@ impl Queue {
                         RunOutcome::Incomplete =>
                             "It didn't finish, so what it didn't find may still be there.",
                     },
-                    new_things(&new)
+                    new_things(&new, &hide)
                 );
                 notes.extend(reading.note);
                 let summary = match (reading.outcome, first_note) {
@@ -1243,7 +1441,7 @@ impl Queue {
                 } else {
                     RunOutcome::Done
                 };
-                let (page, left) = page_of(shown, 1);
+                let (page, left) = page_of(&hide(shown), 1);
                 let body = if page.is_empty() {
                     "It printed nothing.".into()
                 } else {
@@ -1276,7 +1474,7 @@ impl Queue {
         let result = RunResult {
             outcome,
             summary: self.scrub(&item.engagement_id, &one_line(&summary, 300)),
-            text: self.scrub(&item.engagement_id, &text),
+            text: hide(&self.scrub(&item.engagement_id, &text)),
         };
         (state, note, result)
     }
@@ -1316,7 +1514,7 @@ impl Queue {
         let now = (self.clock)();
         let running: Vec<String> = locked(&self.slots)
             .iter()
-            .filter(|(_, slot)| slot.running.is_some())
+            .filter(|(_, slot)| !slot.running.is_empty())
             .map(|(id, _)| id.clone())
             .collect();
         for engagement_id in running {
@@ -1324,28 +1522,24 @@ impl Queue {
                 continue;
             };
             let open = engagement.scope.testing_hours.is_open(now);
-            let change = {
-                let mut slots = locked(&self.slots);
-                let Some(running) = slots
-                    .get_mut(&engagement_id)
-                    .and_then(|slot| slot.running.as_mut())
-                    .filter(|running| !running.stop_requested)
-                else {
-                    continue;
-                };
-                if !open && !running.held {
-                    running.held = true;
-                    running.resume_when_open = false;
-                    Some((running.item_id.clone(), running.follow()))
-                } else if open && running.held && running.resume_when_open {
-                    running.held = false;
-                    Some((running.item_id.clone(), running.follow()))
-                } else {
-                    None
+            let mut changes = Vec::new();
+            if let Some(slot) = locked(&self.slots).get_mut(&engagement_id) {
+                for running in slot.running.iter_mut().filter(|r| !r.stop_requested) {
+                    if !open && !running.held {
+                        running.held = true;
+                        running.resume_when_open = false;
+                    } else if open && running.held && running.resume_when_open {
+                        running.held = false;
+                    } else {
+                        continue;
+                    }
+                    changes.push((running.item_id.clone(), running.follow()));
                 }
-            };
-            if let Some((item_id, state)) = change {
-                self.change_active(&item_id, |item| item.state = state);
+            }
+            for (item_id, state) in &changes {
+                self.change_active(item_id, |item| item.state = *state);
+            }
+            if !changes.is_empty() {
                 self.changed(&engagement_id);
             }
         }
@@ -1370,8 +1564,10 @@ impl Queue {
 
     // --- Small things ---
 
-    fn take_running(&self, engagement_id: &str) -> Option<Running> {
-        locked(&self.slots).get_mut(engagement_id)?.running.take()
+    fn take_running(&self, engagement_id: &str, item_id: &str) {
+        if let Some(slot) = locked(&self.slots).get_mut(engagement_id) {
+            slot.running.retain(|running| running.item_id != item_id);
+        }
     }
 
     fn end(&self, item: &QueueItem, state: QueueState, note: Option<String>) {
@@ -1439,6 +1635,33 @@ impl Queue {
             tracing::error!("failed writing audit entry: {err}");
         }
     }
+}
+
+/// How sending a request ended, for the user and the agent. What came back isn't in it: that is
+/// kept sealed, and read from there.
+fn sent_as_told(
+    item: &QueueItem,
+    row: &HttpRow,
+) -> (QueueState, Option<String>, Option<RunResult>) {
+    let note = row.note.clone();
+    let why = note.as_deref().unwrap_or("no reason is known.");
+    let (state, outcome, text) = match row.outcome {
+        HttpOutcome::Answered => {
+            let status = row.status.map_or("an answer that isn't HTTP".into(), |s| s.to_string());
+            let text = format!("{status}, {}, {} ms", plural(row.size as usize, "byte"), row.took_ms);
+            (QueueState::Finished, RunOutcome::Done, text)
+        }
+        HttpOutcome::Blocked => return (QueueState::Blocked, note, None),
+        HttpOutcome::NoAnswer => {
+            let text = format!("no answer. {why} This says nothing about what is there.");
+            (QueueState::Failed, RunOutcome::CouldntCheck, text)
+        }
+        HttpOutcome::OutsideHours | HttpOutcome::NotSent => {
+            (QueueState::Failed, RunOutcome::CouldntCheck, format!("not sent. {why}"))
+        }
+    };
+    let line = format!("{}: {text} (#{})", item.title, row.id);
+    (state, note, Some(RunResult { outcome, summary: line.clone(), text: line }))
 }
 
 struct How {
@@ -1562,7 +1785,7 @@ fn found_line(new: &[Asset], known: usize) -> String {
     parts.join(", ")
 }
 
-fn new_things(new: &[Asset]) -> String {
+fn new_things(new: &[Asset], hide: &dyn Fn(&str) -> String) -> String {
     if new.is_empty() {
         return String::new();
     }
@@ -1570,8 +1793,9 @@ fn new_things(new: &[Asset]) -> String {
         .iter()
         .take(NEW_THINGS_TOLD)
         .map(|asset| {
-            let facts = one_line(&asset_facts(asset), 300);
-            format!("{} | {} | {facts}", kind_name(asset.kind), one_line(&asset.name, 500))
+            let facts = one_line(&hide(&asset_facts(asset)), 300);
+            let name = one_line(&hide(&asset.name), 500);
+            format!("{} | {name} | {facts}", kind_name(asset.kind))
         })
         .collect();
     let left = new.len().saturating_sub(NEW_THINGS_TOLD);

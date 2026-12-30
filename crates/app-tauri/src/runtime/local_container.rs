@@ -102,6 +102,12 @@ impl LocalContainerBackend {
         self.listener.set(listener);
     }
 
+    /// Calls `listener` with an engagement and how many requests and connections left for its
+    /// targets during the last second, whenever that changes. Can be set once.
+    pub fn on_speed(&self, listener: impl Fn(&str, u32) + Send + Sync + 'static) {
+        self.listener.set_speed(listener);
+    }
+
     fn doors(&self, engagement_id: &str) -> Arc<Doors> {
         let mut doors = self.doors.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         doors.entry(engagement_id.to_string()).or_default().clone()

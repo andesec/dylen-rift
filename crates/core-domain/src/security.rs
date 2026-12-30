@@ -54,6 +54,8 @@ pub enum AuditOutcome {
     FirewallSelfTestFailed,
     SecretAccessed,
     TestingHoursChanged,
+    /// Hiding personal data from AI was turned on or off.
+    PersonalDataChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

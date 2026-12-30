@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use core_domain::{BlockedBy, Captured, ExactRequest, Exchange, ExchangeOutcome};
 
+use super::pace::Lane;
 use super::pipe::Pipe;
 use super::{blocked, connect, exchange, http, outcome_of, tls, Gateway, Place};
 
@@ -13,6 +14,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 impl Gateway {
     /// Checks a request like any other, sends it and brings back what came of it.
     pub(super) async fn send_exactly(&self, slot: u8, request: ExactRequest) -> Exchange {
+        self.pace.turn(if request.by_agent { Lane::Agent } else { Lane::First }).await;
         let since = Instant::now();
         let host = request.host.trim().trim_end_matches('.').to_ascii_lowercase();
         let mut place = Place::new(host, true, request.port);

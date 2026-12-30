@@ -177,7 +177,7 @@ async fn trying_ports_ends_with_the_program_that_asked() {
     let (client, inside) = tokio::io::duplex(4096);
     let gateway = lab.gateway.clone();
     let trying = tokio::spawn(async move {
-        gateway.find_ports(Pipe::new(inside), "127.0.0.1", "1-65535").await;
+        gateway.find_ports(Pipe::new(inside), 1, "127.0.0.1", "1-65535").await;
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!trying.is_finished());
@@ -250,10 +250,52 @@ async fn what_is_allowed_arrives_as_it_was_written() {
     // A tunnel is no way around the check either.
     let tunnel = format!("CONNECT {at} HTTP/1.1\r\n\r\n");
     let back = lab.say(false, &format!("{tunnel}{second}")).await;
-    assert_eq!(back, "HTTP/1.1 200 Connection established\r\n\r\n");
+    assert_eq!(back, http::TUNNEL_OPEN);
+    // Nuclei waits for this many bytes after the first line.
+    let (_, rest) = back.split_once("\r\n").unwrap();
+    assert!(rest.len() >= 5, "{rest:?}");
     assert_eq!(lab.got(), "");
+    lab.gateway.pace.taken();
     let back = lab.say(false, &format!("{tunnel}{first}")).await;
     assert!(back.ends_with(ANSWER), "{back}");
+    // The connection and the request it was made for count once, the next request again.
+    assert_eq!(lab.gateway.pace.taken(), 1);
+    lab.say(false, &format!("{tunnel}{first}{first}")).await;
+    assert_eq!(lab.gateway.pace.taken(), 2);
+}
+
+#[tokio::test]
+async fn a_connection_that_closes_while_a_request_waits_costs_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    // Answers once, and hangs up a moment later.
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut chunk = [0; 4096];
+                let _ = stream.read(&mut chunk).await;
+                let _ = stream.write_all(ANSWER.as_bytes()).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            });
+        }
+    });
+    let mut lab = lab(|scope| {
+        scope.allowed_targets.push(at.to_string());
+        scope.max_requests_per_sec = 2;
+    })
+    .await;
+    let mut client = lab.open(false).await;
+    let request = format!("GET http://{at}/ HTTP/1.1\r\nHost: {at}\r\n\r\n");
+    for _ in 0..2 {
+        // The second one is there at once, and waits half a second for its turn.
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut back = vec![0; ANSWER.len()];
+        let read = tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut back));
+        read.await.expect("it hung").unwrap();
+        assert_eq!(back, ANSWER.as_bytes());
+        let outcome = lab.outcome().await.outcome;
+        assert_eq!(outcome, ExchangeOutcome::Answered { status: Some(200) });
+    }
 }
 
 #[tokio::test]

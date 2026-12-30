@@ -1,3 +1,4 @@
+pub mod agent_request;
 pub mod ai;
 pub mod engagement;
 pub mod gateway;
@@ -8,6 +9,7 @@ pub mod terminal_text;
 pub mod web;
 pub mod workbench;
 
+pub use agent_request::*;
 pub use ai::*;
 pub use engagement::*;
 pub use gateway::*;

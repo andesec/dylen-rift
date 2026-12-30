@@ -28,6 +28,7 @@ import { ScopeRulesView } from "./features/scope/ScopeRulesView";
 import { AiActivityView } from "./features/activity/AiActivityView";
 import {
   openThread,
+  prepareMention,
   prepareMessage,
   startChatEvents,
   useAgentWorks,
@@ -35,6 +36,7 @@ import {
 import { ChatView } from "./features/chat/ChatView";
 import {
   forgetHttp,
+  openRequest,
   showRequests,
   startHttpEvents,
   type PickedRun,
@@ -596,9 +598,9 @@ export function App() {
                 onOpenScope={() =>
                   setScreen({ kind: "engagement_scope", engagementId: activeEngagement.id })
                 }
-                onWatch={() => {
+                onWatch={({ lane }) => {
                   openSide("terminal");
-                  terminalRef.current?.showRuns();
+                  terminalRef.current?.showRuns(lane);
                 }}
                 onShowOutput={handleJumpToBlock}
                 onShowRequests={({ engagementId, id, title }) =>
@@ -940,6 +942,10 @@ export function App() {
               onShowRequests={(id, title) =>
                 handleShowRequests(activeEngagement.id, { id, title })
               }
+              onOpenRequest={(id) => {
+                openRequest(activeEngagement.id, id);
+                openSide("http");
+              }}
               onOpenActivity={() =>
                 setScreen({ kind: "engagement_activity", engagementId: activeEngagement.id })
               }
@@ -1067,6 +1073,13 @@ export function App() {
                 startingContainer={provisioningId === terminalEngagement.id}
                 onStartContainer={() => void handleProvision(terminalEngagement.id)}
                 onOpenTerminal={() => setSideView("terminal")}
+                onAskInChat={({ id, method, path }) => {
+                  void prepareMention(terminalEngagement.id, {
+                    label: `${method ?? "Connection"} ${path} (#${id})`,
+                    mention: { kind: "request", id },
+                  });
+                  setScreen({ kind: "engagement_chat", engagementId: terminalEngagement.id });
+                }}
               />
             }
           />

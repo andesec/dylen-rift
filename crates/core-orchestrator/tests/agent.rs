@@ -76,6 +76,39 @@ async fn it_runs_what_is_allowed_and_hears_about_the_rest() {
 }
 
 #[tokio::test]
+async fn it_reads_an_answer_without_what_is_secret_or_personal_in_it() {
+    let server = Server::start(|n, _| match n {
+        0 => calls(
+            "send_request",
+            json!({ "address": "http://app.acme.test/api/me", "why": "To see who that is" }),
+        ),
+        1 => calls("read_request", json!({ "id": 1, "part": "answer" })),
+        2 => calls("send_request", json!({ "from": 1, "method": "DELETE", "why": "" })),
+        _ => says(FORMAT, "Done.", 10),
+    })
+    .await;
+    let lab = lab(server, FORMAT, model(), RunsOn::Cloud);
+    *lab.runner.answers.lock().unwrap() =
+        r#"{"id":104,"email":"amina@mail.example","token":"opaque-session-1"}"#.into();
+    lab.say(lab.thread(), "Who is signed in?").await;
+
+    assert_eq!(lab.runner.sent.lock().unwrap().len(), 1);
+    let last = lab.server.sent().last().unwrap().clone();
+    let told = results(&last);
+    assert_eq!(told.len(), 3);
+    for answer in &told[..2] {
+        for kept in ["104", "[EMAIL_1]", "[TOKEN_"] {
+            assert!(answer.contains(kept), "{kept} not in {answer}");
+        }
+    }
+    assert!(told[2].contains("unknown field `method`"), "{}", told[2]);
+    let all = last.to_string();
+    for hidden in ["amina@", "opaque-session-1", "fresh-session"] {
+        assert!(!all.contains(hidden), "{hidden} in {all}");
+    }
+}
+
+#[tokio::test]
 async fn stop_leaves_nothing_running() {
     let server = Server::start(|_, _| run("app.acme.test")).await;
     let lab = lab(server, FORMAT, model(), RunsOn::OwnDevice);

@@ -12,6 +12,7 @@ use core_security::ScopeEnforcer;
 use tokio::sync::watch;
 
 use super::connect::{self, Failed, Why};
+use super::pace::Lane;
 use super::pipe::Pipe;
 use super::{exchange, http, still_allowed, tls, Gateway, Place};
 
@@ -39,6 +40,8 @@ pub struct Health {
 struct Slot {
     /// Differs for everything that uses the slot, one after the other.
     round: u64,
+    /// Goes away with this use of the slot.
+    in_use: watch::Sender<()>,
     usage: SlotUse,
     /// The user said to go on whatever happens.
     left_alone: bool,
@@ -75,6 +78,23 @@ impl Health {
 
     pub fn usage(&self, slot: u8) -> SlotUse {
         self.slots().get(&slot).map(|slot| slot.usage).unwrap_or_default()
+    }
+
+    /// Returns when something else uses a slot than now.
+    pub async fn over(&self, slot: u8) {
+        let in_use = self.slots().get(&slot).map(|slot| slot.in_use.subscribe());
+        match in_use {
+            Some(mut in_use) => while in_use.changed().await.is_ok() {},
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Whether requests to a host may go right now.
+    pub fn is_open(&self, slot: u8, place: &Place) -> bool {
+        self.slots()
+            .get(&slot)
+            .and_then(|slot| slot.hosts.get(&(place.host.clone(), place.port)))
+            .is_none_or(|host| *host.open.borrow())
     }
 
     /// Lets everything of a run go on.
@@ -232,6 +252,7 @@ impl Gateway {
     /// `None` when it answers, and what was tried.
     async fn examine(&self, place: &Place) -> (Option<TroubleCause>, Vec<String>) {
         let mut checked = Vec::new();
+        self.pace.turn(Lane::First).await;
         let result = tokio::time::timeout(CHECK_TAKES, self.ask_start_page(place, &mut checked));
         match result.await {
             Ok(cause) => (cause, checked),

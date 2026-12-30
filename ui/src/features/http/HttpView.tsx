@@ -4,7 +4,7 @@ import { IconButton } from "../../components/IconButton";
 import { MenuButton } from "../../components/MenuButton";
 import { PopoverButton } from "../../components/PopoverButton";
 import { toUserError } from "../../lib/api";
-import type { QueueItem, QueueView } from "../../lib/types";
+import type { HttpRow, QueueItem, QueueView } from "../../lib/types";
 import { useAtLeast } from "../../lib/useAtLeast";
 import { formatCount, formatSize, requestCount } from "../../lib/webFormat";
 import { clockTime, isActive } from "../queue/queueStore";
@@ -48,6 +48,7 @@ interface HttpViewProps {
   startingContainer: boolean;
   onStartContainer: () => void;
   onOpenTerminal: () => void;
+  onAskInChat: (row: HttpRow) => void;
 }
 
 /** Every web request of an engagement with its answer. */
@@ -58,6 +59,7 @@ export function HttpView({
   startingContainer,
   onStartContainer,
   onOpenTerminal,
+  onAskInChat,
 }: HttpViewProps) {
   const http = useHttp(engagementId);
   const [mainRef, beside] = useAtLeast(LIST_BESIDE);
@@ -252,6 +254,7 @@ export function HttpView({
               containerRunning={containerRunning}
               startingContainer={startingContainer}
               onStartContainer={onStartContainer}
+              onAskInChat={onAskInChat}
             />
           )
         )}

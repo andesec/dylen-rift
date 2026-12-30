@@ -42,6 +42,9 @@ pub enum Part {
         /// The queue item it came from, so the user can look at the run. Never sent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<String>,
+        /// The number of the request it came from, for the same reason. Never sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<i64>,
     },
 }
 

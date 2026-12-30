@@ -180,6 +180,20 @@ pub async fn update_engagement_scope(
         );
     }
 
+    if previous.scope.hide_personal_data != updated.scope.hide_personal_data {
+        state.record_scrubbed_audit(
+            &engagement_id,
+            AuditOutcome::PersonalDataChanged,
+            None,
+            None,
+            if updated.scope.hide_personal_data {
+                "Personal data is hidden from AI from now on"
+            } else {
+                "Personal data is no longer hidden from AI"
+            },
+        );
+    }
+
     // Until the container has the new rules, nothing runs in it: every start checks them.
     let container_problem = state
         .runtime

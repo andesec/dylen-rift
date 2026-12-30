@@ -1,4 +1,5 @@
-//! Runs what the queue starts, and shows it in the Runs tab.
+//! Runs what the queue starts, and shows it in the Runs tabs. There is one for each run that goes on
+//! at the same time, so that what they print isn't mixed.
 
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
@@ -8,10 +9,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use bollard::container::LogOutput;
 use core_domain::{
-    AskedBy, Engagement, QueueItem, RunControl, RunEvent, RunJob, TrafficOrigin, TrafficSource,
+    AgentRequest, AskedBy, Engagement, HttpRow, QueueItem, RunControl, RunEvent, RunJob, TrafficOrigin, TrafficSource,
     LOGIN_HEADER_VAR, MAX_RESULT_BYTES, PTY_TAG_EVENT, PTY_TAG_RAW, RUN_TAG_RESULT,
 };
-use core_orchestrator::{Hold, Job, News, Ran, Runner, Signal};
+use core_orchestrator::{Hold, Job, LoginHeader, News, Ran, Runner, Signal};
 use core_storage::Storage;
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt};
@@ -21,10 +22,12 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
 
+use crate::commands::send::send_for_agent;
 use crate::ipc_stream::send_raw_bytes;
 use crate::runtime::{LocalContainerBackend, RuntimeError};
+use crate::web::WebTraffic;
 
-/// How much of the Runs tab is kept, so it can be shown when the user opens it later.
+/// How much of a Runs tab is kept, so it can be shown when the user opens it later.
 const SCROLLBACK: usize = 1024 * 1024;
 /// How much of one run is saved from each end. What a tool found is read from its result file.
 const KEPT_OUTPUT: usize = 1024 * 1024;
@@ -71,7 +74,7 @@ impl Frames {
     }
 }
 
-/// The Runs tab of one engagement.
+/// One Runs tab.
 struct Screen {
     shown: VecDeque<u8>,
     window: Option<(u32, Channel<InvokeResponseBody>)>,
@@ -91,17 +94,24 @@ impl Default for Screen {
     }
 }
 
+/// An engagement and which of its Runs tabs, counted from 0.
+type Place = (String, u8);
+
+fn place(engagement_id: &str, lane: u8) -> Place {
+    (engagement_id.to_string(), lane)
+}
+
 #[derive(Default)]
-pub struct RunScreens(Mutex<HashMap<String, Screen>>);
+pub struct RunScreens(Mutex<HashMap<Place, Screen>>);
 
 impl RunScreens {
-    fn all(&self) -> MutexGuard<'_, HashMap<String, Screen>> {
+    fn all(&self) -> MutexGuard<'_, HashMap<Place, Screen>> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn show(&self, engagement_id: &str, bytes: Vec<u8>) {
+    fn show(&self, engagement_id: &str, lane: u8, bytes: Vec<u8>) {
         let mut all = self.all();
-        let screen = all.entry(engagement_id.to_string()).or_default();
+        let screen = all.entry(place(engagement_id, lane)).or_default();
         screen.shown.extend(&bytes);
         let over = screen.shown.len().saturating_sub(SCROLLBACK);
         screen.shown.drain(..over);
@@ -110,10 +120,16 @@ impl RunScreens {
         }
     }
 
-    /// Shows this engagement's runs in the window, starting with what it missed.
-    pub fn attach(&self, engagement_id: &str, view: u32, window: Channel<InvokeResponseBody>) {
+    /// Shows a Runs tab in the window, starting with what it missed.
+    pub fn attach(
+        &self,
+        engagement_id: &str,
+        lane: u8,
+        view: u32,
+        window: Channel<InvokeResponseBody>,
+    ) {
         let mut all = self.all();
-        let screen = all.entry(engagement_id.to_string()).or_default();
+        let screen = all.entry(place(engagement_id, lane)).or_default();
         let missed: Vec<u8> = screen.shown.iter().copied().collect();
         if !missed.is_empty() {
             let _ = send_raw_bytes(&window, missed);
@@ -122,8 +138,8 @@ impl RunScreens {
     }
 
     /// `view` keeps a window that closes late from detaching the one that replaced it.
-    pub fn detach(&self, engagement_id: &str, view: u32) {
-        if let Some(screen) = self.all().get_mut(engagement_id) {
+    pub fn detach(&self, engagement_id: &str, lane: u8, view: u32) {
+        if let Some(screen) = self.all().get_mut(&place(engagement_id, lane)) {
             if screen.window.as_ref().is_some_and(|(shown, _)| *shown == view) {
                 screen.window = None;
             }
@@ -131,32 +147,38 @@ impl RunScreens {
     }
 
     pub fn forget(&self, engagement_id: &str) {
-        self.all().remove(engagement_id);
+        self.all().retain(|(of, _), _| of != engagement_id);
     }
 
-    fn program(&self, engagement_id: &str) -> Option<Pipe> {
-        self.all().get(engagement_id)?.program.clone()
+    fn program(&self, engagement_id: &str, lane: u8) -> Option<Pipe> {
+        self.all().get(&place(engagement_id, lane))?.program.clone()
     }
 
-    fn set_program(&self, engagement_id: &str, program: Option<Pipe>) -> (u16, u16) {
+    fn set_program(&self, engagement_id: &str, lane: u8, program: Option<Pipe>) -> (u16, u16) {
         let mut all = self.all();
-        let screen = all.entry(engagement_id.to_string()).or_default();
+        let screen = all.entry(place(engagement_id, lane)).or_default();
         screen.program = program;
         screen.size
     }
 
     /// Types into the program that runs now.
-    pub async fn input(&self, engagement_id: &str, data: &str) -> Result<(), String> {
-        let Some(program) = self.program(engagement_id) else {
+    pub async fn input(&self, engagement_id: &str, lane: u8, data: &str) -> Result<(), String> {
+        let Some(program) = self.program(engagement_id, lane) else {
             return Ok(());
         };
         let data_b64 = B64.encode(data.as_bytes());
         send_message(&program, &RunControl::Input { data_b64 }).await
     }
 
-    pub async fn resize(&self, engagement_id: &str, cols: u16, rows: u16) -> Result<(), String> {
-        self.all().entry(engagement_id.to_string()).or_default().size = (cols, rows);
-        match self.program(engagement_id) {
+    pub async fn resize(
+        &self,
+        engagement_id: &str,
+        lane: u8,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), String> {
+        self.all().entry(place(engagement_id, lane)).or_default().size = (cols, rows);
+        match self.program(engagement_id, lane) {
             Some(program) => send_message(&program, &RunControl::Resize { cols, rows }).await,
             None => Ok(()),
         }
@@ -195,10 +217,11 @@ pub struct ContainerRunner {
     pub runtime: Arc<LocalContainerBackend>,
     pub storage: Arc<Storage>,
     pub screens: Arc<RunScreens>,
+    pub web: Arc<WebTraffic>,
 }
 
 impl ContainerRunner {
-    fn socket(&self) -> Option<String> {
+    pub fn socket(&self) -> Option<String> {
         self.storage
             .get_settings()
             .ok()
@@ -237,7 +260,7 @@ impl ContainerRunner {
         let ended = match door {
             Ok(door) => {
                 let ended = self
-                    .follow(engagement, job, door.slot, signal, &mut ran, &mut printed)
+                    .follow(engagement, item.lane, job, door.slot, signal, &mut ran, &mut printed)
                     .await;
                 let (counts, was_there) = self.runtime.close_door(engagement, door).await;
                 ran.answered = counts.answered;
@@ -256,14 +279,16 @@ impl ContainerRunner {
             tracing::warn!("a run broke off: {reason}");
             ran.broke_off = Some("The container stopped or lost its connection.".into());
         }
-        self.screens.set_program(&engagement.id, None);
+        self.screens.set_program(&engagement.id, item.lane, None);
         ran.output = printed.whole();
         ran
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn follow(
         &self,
         engagement: &Engagement,
+        lane: u8,
         job: Job,
         slot: u8,
         mut signal: watch::Receiver<Signal>,
@@ -276,7 +301,7 @@ impl ContainerRunner {
             .await
             .map_err(|err| err.to_string())?;
         let program: Pipe = Arc::new(tokio::sync::Mutex::new(stdin));
-        let (cols, rows) = self.screens.set_program(&engagement.id, Some(program.clone()));
+        let (cols, rows) = self.screens.set_program(&engagement.id, lane, Some(program.clone()));
         let job = RunJob {
             engagement_slug: engagement.slug.clone(),
             command: job.command,
@@ -324,7 +349,7 @@ impl ContainerRunner {
                         match tag {
                             PTY_TAG_RAW => {
                                 printed.add(&content);
-                                self.screens.show(&engagement.id, content);
+                                self.screens.show(&engagement.id, lane, content);
                             }
                             RUN_TAG_RESULT => {
                                 if ran.results.len() + content.len() <= MAX_RESULT_BYTES {
@@ -379,18 +404,28 @@ impl Runner for ContainerRunner {
     ) -> BoxFuture<'a, Ran> {
         async move {
             let command = job.command.replace('\n', "\r\n");
-            self.screens
-                .show(&engagement.id, format!("\x1b[1;36m$ {command}\x1b[0m\r\n").into_bytes());
+            let shown = format!("\x1b[1;36m$ {command}\x1b[0m\r\n");
+            self.screens.show(&engagement.id, item.lane, shown.into_bytes());
             let ran = self.run_job(engagement, item, job, signal, news).await;
             let ending = match (&ran.broke_off, ran.exit_code) {
                 (Some(reason), _) => reason.clone(),
                 (None, Some(code)) => format!("exit code {code}"),
                 (None, None) => "stopped".into(),
             };
-            self.screens
-                .show(&engagement.id, format!("\r\n\x1b[2m[{ending}]\x1b[0m\r\n\r\n").into_bytes());
+            let shown = format!("\r\n\x1b[2m[{ending}]\x1b[0m\r\n\r\n");
+            self.screens.show(&engagement.id, item.lane, shown.into_bytes());
             ran
         }
         .boxed()
+    }
+
+    fn send<'a>(
+        &'a self,
+        engagement: &'a Engagement,
+        item: &'a QueueItem,
+        request: &'a AgentRequest,
+        login: Option<LoginHeader>,
+    ) -> BoxFuture<'a, Result<HttpRow, String>> {
+        send_for_agent(self, engagement, item, request, login).boxed()
     }
 }

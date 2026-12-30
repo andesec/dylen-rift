@@ -18,6 +18,7 @@ import { StateIcon } from "../../components/StateIcon";
 import { LimitRow, TestingHoursRow } from "./RuleRows";
 import { TargetList } from "../../components/TargetList";
 import { api, toUserError } from "../../lib/api";
+import { requestGrantName } from "../../lib/requestGrant";
 import type {
   AuditEntry,
   AuditOutcome,
@@ -28,6 +29,7 @@ import type {
   ScopeCheckResult,
   ScopePolicy,
   TierPolicyDefault,
+  VaultSecretMeta,
 } from "../../lib/types";
 
 const AUDIT_LABELS: Record<AuditOutcome, string> = {
@@ -40,6 +42,7 @@ const AUDIT_LABELS: Record<AuditOutcome, string> = {
   firewall_self_test_failed: "Firewall failed",
   secret_accessed: "Login used",
   testing_hours_changed: "Hours changed",
+  personal_data_changed: "Privacy changed",
 };
 
 const AUDIT_LIMIT = 30;
@@ -88,6 +91,7 @@ export function ScopeRulesView({
 
   const [grants, setGrants] = useState<PermissionGrant[]>([]);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [logins, setLogins] = useState<VaultSecretMeta[]>([]);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -101,10 +105,12 @@ export function ScopeRulesView({
 
   const reloadSecurityState = async () => {
     try {
-      const [g, a] = await Promise.all([
+      const [g, a, l] = await Promise.all([
         api.listGrants(engagement.id),
         api.listAuditEntries(engagement.id, AUDIT_LIMIT),
+        api.listVaultSecrets(engagement.id),
       ]);
+      setLogins(l);
       setGrants(g);
       setAuditEntries(a);
     } catch (err) {
@@ -347,7 +353,7 @@ export function ScopeRulesView({
             <div className="sr-info">
               <div className="sr-name">Do not touch</div>
               <div className="sr-desc">
-                Hosts are blocked at the network. Paths are checked before a command runs. Scanners that pick their own paths always ask when they could reach one.
+                Hosts are blocked at the network. Paths are blocked at the Gateway, which checks every web request.
               </div>
             </div>
             <TargetList
@@ -416,7 +422,7 @@ export function ScopeRulesView({
             <div className="sr-info">
               <div className="sr-name">Speed limit</div>
               <div className="sr-desc">
-                Requests per second for the whole engagement, because tools run one at a time. Everything leaves through Rift’s Gateway, so commands you type stay in scope and off excluded paths too, but they aren’t slowed down. What is inside SSH and similar connections can’t be checked.
+                Requests per second for everything in this engagement together: tools, commands and your own requests. What comes too early waits. Everything leaves through Rift’s Gateway, which also keeps commands in scope and off excluded paths. A connection such as SSH counts once, and what is inside it can’t be checked.
               </div>
             </div>
             <div className="sr-ctrl">
@@ -471,7 +477,7 @@ export function ScopeRulesView({
           <div className="setting-row">
             <div className="sr-info">
               <div className="sr-name">Discovery tools</div>
-              <div className="sr-desc">Subdomain lookup and service fingerprinting.</div>
+              <div className="sr-desc">Subdomain lookup, service fingerprinting, and requests of the agent that only look around.</div>
             </div>
             <div className="sr-ctrl">
               <select
@@ -494,7 +500,7 @@ export function ScopeRulesView({
           <div className="setting-row">
             <div className="sr-info">
               <div className="sr-name">Active fuzzing &amp; scanning</div>
-              <div className="sr-desc">ffuf, Nuclei and other active checks.</div>
+              <div className="sr-desc">ffuf, Nuclei and other active checks, and requests of the agent that test something. A request that changes something always asks.</div>
             </div>
             <div className="sr-ctrl">
               <select
@@ -531,11 +537,11 @@ export function ScopeRulesView({
 
           <div className="setting-row">
             <div className="sr-info">
-              <div className="sr-name">Approved tools ({activeGrants.length})</div>
+              <div className="sr-name">Approvals ({activeGrants.length})</div>
               <div className="sr-desc">
                 {activeGrants.length === 0
-                  ? "None. Tools follow the rules above."
-                  : "These run without asking. Revoking applies from the next command."}
+                  ? "None. Tools and the agent’s requests follow the rules above."
+                  : "These go ahead without asking. Revoking applies from the next one on."}
               </div>
             </div>
             <div className="sr-ctrl">
@@ -558,7 +564,13 @@ export function ScopeRulesView({
                   <div className="drow-left">
                     <CheckCircle size={16} />
                     <div className="drow-main">
-                      <div className="drow-name">{grant.toolId}</div>
+                      <div className="drow-name">
+                        {requestGrantName(
+                          grant.toolId,
+                          grant.tier,
+                          (id) => logins.find((login) => login.id === id)?.label ?? null,
+                        ) ?? grant.toolId}
+                      </div>
                       <div className="drow-sub">
                         {grant.scope === "global_in_scope"
                           ? "Allowed always (in scope)"
@@ -651,6 +663,30 @@ export function ScopeRulesView({
                   mutateScope((prev) => ({
                     ...prev,
                     localAiOnly: !prev.localAiOnly,
+                  }))
+                }
+              />
+            </div>
+          </div>
+
+          <div className="setting-row">
+            <div className="sr-info">
+              <div className="sr-name">Hide personal data from AI</div>
+              <div className="sr-desc">
+                Replaces names, addresses, phone numbers, and ID, card and health data from targets with stand-ins such as [EMAIL_1]. You still see the real values. It isn’t complete: a name in running text gets through. For real customer or patient data, use Local AI only.
+              </div>
+            </div>
+            <div className="sr-ctrl">
+              <button
+                type="button"
+                className="switch"
+                role="switch"
+                aria-checked={scope.hidePersonalData}
+                aria-label="Hide personal data from AI"
+                onClick={() =>
+                  mutateScope((prev) => ({
+                    ...prev,
+                    hidePersonalData: !prev.hidePersonalData,
                   }))
                 }
               />

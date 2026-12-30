@@ -11,7 +11,11 @@ You need a model that can use tools. The model menu says **Chat only** for one t
 | Read what Rift has saved, or keep the plan up to date | It just does it. You see a line in the chat. |
 | Run a discovery tool, such as httpx or Nmap | It runs, unless **Discovery tools** is set to **Ask first**. |
 | Run an active scan, such as ffuf or Nuclei | It asks, unless you allowed that tool before. |
-| Use one of your saved logins | It asks, unless you allowed that tool before. |
+| Use one of your saved logins | It asks, unless you allowed that tool before. For requests you allow each login by itself. |
+| Send a request that only looks around, such as opening `/robots.txt` | It just does it, unless **Discovery tools** is set to **Ask first**. |
+| Send a request that tests something, such as a changed search | It asks, unless you allowed that for this engagement. |
+| Send a request that changes something, such as an order | It asks, whatever your settings are. You can allow it for this engagement. |
+| Send a request that deletes something | It always asks. |
 | Run any other command, such as `curl` | It always asks. |
 | Run something high-impact, such as Nmap's `vuln` scripts | It always asks. |
 | Reach something outside your scope | It can't. The line says **Blocked by scope**. |
@@ -19,17 +23,21 @@ You need a model that can use tools. The model menu says **Chat only** for one t
 
 The bar at the top shows the exact command and why the agent wants it. **Allow once** covers that command only. You can **Edit** it first. If you'd rather have something else, write it into the last field: that means no, and the agent reads what you wrote.
 
+For a request, the bar shows all of it, as it would go out. You see the real values there; the agent sees stand-ins, such as `[EMAIL_1]`. A badly built site can change something even when it is only asked for a page. Exclude the paths where you know that.
+
 ## The Queue
 
 Everything that runs goes through one **Queue** per engagement, also what you start from **Tools** or **Plan & checklist**. Click it in the title bar to see what is running, what waits and why. You can stop something, take it out, move it up, or pause the whole Queue.
 
-Tools run one at a time, so together they never go faster than your speed limit. Something that waits for your approval doesn't hold up the rest.
+Tools run one after the other. Something that waits for your approval doesn't hold up the rest. **Run alongside** starts a waiting run right away, beside the one that goes on. That doesn't make either faster: they share your speed limit, but you see the first results of both.
 
-Commands you type into a shell tab don't go through the Queue. They can't leave your scope or reach a path you excluded, but they aren't slowed down.
+The speed limit counts for everything together: tools, commands, your shell tabs and single requests. What comes too early waits its turn, and nothing is lost. What you send yourself from **HTTP** goes first. The Queue shows how fast it really goes. A download with many small requests in a command takes longer because of this.
+
+Commands you type into a shell tab don't go through the Queue. They can't leave your scope or reach a path you excluded either.
 
 ## Watching
 
-The **Runs** tab of the Shared Terminal shows every run live. If a program asks something, you can type the answer there. Ctrl+C stops what is running and, if the agent started it, pauses the agent too.
+The **Runs** tab of the Shared Terminal shows every run live. What runs alongside gets its own tab, **Runs 2**. Single requests of the agent are in **HTTP**. If a program asks something, you can type the answer there. Ctrl+C stops what is running and, if the agent started it, pauses the agent too.
 
 ## Steering, pausing and stopping
 

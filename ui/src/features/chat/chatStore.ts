@@ -274,6 +274,12 @@ export async function prepareMessage(engagementId: string, text: string): Promis
   setDraft(place, { text: written ? `${written}\n\n${text}` : text });
 }
 
+/** Attaches something to the message box of the open chat. Doesn't send it. */
+export async function prepareMention(engagementId: string, option: DraftMention): Promise<void> {
+  if (state.open[engagementId] === undefined) await loadThreads(engagementId);
+  attachMention(placeOf(engagementId, state.open[engagementId] ?? null), option);
+}
+
 /** Attaches something to a draft as it is now, also after an upload that took a while. */
 export function attachMention(place: string, option: DraftMention): void {
   const { mentions } = draftOf(state, place);

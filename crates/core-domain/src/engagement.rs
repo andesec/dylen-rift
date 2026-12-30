@@ -127,10 +127,17 @@ pub struct ScopePolicy {
     pub active_scan_policy: TierPolicyDefault,
     /// When true, blocks all outbound cloud AI calls deterministically.
     pub local_ai_only: bool,
+    /// Personal, health and card data from targets reaches a model only as stand-ins.
+    #[serde(default = "yes")]
+    pub hide_personal_data: bool,
     /// The agent pauses after this much for one message, in cents, or after this many steps.
     /// `None` is no limit.
     pub auto_pause_spend_usd: Option<u32>,
     pub auto_pause_steps: Option<u32>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl ScopePolicy {
@@ -153,6 +160,7 @@ impl Default for ScopePolicy {
             discovery_policy: TierPolicyDefault::AutoApproved,
             active_scan_policy: TierPolicyDefault::AskFirst,
             local_ai_only: false,
+            hide_personal_data: true,
             auto_pause_spend_usd: Some(500), // cents ($5.00)
             auto_pause_steps: Some(40),
         }

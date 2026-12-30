@@ -1,5 +1,5 @@
-//! What the agent can do besides reading: run tools and commands through the queue, read skills,
-//! and keep the plan up to date.
+//! What the agent can do besides reading: run tools and commands and send requests through the
+//! queue, read skills, and keep the plan up to date.
 //!
 //! The engagement comes from the thread, never from the model. Whether something may run is decided
 //! in the queue, not here.
@@ -9,12 +9,13 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use core_ai::ToolDefinition;
-use core_domain::{AskedBy, PlanCheck, PlanCheckStatus};
+use core_domain::{AgentRequest, AskedBy, PlanCheck, PlanCheckStatus, RequestChanges};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::lookups::{self, one_line, parse, Lookup};
 use crate::queue::{Ask, Queue, What};
+use crate::requests::{compose, SavedTraffic};
 
 const DEFINITIONS: &str = include_str!("../../../prompts/actions.json");
 const NOTE_CHARS: usize = 1_000;
@@ -62,8 +63,21 @@ struct CommandArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestArgs {
+    from: Option<i64>,
+    address: Option<String>,
+    changes: Option<RequestChanges>,
+    login: Option<String>,
+    why: Option<String>,
+    plan_step: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct SkillArgs {
-    tool: String,
+    /// Called `tool` before there were skills without one.
+    #[serde(alias = "tool")]
+    skill: String,
 }
 
 #[derive(Deserialize)]
@@ -84,8 +98,9 @@ enum PlanState {
 }
 
 /// Does what a call asks for, or returns `None` when it isn't an action.
-pub(crate) fn act(
+pub(crate) async fn act(
     queue: &Arc<Queue>,
+    traffic: &dyn SavedTraffic,
     caller: &Caller<'_>,
     name: &str,
     arguments: &str,
@@ -110,7 +125,11 @@ pub(crate) fn act(
                 args.plan_step,
             )
         }),
-        "read_skill" => parse(arguments).and_then(|args: SkillArgs| read_skill(queue, &args.tool)),
+        "send_request" => match parse::<RequestArgs>(arguments) {
+            Ok(args) => send_request(queue, traffic, caller, args).await,
+            Err(err) => Err(err),
+        },
+        "read_skill" => parse(arguments).and_then(|args: SkillArgs| read_skill(queue, &args.skill)),
         "update_plan" => parse(arguments).and_then(|args| update_plan(queue, caller, args)),
         _ => return None,
     };
@@ -119,6 +138,7 @@ pub(crate) fn act(
             summary: match name {
                 "read_skill" => "Couldn't read that skill".into(),
                 "update_plan" => "Couldn't change the plan".into(),
+                "send_request" => format!("Couldn't send that: {}", one_line(&reason, 200)),
                 _ => format!("Couldn't run that: {}", one_line(&reason, 200)),
             },
             content: reason,
@@ -159,13 +179,40 @@ fn ask(
         .map(|item| Acted::Queued(item.id))
 }
 
-fn read_skill(queue: &Queue, tool: &str) -> Result<Acted, String> {
+async fn send_request(
+    queue: &Arc<Queue>,
+    traffic: &dyn SavedTraffic,
+    caller: &Caller<'_>,
+    args: RequestArgs,
+) -> Result<Acted, String> {
+    let original = match args.from {
+        Some(id) => Some(traffic.read(caller.engagement_id, id).await?),
+        None => None,
+    };
+    let request = AgentRequest {
+        from: args.from,
+        address: args.address,
+        changes: args.changes.unwrap_or_default(),
+    };
+    let composed = compose(&request, original.as_ref())?;
+    let what = What::Request(Box::new((request, composed)));
+    ask(queue, caller, what, args.login, args.why, None, args.plan_step)
+}
+
+fn read_skill(queue: &Queue, wanted: &str) -> Result<Acted, String> {
+    if let Some(method) = queue.skills.method(wanted) {
+        return Ok(Acted::Answered(Lookup {
+            content: method.playbook_markdown.trim().to_string(),
+            summary: format!("Read how to go about {}", method.name),
+            is_error: false,
+        }));
+    }
     let skill = queue
         .skills
         .list()
         .into_iter()
-        .find(|skill| skill.id == tool)
-        .ok_or_else(|| format!("There is no tool called {tool}."))?;
+        .find(|skill| skill.id == wanted)
+        .ok_or_else(|| format!("There is no skill called {wanted}."))?;
     let mut text = format!("{}\n\n# Options\n\n", skill.playbook_markdown.trim());
     if skill.options.is_empty() {
         text.push_str("None.\n");

@@ -75,6 +75,47 @@
     }
   },
   {
+    "name": "list_requests",
+    "description": "Lists the web requests that were sent in this engagement, newest first, whoever sent them: tools, commands, the person or you. Each has its number, address, status, type and size. Use it to learn how the application talks to its server, and to find a request to look at or start from. Returns up to 50 at a time and says how to get older ones.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "filter": {
+          "type": "string",
+          "description": "Words that all have to fit: host:shop.example, path:/api, status:200 or status:4xx, method:POST, from:you, agent, shell or editor, where `you` is the person, or any part of an address."
+        },
+        "before": {
+          "type": "integer",
+          "description": "Only requests with a smaller number than this, to read on in a long list."
+        }
+      }
+    }
+  },
+  {
+    "name": "read_request",
+    "description": "Reads one side of a saved request: what was sent, or what came back, with headers and body. Returns up to 200 lines at a time with the total, so read on only when the rest matters. Secrets and personal data are replaced by stand-ins.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "The number from list_requests."
+        },
+        "part": {
+          "type": "string",
+          "enum": ["request", "answer"],
+          "description": "Usually the answer."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The first line to read. Starts at 1."
+        }
+      },
+      "required": ["id"]
+    }
+  },
+  {
     "name": "read_plan",
     "description": "Reads this engagement's plan: every step with its phase, state, tool and the person's notes. Use it to see what is done, what is open and what was given up on before suggesting what to do next.",
     "parameters": {

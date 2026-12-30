@@ -3,6 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../../lib/api";
 import type { QueueItem, QueueView } from "../../lib/types";
 
+/** How many requests and connections left during the last second, by engagement. */
+let speeds: Record<string, number> = {};
+
 /** The queues of all engagements, kept up to date for as long as the app is open. */
 let queues: Record<string, QueueView> = {};
 const listeners = new Set<() => void>();
@@ -21,9 +24,21 @@ export function useQueues(): Record<string, QueueView> {
   return useSyncExternalStore(subscribe, () => queues);
 }
 
+/** How fast an engagement really goes, in requests per second. */
+export function useSpeed(engagementId: string): number {
+  return useSyncExternalStore(subscribe, () => speeds[engagementId] ?? 0);
+}
+
 /** Starts listening. Called once, before anything can be put into a queue. */
-export function startQueueEvents(): Promise<() => void> {
-  return listen<QueueView>("queue-event", ({ payload }) => put(payload));
+export async function startQueueEvents(): Promise<() => void> {
+  const stops = await Promise.all([
+    listen<QueueView>("queue-event", ({ payload }) => put(payload)),
+    listen<{ engagementId: string; perSecond: number }>("speed-event", ({ payload }) => {
+      speeds = { ...speeds, [payload.engagementId]: payload.perSecond };
+      for (const listener of listeners) listener();
+    }),
+  ]);
+  return () => stops.forEach((stop) => stop());
 }
 
 export async function loadQueue(engagementId: string): Promise<void> {
@@ -67,7 +82,11 @@ export function whyWaiting(item: QueueItem, view: QueueView): string {
         ? `Testing hours start ${clockTime(view.hoursChangeAt)}`
         : "Outside the testing hours";
     default:
-      return view.open.some(isActive) ? "After the current run" : "Starting";
+      return view.open.some((other) => isActive(other) && other.request === null) &&
+        !item.alongside &&
+        item.request === null
+        ? "After the current run"
+        : "Starting";
   }
 }
 

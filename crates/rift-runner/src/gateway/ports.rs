@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use super::pipe::Pipe;
+use super::pace::Lane;
 use super::{connect, Gateway};
 
 pub const METHOD: &str = "FINDPORTS";
@@ -44,7 +45,7 @@ impl Gateway {
     /// Answers `FINDPORTS <host or range> HTTP/1.1` with a `Ports:` header, one line at a time:
     /// `open <address> <port>`, then `done <addresses that answered> <ports tried>`, or
     /// `refused <reason>`. Ends when whoever asked is gone.
-    pub(super) async fn find_ports(&self, client: Pipe, target: &str, ports: &str) {
+    pub(super) async fn find_ports(&self, client: Pipe, slot: u8, target: &str, ports: &str) {
         let (mut reads, mut writes) = tokio::io::split(client.io);
         let gone = async {
             let mut more = [0; 64];
@@ -53,7 +54,9 @@ impl Gateway {
         let answer = async {
             writes.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").await?;
             match self.addresses(target).await {
-                Ok(wanted) => self.try_ports(&mut writes, wanted, &ports_in(ports)).await?,
+                Ok(wanted) => {
+                    self.try_ports(&mut writes, slot, wanted, &ports_in(ports)).await?;
+                }
                 Err(why) => writes.write_all(format!("refused {why}\n").as_bytes()).await?,
             }
             writes.shutdown().await
@@ -108,6 +111,7 @@ impl Gateway {
     async fn try_ports(
         &self,
         client: &mut (impl AsyncWrite + Unpin),
+        slot: u8,
         Wanted { mut addresses, is_range, name }: Wanted,
         ports: &[u16],
     ) -> std::io::Result<()> {
@@ -143,7 +147,7 @@ impl Gateway {
                     })
                     .collect();
                 tried += wanted.len() as u64;
-                self.try_all(client, wanted, name.as_deref(), &mut known).await?;
+                self.try_all(client, slot, wanted, name.as_deref(), &mut known).await?;
             }
             answered += known
                 .values()
@@ -156,6 +160,7 @@ impl Gateway {
     async fn try_all(
         &self,
         client: &mut (impl AsyncWrite + Unpin),
+        slot: u8,
         wanted: Vec<(IpAddr, u16)>,
         name: Option<&str>,
         known: &mut BTreeMap<IpAddr, BTreeMap<u16, Port>>,
@@ -169,7 +174,7 @@ impl Gateway {
                 let scope = self.scope();
                 let host = name.map_or_else(|| ip.to_string(), str::to_string);
                 if ScopeEnforcer::check_port(&scope, &host, ip, port).allowed {
-                    self.pace.turn(scope.max_requests_per_sec).await;
+                    self.pace.turn(Lane::Slot(slot)).await;
                     let places =
                         (room.clone().acquire_owned().await, self.room.clone().acquire_owned().await);
                     trying.spawn(async move {

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ArrowsLeftRight,
   ArrowUp,
   At,
   Cube,
@@ -84,6 +85,7 @@ function MentionIcon({ kind }: { kind: DraftMention["mention"]["kind"] }) {
   if (kind === "plan") return <ListChecks size={14} />;
   if (kind === "command") return <TerminalWindow size={14} />;
   if (kind === "file") return <FileIcon size={14} />;
+  if (kind === "request") return <ArrowsLeftRight size={14} />;
   return <Cube size={14} />;
 }
 

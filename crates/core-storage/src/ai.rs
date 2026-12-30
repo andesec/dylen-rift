@@ -362,23 +362,27 @@ impl Storage {
         )?)
     }
 
-    /// The number of a secret within an engagement, given out in order of first use.
+    /// The number of a secret or something personal among those of its kind within an engagement,
+    /// given out in order of first use.
     pub fn secret_number(
         &self,
         engagement_id: &str,
+        kind: &str,
         fingerprint: &str,
     ) -> Result<u32, StorageError> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO secret_numbers (engagement_id, fingerprint, number)
-             SELECT ?1, ?2, COALESCE(MAX(number), 0) + 1 FROM secret_numbers WHERE engagement_id = ?1
-             ON CONFLICT(engagement_id, fingerprint) DO NOTHING",
-            params![engagement_id, fingerprint],
+            "INSERT INTO secret_numbers (engagement_id, kind, fingerprint, number)
+             SELECT ?1, ?2, ?3, COALESCE(MAX(number), 0) + 1 FROM secret_numbers
+             WHERE engagement_id = ?1 AND kind = ?2
+             ON CONFLICT(engagement_id, kind, fingerprint) DO NOTHING",
+            params![engagement_id, kind, fingerprint],
         )?;
         let number = tx.query_row(
-            "SELECT number FROM secret_numbers WHERE engagement_id = ?1 AND fingerprint = ?2",
-            params![engagement_id, fingerprint],
+            "SELECT number FROM secret_numbers
+             WHERE engagement_id = ?1 AND kind = ?2 AND fingerprint = ?3",
+            params![engagement_id, kind, fingerprint],
             |r| r.get(0),
         )?;
         tx.commit()?;

@@ -25,6 +25,7 @@ interface ChatViewProps {
   onStartContainer: () => void;
   onShowOutput: (itemId: string) => void;
   onShowRequests: (itemId: string, title: string) => void;
+  onOpenRequest: (id: number) => void;
   onOpenActivity: () => void;
   onOpenConnections: () => void;
   onOpenScope: () => void;
@@ -41,6 +42,7 @@ export function ChatView({
   onStartContainer,
   onShowOutput,
   onShowRequests,
+  onOpenRequest,
   onOpenActivity,
   onOpenConnections,
   onOpenScope,
@@ -139,6 +141,9 @@ export function ChatView({
     (itemId: string, title: string) => showRequests.current(itemId, title),
     [],
   );
+  const openRequest = useRef(onOpenRequest);
+  openRequest.current = onOpenRequest;
+  const handleOpenRequest = useCallback((id: number) => openRequest.current(id), []);
   const handleStopRun = (itemId: string) => {
     setRunError(null);
     api
@@ -260,8 +265,9 @@ export function ChatView({
                 <li>What does the last scan result mean?</li>
               </ul>
               <p>
-                The agent runs tools inside your scope, where you can watch. It asks before active
-                scans, before other commands, and before using a login.
+                The agent runs tools and sends requests inside your scope, where you can watch. It
+                asks before active scans, before other commands, before anything that changes data,
+                and before using a login.
               </p>
             </div>
           )}
@@ -272,6 +278,7 @@ export function ChatView({
               onFork={running ? null : handleFork}
               onShowOutput={handleShowOutput}
               onShowRequests={handleShowRequests}
+              onOpenRequest={handleOpenRequest}
             />
           ))}
           {queue && threadId && (

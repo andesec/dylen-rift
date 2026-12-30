@@ -4,8 +4,8 @@
 
 use core_ai::ToolDefinition;
 use core_domain::{
-    Asset, AssetKind, Engagement, EngagementPreset, PlanCheckStatus, ScopePolicy,
-    TerminalCommandBlock,
+    Asset, AssetKind, BodyKind, Engagement, EngagementPreset, HttpMessage, HttpOutcome, HttpRow, HttpText,
+    Kept, PlanCheckStatus, ScopePolicy, TerminalCommandBlock, TrafficSource,
 };
 use core_storage::{Storage, StorageError};
 use futures_util::future::BoxFuture;
@@ -13,10 +13,13 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::requests::SavedTraffic;
+
 const DEFINITIONS: &str = include_str!("../../../prompts/lookups.json");
 
 const ASSETS_PER_PAGE: usize = 100;
 const COMMANDS_PER_PAGE: usize = 50;
+const REQUESTS_PER_PAGE: usize = 50;
 const LINES_PER_PAGE: usize = 200;
 const CHARS_PER_PAGE: usize = 16_000;
 const FACTS_CHARS: usize = 300;
@@ -47,6 +50,7 @@ pub enum Mention {
     Command { id: String },
     Asset { name: String },
     File { name: String },
+    Request { id: i64 },
 }
 
 pub fn definitions() -> Vec<ToolDefinition> {
@@ -73,12 +77,37 @@ struct FileArgs {
     start_line: Option<usize>,
 }
 
+#[derive(Deserialize)]
+struct RequestsArgs {
+    filter: Option<String>,
+    before: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct RequestArgs {
+    id: i64,
+    #[serde(default)]
+    part: Side,
+    start_line: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Request,
+    #[default]
+    Answer,
+}
+
 pub struct Lookups<'a> {
     pub storage: &'a Storage,
     pub files: &'a dyn WorkspaceFiles,
+    pub traffic: &'a dyn SavedTraffic,
     pub engagement: &'a Engagement,
-    /// Hides secrets. Applied before anything is cut to size: half a password isn't recognized
-    /// as one anymore, and would be sent.
+    /// Hides secrets, in what the user or the agent wrote themselves.
+    pub hide_secrets: &'a (dyn Fn(&str) -> Result<String, String> + Send + Sync),
+    /// Hides secrets and personal data. Applied before anything is cut to size: half a password
+    /// isn't recognized as one anymore, and would be sent.
     pub hide: &'a (dyn Fn(&str) -> Result<String, String> + Send + Sync),
 }
 
@@ -92,6 +121,14 @@ impl Lookups<'_> {
             }),
             "read_file" => match parse::<FileArgs>(arguments) {
                 Ok(args) => self.file(&args.name, args.start_line.unwrap_or(1)).await,
+                Err(err) => Err(err),
+            },
+            "list_requests" => match parse::<RequestsArgs>(arguments) {
+                Ok(args) => self.requests(args).await,
+                Err(err) => Err(err),
+            },
+            "read_request" => match parse::<RequestArgs>(arguments) {
+                Ok(args) => self.request(args.id, args.part, args.start_line.unwrap_or(1)).await,
                 Err(err) => Err(err),
             },
             "read_plan" => self.plan(),
@@ -146,6 +183,15 @@ impl Lookups<'_> {
                 Ok((wrap("discovered", &found.join("\n")), name.clone()))
             }
             Mention::File { name } => Ok((self.file(name, 1).await?.0, name.clone())),
+            Mention::Request { id } => {
+                let message = self.traffic.read(&self.engagement.id, *id).await?;
+                let request = self.side(&message, Side::Request, 1)?;
+                let answer = self.side(&message, Side::Answer, 1)?;
+                let row = &message.row;
+                let method = row.method.as_deref().unwrap_or("Connection");
+                let label = (self.hide)(&format!("{method} {} (#{id})", row.path))?;
+                Ok((format!("{request}\n{answer}"), one_line(&label, 80)))
+            }
         }
     }
 
@@ -304,6 +350,73 @@ impl Lookups<'_> {
         ))
     }
 
+    async fn requests(&self, args: RequestsArgs) -> Result<(String, String), String> {
+        let filter = args.filter.unwrap_or_default();
+        let page = self
+            .traffic
+            .list(&self.engagement.id, &filter, args.before, REQUESTS_PER_PAGE)
+            .await?;
+        if page.rows.is_empty() {
+            let text = if page.total == 0 {
+                "No web requests are saved in this engagement yet."
+            } else {
+                "No saved request matches this. Try fewer words in the filter."
+            };
+            return Ok((text.into(), "Found no requests".into()));
+        }
+        let lines: Vec<String> =
+            page.rows.iter().map(|row| (self.hide)(&row_line(row))).collect::<Result<_, _>>()?;
+        let more = match page.rows.last() {
+            Some(last) if page.rows.len() == REQUESTS_PER_PAGE => {
+                format!("\nThere may be older ones. Continue with before {}.", last.id)
+            }
+            _ => String::new(),
+        };
+        Ok((
+            format!(
+                "{} match, newest first.\n{}{more}",
+                page.matching,
+                wrap("requests", &lines.join("\n"))
+            ),
+            format!("Read the list of {}", plural(page.matching as usize, "request")),
+        ))
+    }
+
+    /// One side of a saved request.
+    pub async fn request(
+        &self,
+        id: i64,
+        side: Side,
+        start_line: usize,
+    ) -> Result<(String, String), String> {
+        let message = self.traffic.read(&self.engagement.id, id).await?;
+        let summary = match side {
+            Side::Request => format!("Read request #{id}"),
+            Side::Answer => format!("Read the answer to #{id}"),
+        };
+        Ok((self.side(&message, side, start_line)?, summary))
+    }
+
+    fn side(&self, message: &HttpMessage, side: Side, start_line: usize) -> Result<String, String> {
+        let row = &message.row;
+        let id = row.id;
+        let (name, text) = match side {
+            Side::Request => (format!("request #{id}"), Some(&message.request)),
+            Side::Answer => (format!("answer #{id}"), message.answer.as_ref()),
+        };
+        let facts = (self.hide)(&match side {
+            Side::Request => format!("#{id}: {}", message.url),
+            Side::Answer => ending_of(row),
+        })?;
+        let Some(text) = text else {
+            return Ok(wrap(&name, &format!("{facts}\nThere is nothing more of it.")));
+        };
+        let whole = (self.hide)(&format!("{}\n\n{}", text.head, text.readable))?;
+        let (page, left) = page_of(whole.trim_end(), start_line);
+        let notes = body_note(row, text, side).map_or(String::new(), |note| format!("\n{note}"));
+        Ok(format!("{}{notes}{left}", wrap(&name, &format!("{facts}\n{page}"))))
+    }
+
     fn plan(&self) -> Result<(String, String), String> {
         let steps = self
             .storage
@@ -329,7 +442,7 @@ impl Lookups<'_> {
                 text.push_str(", settled by the person");
             }
             if !step.subtitle.is_empty() {
-                text.push_str(&format!(" ({})", one_line(&(self.hide)(&step.subtitle)?, FACTS_CHARS)));
+                text.push_str(&format!(" ({})", one_line(&(self.hide_secrets)(&step.subtitle)?, FACTS_CHARS)));
             }
             if let Some(tool) = &step.tool_id {
                 text.push_str(&format!(", tool {tool}"));
@@ -338,7 +451,7 @@ impl Lookups<'_> {
                 text.push_str(&format!(", last command id {command}"));
             }
             if !step.notes.is_empty() {
-                text.push_str(&format!(", note: {}", one_line(&(self.hide)(&step.notes)?, 1_000)));
+                text.push_str(&format!(", note: {}", one_line(&(self.hide_secrets)(&step.notes)?, 1_000)));
             }
             text.push('\n');
         }
@@ -351,6 +464,55 @@ impl Lookups<'_> {
             format!("Read the plan ({done} of {} settled)", steps.len()),
         ))
     }
+}
+
+fn row_line(row: &HttpRow) -> String {
+    let source = match row.source {
+        TrafficSource::You => "a run of the person",
+        TrafficSource::Agent => "yourself",
+        TrafficSource::Shell => "the person's shell",
+        TrafficSource::Editor => "the person",
+        TrafficSource::Rift => "Rift itself",
+    };
+    let scheme = if row.encrypted { "https" } else { "http" };
+    let host = if row.host.contains(':') { format!("[{}]", row.host) } else { row.host.clone() };
+    let query = if row.has_query { "?…" } else { "" };
+    let asked = match &row.method {
+        Some(method) => {
+            format!("{method} {scheme}://{host}:{}{}{query}", row.port, one_line(&row.path, 300))
+        }
+        None => format!("connection to {host}:{}, no web traffic", row.port),
+    };
+    let login = row.login_label.as_ref().map(|label| format!(" | as {label}")).unwrap_or_default();
+    format!("#{} | {asked} | {} | from {source}{login}", row.id, ending_of(row))
+}
+
+fn ending_of(row: &HttpRow) -> String {
+    let why = row.note.as_deref().unwrap_or("no reason is known");
+    match row.outcome {
+        HttpOutcome::Answered => {
+            let status = row.status.map_or("answered".to_string(), |status| status.to_string());
+            let kind = row.content_type.as_deref().unwrap_or("no type");
+            format!("{status}, {kind}, {}, {} ms", plural(row.size as usize, "byte"), row.took_ms)
+        }
+        HttpOutcome::NoAnswer => format!("no answer: {why}"),
+        HttpOutcome::Blocked => format!("blocked by scope, never sent: {why}"),
+        HttpOutcome::OutsideHours | HttpOutcome::NotSent => format!("never sent: {why}"),
+    }
+}
+
+/// What the reader has to know about a body that isn't there as it was.
+fn body_note(row: &HttpRow, text: &HttpText, side: Side) -> Option<String> {
+    if text.kind == BodyKind::Binary {
+        return Some(format!("Its body isn't text ({}), so it isn't shown.", plural(text.size as usize, "byte")));
+    }
+    let kept = match (side, row.answer_kept) {
+        (Side::Answer, Kept::Like { id }) => Some(format!("Its body wasn't kept, because it looked like the one of #{id}.")),
+        (Side::Answer, Kept::LeftOut) => Some("Its body couldn't be kept.".into()),
+        (Side::Answer, Kept::SameAs { id }) if id != row.id => Some(format!("Its body is exactly the same as the one of #{id}.")),
+        _ => None,
+    };
+    kept.or_else(|| text.shortened.then(|| "Only the beginning of its body was kept.".into()))
 }
 
 /// The engagement as a thread's fixed introduction.

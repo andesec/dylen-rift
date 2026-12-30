@@ -58,6 +58,8 @@ pub struct ExactRequest {
     pub encrypted: bool,
     pub host: String,
     pub port: u16,
+    /// The agent's take turns with the runs. The user's go first.
+    pub by_agent: bool,
     #[serde(with = "as_base64")]
     pub bytes: Vec<u8>,
 }
@@ -81,6 +83,8 @@ pub enum GatewayEvent {
     Back { slot: u8 },
     /// The Gateway stopped looking whether it is back.
     GaveUp { slot: u8 },
+    /// How much left during the last second. Told when it changes.
+    Speed { per_second: u32 },
 }
 
 /// A target that stopped answering, and what Rift found out about it.

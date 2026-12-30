@@ -1,7 +1,12 @@
+use std::sync::Arc;
+
 use core_domain::{HttpComparison, HttpKeeping, HttpMessage, HttpPage};
+use core_orchestrator::SavedTraffic;
+use futures_util::future::BoxFuture;
+use futures_util::FutureExt;
 use tauri::State;
 
-use crate::web::WebError;
+use crate::web::{WebError, WebTraffic};
 use crate::AppState;
 
 /// Unpacking, comparing and the key store's own prompt can all take a while.
@@ -15,6 +20,32 @@ async fn aside<T: Send + 'static>(
             tracing::error!("work on web traffic broke off");
             Err("Something went wrong with this traffic. Try again.".into())
         }
+    }
+}
+
+/// The saved traffic for the agent.
+#[derive(Clone)]
+pub struct SavedWeb(pub Arc<WebTraffic>);
+
+impl SavedTraffic for SavedWeb {
+    fn list<'a>(
+        &'a self,
+        engagement_id: &'a str,
+        filter: &'a str,
+        before: Option<i64>,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<HttpPage, String>> {
+        let (web, id, filter) = (self.0.clone(), engagement_id.to_string(), filter.to_string());
+        aside(move || web.list(&id, &filter, before, limit)).boxed()
+    }
+
+    fn read<'a>(
+        &'a self,
+        engagement_id: &'a str,
+        id: i64,
+    ) -> BoxFuture<'a, Result<HttpMessage, String>> {
+        let (web, engagement_id) = (self.0.clone(), engagement_id.to_string());
+        aside(move || web.read(&engagement_id, id)).boxed()
     }
 }
 

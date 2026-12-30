@@ -10,8 +10,9 @@ summary = "What answers on a web address"
 description = "Requests a web address and records its status, title, server and the technologies it recognizes."
 supports_auth_env = true
 auth_header_flag = "-H"
+usual_threads = 50
 # Rift itself notices when a target stops answering, and says why. Hence no error limit here.
-command_args = ["-u", "{target}", "-proxy", "$RIFT_PROXY", "-timeout", "30", "-maxhr", "-1", "-title", "-tech-detect", "-status-code", "-web-server", "-duc", "-nc", "-rl", "{rate}", "-json", "-o", "$RIFT_OUT"]
+command_args = ["-u", "{target}", "-proxy", "$RIFT_PROXY", "-timeout", "30", "-maxhr", "-1", "-title", "-tech-detect", "-status-code", "-web-server", "-duc", "-nc", "-rl", "{rate}", "-threads", "{threads}", "-json", "-o", "$RIFT_OUT"]
 
 [[options]]
 name = "paths"

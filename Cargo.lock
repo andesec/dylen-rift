@@ -808,6 +808,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "serde",
+ "serde_json",
  "uuid",
 ]
 

@@ -1,16 +1,19 @@
-//! Sends what someone wrote in the editor of HTTP.
+//! Sends single requests: what someone wrote in the editor of HTTP, and what the agent asks for.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use core_domain::{
-    AuditOutcome, Captured, ExactRequest, HttpDraft, HttpRow, SecretKind, Traffic, TrafficOrigin,
-    TrafficSource, VaultSecretMeta,
+    AgentRequest, AuditOutcome, Captured, Engagement, ExactRequest, HttpDraft, HttpRow, QueueItem,
+    RequestEffect, Traffic, TrafficOrigin, TrafficSource, VaultSecretMeta,
 };
+use core_orchestrator::{compose, Composed, LoginHeader, SavedTraffic};
+use serde::Serialize;
 use tauri::State;
 use tokio_util::sync::CancellationToken;
-use zeroize::Zeroizing;
 
+use crate::commands::web::SavedWeb;
+use crate::runs::ContainerRunner;
 use crate::runtime::gateway::hide_login;
 use crate::runtime::RuntimeError;
 use crate::AppState;
@@ -26,15 +29,6 @@ impl Sending {
     fn all(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancellationToken>> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-}
-
-/// The header a login becomes.
-struct LoginHeader {
-    name: &'static str,
-    /// What stands before the secret.
-    lead: &'static str,
-    label: String,
-    secret: Zeroizing<String>,
 }
 
 #[tauri::command]
@@ -61,11 +55,10 @@ pub async fn send_http_request(
         encrypted: draft.encrypted,
         host: plain_host(&draft.host)?,
         port: draft.port,
+        by_agent: false,
         bytes: written_out(&draft.text, login.as_ref(), &labels)?,
     };
-    if request.bytes.len() > LARGEST_REQUEST {
-        return Err("This request is too large to send from here. The limit is 8 MB.".into());
-    }
+    fits(&request)?;
     if let Some(login) = &login {
         state.record_scrubbed_audit(
             &engagement_id,
@@ -86,11 +79,7 @@ pub async fn send_http_request(
     state.sending.all().remove(&send_id);
     let mut exchange = sent.map_err(|err| match err {
         _ if cancel.is_cancelled() => "Cancelled. It may have reached the target.".to_string(),
-        err @ (RuntimeError::NotRunning | RuntimeError::Unsafe(_)) => err.to_string(),
-        err => {
-            tracing::error!("sending a request failed: {err}");
-            "The container didn't answer, so the request may not have been sent.".into()
-        }
+        err => not_sent(err),
     })?;
     if let Some(login) = &login {
         let head = hide_login(&exchange.request_head.bytes, &login.secret, &login.label);
@@ -116,6 +105,113 @@ pub fn cancel_http_request(state: State<'_, AppState>, send_id: String) {
     }
 }
 
+fn fits(request: &ExactRequest) -> Result<(), String> {
+    if request.bytes.len() > LARGEST_REQUEST {
+        return Err("This request is too large to send from here. The limit is 8 MB.".into());
+    }
+    Ok(())
+}
+
+fn not_sent(err: RuntimeError) -> String {
+    match err {
+        err @ (RuntimeError::NotRunning | RuntimeError::Unsafe(_)) => err.to_string(),
+        err => {
+            tracing::error!("sending a request failed: {err}");
+            "The container didn't answer, so the request may not have been sent.".into()
+        }
+    }
+}
+
+/// Puts a request of the agent together from the saved one it names.
+async fn put_together(
+    web: &SavedWeb,
+    engagement_id: &str,
+    request: &AgentRequest,
+) -> Result<Composed, String> {
+    let original = match request.from {
+        Some(id) => Some(web.read(engagement_id, id).await?),
+        None => None,
+    };
+    compose(request, original.as_ref())
+}
+
+/// What the user decides about: the request as it would go out.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestPreview {
+    place: String,
+    text: String,
+    effect: RequestEffect,
+    /// It carries a cookie or token from the saved request that isn't one of the saved logins.
+    carries_token: bool,
+}
+
+#[tauri::command]
+pub async fn preview_agent_request(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<RequestPreview, String> {
+    let item = state.storage.get_queue_item(&item_id).map_err(|err| {
+        tracing::error!("preview_agent_request error: {err}");
+        "Could not load that request.".to_string()
+    })?;
+    let request = item.request.as_ref().ok_or("That isn't a request.")?;
+    let composed =
+        put_together(&SavedWeb(state.web.clone()), &item.engagement_id, request).await?;
+    Ok(RequestPreview {
+        place: composed.place(),
+        effect: composed.effect,
+        carries_token: composed.carries_token,
+        text: composed.text,
+    })
+}
+
+/// Sends a request of the agent and saves it with its answer.
+pub async fn send_for_agent(
+    runner: &ContainerRunner,
+    engagement: &Engagement,
+    item: &QueueItem,
+    request: &AgentRequest,
+    login: Option<LoginHeader>,
+) -> Result<HttpRow, String> {
+    let web = SavedWeb(runner.web.clone());
+    let composed = put_together(&web, &engagement.id, request).await?;
+    let logins = runner.storage.list_vault_meta(&engagement.id).map_err(|err| {
+        tracing::error!("reading the logins for a request failed: {err}");
+        "Rift couldn't load the saved logins.".to_string()
+    })?;
+    let labels: Vec<String> = logins.into_iter().map(|login| login.label).collect();
+    let exact = ExactRequest {
+        encrypted: composed.encrypted,
+        host: composed.host.clone(),
+        port: composed.port,
+        by_agent: true,
+        bytes: written_out(&composed.text, login.as_ref(), &labels)?,
+    };
+    fits(&exact)?;
+    let socket = runner.socket();
+    let mut exchange = runner
+        .runtime
+        .send_exactly(engagement, exact, socket.as_deref())
+        .await
+        .map_err(not_sent)?;
+    if let Some(login) = &login {
+        let head = hide_login(&exchange.request_head.bytes, &login.secret, &login.label);
+        exchange.request_head = Captured::whole(head);
+    }
+    let traffic = Traffic {
+        engagement_id: engagement.id.clone(),
+        origin: TrafficOrigin {
+            source: TrafficSource::Agent,
+            run_id: Some(item.id.clone()),
+            parent_id: request.from,
+            login_label: login.map(|login| login.label),
+        },
+        exchange,
+    };
+    Ok(runner.web.record_now(traffic).await)
+}
+
 fn login_header(
     state: &AppState,
     logins: &[VaultSecretMeta],
@@ -125,20 +221,11 @@ fn login_header(
         .iter()
         .find(|login| login.id == id)
         .ok_or("That login isn't there anymore.")?;
-    let (name, lead) = match login.kind {
-        SecretKind::SessionCookie => ("Cookie", ""),
-        SecretKind::ApiToken => ("Authorization", "Bearer "),
-        _ => return Err("Only a token or a cookie can be sent with a request.".into()),
-    };
     let secret = state.vault.get_secret(id).map_err(|err| {
         tracing::error!("reading a login for a request failed: {err}");
         "That login is locked. Your computer's key store has to allow it.".to_string()
     })?;
-    let secret = Zeroizing::new(secret.trim().to_string());
-    if secret.is_empty() || secret.contains(['\r', '\n']) {
-        return Err("That login is empty or has several lines, which a request can't carry.".into());
-    }
-    Ok(LoginHeader { name, lead, label: login.label.clone(), secret })
+    LoginHeader::new(login, &secret)
 }
 
 fn plain_host(host: &str) -> Result<String, String> {
@@ -201,7 +288,8 @@ fn written_out(
         }
         if let Some(login) = login.filter(|login| named(line, login.name)) {
             if !signed_in {
-                out.push_str(&signed(login));
+                out.push_str(&login.line());
+                out.push_str("\r\n");
             }
             signed_in = true;
             continue;
@@ -210,7 +298,8 @@ fn written_out(
         out.push_str("\r\n");
     }
     if let Some(login) = login.filter(|_| !signed_in) {
-        out.push_str(&signed(login));
+        out.push_str(&login.line());
+        out.push_str("\r\n");
     }
     if !body.is_empty() && !has_length {
         out.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -220,12 +309,10 @@ fn written_out(
     Ok(out.into_bytes())
 }
 
-fn signed(login: &LoginHeader) -> String {
-    format!("{}: {}{}\r\n", login.name, login.lead, login.secret.as_str())
-}
-
 #[cfg(test)]
 mod tests {
+    use zeroize::Zeroizing;
+
     use super::*;
 
     #[test]

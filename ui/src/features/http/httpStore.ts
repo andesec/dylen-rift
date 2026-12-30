@@ -356,6 +356,12 @@ export function showRequests(engagementId: string, what: PickedRun | string): vo
   applyFilter(engagementId);
 }
 
+/** Opens one request, whether or not HTTP was open before. */
+export function openRequest(engagementId: string, id: number): void {
+  ensure(engagementId);
+  openMessage(engagementId, id);
+}
+
 /* --- One request and its answer --- */
 
 export function openMessage(engagementId: string, id: number): void {

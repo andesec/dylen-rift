@@ -20,6 +20,7 @@ use core_storage::Storage;
 use dylen_rift_lib::runs::{send_message, ContainerRunner, RunScreens};
 use dylen_rift_lib::runtime::labs::launch_juice_shop_lab;
 use dylen_rift_lib::runtime::{ExecutionBackend, LocalContainerBackend};
+use dylen_rift_lib::web::WebTraffic;
 use serde_json::json;
 
 struct Live {
@@ -66,6 +67,7 @@ fn live() -> Live {
         runtime: runtime.clone(),
         storage: storage.clone(),
         screens: Arc::new(RunScreens::default()),
+        web: WebTraffic::new(storage.clone(), vault.clone(), dir.clone()),
     };
     let queue = Queue::new(
         storage.clone(),
@@ -285,6 +287,39 @@ async fn check_lab(live: Live, mut lab: Engagement) {
     assert_eq!(outcome(&dnsx), RunOutcome::Found, "{dnsx:?}");
     let ffuf = live.tool(&lab, "ffuf", "juice-shop:3000", json!({ "wordlist": "quick" })).await;
     assert_eq!(outcome(&ffuf), RunOutcome::Found, "{ffuf:?}");
+
+    println!("side by side");
+    let limit = 40;
+    live.save_scope(&mut lab, |scope| scope.max_requests_per_sec = limit);
+    live.passed.lock().unwrap().clear();
+    let scan = || tool_run("ffuf", "juice-shop:3000", json!({ "wordlist": "quick" }));
+    let first = live.start(&lab, scan());
+    live.reaches(&first, |state| state == QueueState::Running).await;
+    let second = live.start(&lab, scan());
+    live.queue.run_alongside(&second.id).unwrap();
+    live.reaches(&second, |state| state == QueueState::Running).await;
+    assert_eq!(live.storage.get_queue_item(&first.id).unwrap().state, QueueState::Running);
+    for scan in [&first, &second] {
+        let ended = live.reaches(scan, QueueState::is_over).await;
+        assert_eq!(outcome(&ended), RunOutcome::Found, "{ended:?}");
+    }
+    let passed = std::mem::take(&mut *live.passed.lock().unwrap());
+    let lost = passed
+        .iter()
+        .filter(|traffic| matches!(traffic.exchange.outcome, ExchangeOutcome::NoAnswer { .. }));
+    assert_eq!(lost.count(), 0, "requests that got no answer");
+    let mut starts: Vec<_> = passed.iter().map(|traffic| traffic.exchange.started_at).collect();
+    starts.sort();
+    let second = chrono::Duration::seconds(1);
+    let fullest = (0..starts.len())
+        .map(|from| starts[from..].iter().take_while(|at| **at < starts[from] + second).count())
+        .max()
+        .unwrap();
+    println!("{} requests, at most {fullest} in a second", starts.len());
+    // Between its turn and its start a request can be late by a few milliseconds.
+    assert!(fullest <= limit as usize + 2, "{fullest} in one second");
+    live.save_scope(&mut lab, |scope| scope.max_requests_per_sec = 150);
+
     let nuclei =
         live.tool(&lab, "nuclei", "juice-shop:3000", json!({ "tags": "swagger,exposure" })).await;
     assert!(

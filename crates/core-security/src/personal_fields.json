@@ -1,0 +1,42 @@
+{
+  "certain": {
+    "NAME": [
+      "firstname", "lastname", "middlename", "fullname", "givenname", "familyname", "surname",
+      "forename", "maidenname", "customername", "patientname", "contactname", "recipientname",
+      "cardholder", "cardholdername", "nameoncard", "accountholder", "ccname"
+    ],
+    "ADDRESS": [
+      "street", "streetname", "streetaddress", "streetline1", "streetline2", "address1", "address2",
+      "addressline1", "addressline2", "homeaddress", "postaladdress", "mailingaddress",
+      "billingaddress", "shippingaddress", "deliveryaddress"
+    ],
+    "PHONE": [
+      "phone", "phonenumber", "phoneno", "phonenum", "telephone", "telephonenumber", "tel", "mobile",
+      "mobilenumber", "mobilenum", "mobilephone", "cellphone", "homephone", "workphone"
+    ],
+    "BIRTH_DATE": ["dateofbirth", "birthdate", "birthday", "bday", "dob"],
+    "ID_NUMBER": [
+      "ssn", "socialsecurity", "socialsecuritynumber", "taxid", "taxnumber", "taxidnumber",
+      "taxidentificationnumber", "nationalid", "nationalidnumber", "nationalinsurancenumber",
+      "passport", "passportnumber", "passportno", "driverslicense", "driverlicense",
+      "driverslicensenumber", "driverlicensenumber", "idcardnumber", "identitynumber", "cnic"
+    ],
+    "CARD": ["cardnumber", "cardnum", "creditcard", "creditcardnumber", "debitcardnumber", "ccnumber"],
+    "CARD_DETAIL": [
+      "cvv", "cvv2", "cvc", "cvc2", "cardsecuritycode", "cccsc", "cardexpiry", "cardexpirydate",
+      "expmonth", "expyear", "expirymonth", "expiryyear", "expirationmonth", "expirationyear", "ccexp"
+    ],
+    "IBAN": ["iban", "bankaccountnumber"],
+    "HEALTH": [
+      "patient", "medicalrecordnumber", "medicalrecord", "mrn", "diagnosis", "diagnoses",
+      "medication", "medications", "prescription", "prescriptions", "allergy", "allergies",
+      "bloodtype", "symptoms", "medicalhistory", "healthinsurancenumber"
+    ]
+  },
+  "beside_others": {
+    "NAME": ["name"],
+    "ADDRESS": ["address"],
+    "CARD_DETAIL": ["securitycode", "expiry", "expirydate", "expirationdate"],
+    "HEALTH": ["recordnumber", "treatment"]
+  }
+}

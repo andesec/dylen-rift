@@ -22,17 +22,19 @@ export function HoursBanner({
   const changeAt = queue.hoursChangeAt;
   if (!changeAt) return null;
 
-  const held = queue.open.find((item) => item.state === "held_by_hours");
-  if (held) {
+  const held = queue.open.filter((item) => item.state === "held_by_hours");
+  if (held.length > 0) {
+    const what = held.length === 1 ? held[0].title : `${held.length} runs`;
+    const are = held.length === 1 ? "is" : "are";
     return (
       <div className="notice notice-warn hours-banner" role="status">
         <Clock size={16} />
         <div className="notice-sub">
           {queue.hoursOpen
-            ? `${name}: testing hours have started. ${held.title} is still on hold.`
+            ? `${name}: testing hours have started. ${what} ${are} still on hold.`
             : queue.resumesByItself
-              ? `${name}: testing hours have ended. ${held.title} goes on ${clockTime(changeAt)}.`
-              : `${name}: testing hours have ended. ${held.title} is on hold.`}
+              ? `${name}: testing hours have ended. ${what} ${held.length === 1 ? "goes" : "go"} on ${clockTime(changeAt)}.`
+              : `${name}: testing hours have ended. ${what} ${are} on hold.`}
         </div>
         {!queue.resumesByItself && (
           <button
@@ -46,9 +48,9 @@ export function HoursBanner({
         <button
           type="button"
           className="pbtn"
-          onClick={() => void api.stopQueueItem(held.id)}
+          onClick={() => held.forEach((item) => void api.stopQueueItem(item.id))}
         >
-          Stop it
+          {held.length === 1 ? "Stop it" : "Stop them"}
         </button>
       </div>
     );

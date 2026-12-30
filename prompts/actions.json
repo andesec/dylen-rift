@@ -36,7 +36,7 @@
   },
   {
     "name": "run_command",
-    "description": "Runs a shell command in the engagement's container, such as a single curl request to look closely at one page, or jq on a result. The person has to allow every one, so prefer run_tool or a lookup where they do the job, and put steps that belong together into one command. Bash, curl, jq, dig, openssl and python3 are there, and it starts in the engagement's own folder. It can only reach what is in scope, and no path the scope excludes. Every port looks open to a command, so use the nmap tool to find ports. It returns what the command printed.",
+    "description": "Runs a shell command in the engagement's container, such as a short script or jq on a result. The person has to allow every one, so prefer send_request for a single web request, and run_tool or a lookup where they do the job, and put steps that belong together into one command. Bash, curl, jq, dig, openssl and python3 are there, and it starts in the engagement's own folder. It can only reach what is in scope, and no path the scope excludes. Every port looks open to a command, so use the nmap tool to find ports. It returns what the command printed.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -66,17 +66,71 @@
     }
   },
   {
-    "name": "read_skill",
-    "description": "Reads the skill of one tool: when it helps, its options, how to read its results and what fools people about them. Read it once before you use the tool.",
+    "name": "send_request",
+    "description": "Sends one web request and returns its answer: status, headers and the first part of the body. Use it to look at a page, or to test an idea by changing one thing about a request that is saved already. Name that one in `from` and only what should differ in `changes`; everything else, also what you only see as a stand-in, stays as it was. A plain GET usually goes right away. The person is asked when it tests something, signs in, or could change data, so don't use POST, PUT, PATCH or DELETE to find out what happens. Redirects aren't followed; the answer says where they lead. It isn't for trying many values: ffuf does that.",
     "parameters": {
       "type": "object",
       "properties": {
-        "tool": {
+        "from": {
+          "type": "integer",
+          "description": "The number of a saved request to start from, as list_requests shows it."
+        },
+        "address": {
           "type": "string",
-          "enum": ["dnsx", "ffuf", "httpx", "nmap", "nuclei", "subfinder"]
+          "description": "The whole address, such as http://app.example:8080/login. With `from`, a path alone is enough, and without it the address stays."
+        },
+        "changes": {
+          "type": "object",
+          "description": "What differs from the saved request, or from a simple GET. null as a value takes something out.",
+          "properties": {
+            "method": { "type": "string" },
+            "query": {
+              "type": "object",
+              "description": "Single parameters of the address, as plain text. Rift encodes them."
+            },
+            "headers": {
+              "type": "object",
+              "description": "Headers by name. A body needs a Content-Type if the saved request has none. Its length is filled in."
+            },
+            "body": { "type": "string", "description": "The whole body." },
+            "body_fields": {
+              "type": "object",
+              "description": "Single fields of a JSON or form body. A dot leads into an object: item.count."
+            },
+            "keep_login": {
+              "type": "boolean",
+              "description": "Sends the cookie or token of the saved request along. Without it, the request goes out signed out. The person is asked."
+            }
+          }
+        },
+        "login": {
+          "type": "string",
+          "description": "The name of a saved token or cookie to sign in with. The person is asked."
+        },
+        "why": {
+          "type": "string",
+          "description": "One short sentence for the person: what you want to learn from this. They see it when they decide."
+        },
+        "plan_step": {
+          "type": "string",
+          "description": "The ID of the plan step this belongs to, if there is one."
         }
       },
-      "required": ["tool"]
+      "required": ["why"]
+    }
+  },
+  {
+    "name": "read_skill",
+    "description": "Reads one skill. The skill of a tool says when it helps, its options, how to read its results and what fools people about them; read it once before you use the tool. api-testing explains how to find holes in an API with single requests; read it before you test one.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "skill": {
+          "type": "string",
+          "enum": ["api-testing", "dnsx", "ffuf", "httpx", "nmap", "nuclei", "subfinder"]
+        }
+      },
+      "required": ["skill"]
     }
   },
   {

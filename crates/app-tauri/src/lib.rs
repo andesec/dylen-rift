@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::commands::chat::{ChatRuns, ContainerFiles};
 use crate::commands::send::Sending;
+use crate::commands::web::SavedWeb;
 use crate::commands::terminal::PtyManager;
 use crate::alerts::Alerts;
 use crate::runs::{ContainerRunner, RunScreens};
@@ -91,6 +92,7 @@ impl AppState {
             runtime: runtime.clone(),
             storage: storage.clone(),
             screens: run_screens.clone(),
+            web: web.clone(),
         };
         let queue = Queue::new(
             storage.clone(),
@@ -111,8 +113,8 @@ impl AppState {
                 runtime: runtime.clone(),
                 storage: storage.clone(),
             }),
+            traffic: Arc::new(SavedWeb(web.clone())),
             policy: RetryPolicy::default(),
-            key_guard: Mutex::new(()),
             queue: queue.clone(),
             offered: Mutex::default(),
         });
@@ -258,6 +260,16 @@ pub fn run() {
                     tracing::warn!("could not send an HTTP event: {err}");
                 }
             });
+            let handle = app.handle().clone();
+            state.runtime.on_speed(move |engagement_id, per_second| {
+                let speed = serde_json::json!({
+                    "engagementId": engagement_id,
+                    "perSecond": per_second,
+                });
+                if let Err(err) = handle.emit("speed-event", speed) {
+                    tracing::warn!("could not send the speed: {err}");
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -288,6 +300,7 @@ pub fn run() {
             commands::queue::answer_approval,
             commands::queue::stop_queue_item,
             commands::queue::move_queue_item_up,
+            commands::queue::run_queue_item_alongside,
             commands::queue::pause_queue,
             commands::queue::pause_agent,
             commands::queue::resume_held_run,
@@ -305,6 +318,7 @@ pub fn run() {
             commands::web::unlock_http_messages,
             commands::send::send_http_request,
             commands::send::cancel_http_request,
+            commands::send::preview_agent_request,
             commands::engagements::list_engagements,
             commands::engagements::create_engagement,
             commands::engagements::update_engagement_scope,
